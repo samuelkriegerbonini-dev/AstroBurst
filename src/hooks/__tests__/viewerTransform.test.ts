@@ -142,3 +142,101 @@ describe("useViewerTransform keeps the view of one FITS grid", () => {
     expect(mountViewer(TEXTURE_OF_4096).transform).toEqual(FITTED_4096);
   });
 });
+
+interface KeyPress {
+  key: string;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+  shiftKey?: boolean;
+  fromChild?: boolean;
+  alreadyTaken?: boolean;
+}
+
+function press(viewer: Viewer, { fromChild = false, alreadyTaken = false, ...keys }: KeyPress): { prevented: boolean } {
+  const canvas = {};
+  const result = { prevented: alreadyTaken };
+  const event = {
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    ...keys,
+    currentTarget: canvas,
+    target: fromChild ? {} : canvas,
+    get defaultPrevented() {
+      return result.prevented;
+    },
+    preventDefault: () => {
+      result.prevented = true;
+    },
+  };
+  viewer.onKeyDown(event as unknown as React.KeyboardEvent<HTMLElement>);
+  return result;
+}
+
+function after(sizes: Sizes, key: KeyPress): { viewer: Viewer; prevented: boolean } {
+  const pressed = press(show(sizes), key);
+  return { viewer: show(sizes), prevented: pressed.prevented };
+}
+
+describe("useViewerTransform zooms and pans from the keyboard on the focused viewer", () => {
+  const CONTAINER_TENTH = 102.4;
+
+  it("zooms in by one step about the centre of the viewer on + and on =", () => {
+    for (const key of ["+", "="]) {
+      unmountViewer();
+      forgetViewerView();
+      mountViewer(TEXTURE_OF_4096);
+      const { viewer, prevented } = after(TEXTURE_OF_4096, { key, shiftKey: key === "+" });
+      expect(prevented).toBe(true);
+      expect(viewer.transform.scale).toBeCloseTo(0.5 * 1.15, 12);
+      expect(viewer.transform.x).toBeCloseTo(512 - 512 * 1.15, 9);
+      expect(viewer.transform.y).toBeCloseTo(512 - 512 * 1.15, 9);
+    }
+  });
+
+  it("zooms out by one step about the centre of the viewer on -", () => {
+    mountViewer(TEXTURE_OF_4096);
+    const { viewer, prevented } = after(TEXTURE_OF_4096, { key: "-" });
+    expect(prevented).toBe(true);
+    expect(viewer.transform.scale).toBeCloseTo(0.5 / 1.15, 12);
+    expect(viewer.transform.x).toBeCloseTo(512 - 512 / 1.15, 9);
+    expect(viewer.transform.y).toBeCloseTo(512 - 512 / 1.15, 9);
+  });
+
+  it("fits to the window on 0 and shows one FITS pixel per screen pixel on 1", () => {
+    zoomTo4xAndPan(TEXTURE_OF_4096);
+    expect(after(TEXTURE_OF_4096, { key: "0" }).viewer.transform).toEqual(FITTED_4096);
+    const oneToOne = after(TEXTURE_OF_4096, { key: "1" }).viewer;
+    expect(oneToOne.zoomPct).toBe("100%");
+    expect(oneToOne.transform).toEqual({ scale: 2, x: (1024 - 2048 * 2) / 2, y: (1024 - 2048 * 2) / 2 });
+  });
+
+  it("pans by a tenth of the viewer towards the arrow, like scrolling the view", () => {
+    mountViewer(TEXTURE_OF_4096);
+    expect(after(TEXTURE_OF_4096, { key: "ArrowRight" }).viewer.transform).toEqual({ scale: 0.5, x: -CONTAINER_TENTH, y: 0 });
+    expect(after(TEXTURE_OF_4096, { key: "ArrowDown" }).viewer.transform).toEqual({ scale: 0.5, x: -CONTAINER_TENTH, y: -CONTAINER_TENTH });
+    expect(after(TEXTURE_OF_4096, { key: "ArrowLeft" }).viewer.transform).toEqual({ scale: 0.5, x: 0, y: -CONTAINER_TENTH });
+    const { viewer, prevented } = after(TEXTURE_OF_4096, { key: "ArrowUp" });
+    expect(prevented).toBe(true);
+    expect(viewer.transform).toEqual(FITTED_4096);
+  });
+
+  it("leaves Ctrl, Cmd and Alt chords, keys from a control inside the viewer and keys the cube frame stepper took", () => {
+    mountViewer(TEXTURE_OF_4096);
+    const untouched: KeyPress[] = [
+      { key: "+", ctrlKey: true },
+      { key: "0", metaKey: true },
+      { key: "ArrowRight", altKey: true },
+      { key: "1", fromChild: true },
+      { key: "ArrowLeft", alreadyTaken: true },
+      { key: "a" },
+    ];
+    for (const key of untouched) {
+      const { viewer, prevented } = after(TEXTURE_OF_4096, key);
+      expect(viewer.transform).toEqual(FITTED_4096);
+      expect(prevented).toBe(key.alreadyTaken === true);
+    }
+  });
+});

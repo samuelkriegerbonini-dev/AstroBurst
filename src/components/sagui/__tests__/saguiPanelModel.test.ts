@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SaguiInputInfo, SaguiPlaneDqFlags, SaguiResult } from "../../../shared/types/sagui";
-import { DQ_PRESETS, dqAdvice, dqPlaneRows, psfTargetWarning, recommendedDqMask, regionSedCsv, resultSummary, runtimeAdvice, runtimeIssuesText, wardVerdict } from "../saguiPanelModel";
+import { cubePrepTableMasks, DQ_PRESETS, dqAdvice, dqPlaneRows, psfTargetWarning, recommendedDqMask, regionSedCsv, resultSummary, runtimeAdvice, runtimeIssuesText, wardVerdict } from "../saguiPanelModel";
 
 const INPUT: SaguiInputInfo = { width: 40, height: 30, bands: [{ filter: "F115W", pivot_um: 1.154 }, { filter: "F150W", pivot_um: 1.501 }, { filter: "F200W", pivot_um: 1.989 }], unit: "Jy/pixel", has_err: true, has_dq: true, dq_flags: [], estimated_memory_bytes: 1, warnings: [] };
 const MIXED: SaguiPlaneDqFlags[] = [
@@ -44,6 +44,24 @@ describe("SAGUI DQ policy (PREPUI-07)", () => {
     expect(dqAdvice(MIXED.slice(1), 4294967295)).toBeNull();
     expect(dqAdvice([], 1)).toBeNull();
     expect(DQ_PRESETS.map((preset) => preset.bits)).toEqual([1, 16383, 4294967295, 0]);
+  });
+
+  it("applies the mask of each DQ table, names bits from the backend and reads the removals counted for that mask (PREPUI-07 per table)", () => {
+    const perTable = { hst: 16383, jwst: 1 };
+    const counted: SaguiPlaneDqFlags[] = [
+      { filter: "F814W", table: "hst", flagged_finite: { COSMIC_RAY: 12, REED_SOLOMON: 2, BIT20: 1 }, flag_bits: { COSMIC_RAY: 4096, REED_SOLOMON: 1, BIT20: 1048576 }, mask: 16383, removed_by_mask: 13 },
+      { filter: "F150W", table: "jwst", flagged_finite: { JUMP_DET: 7, DO_NOT_USE: 5 }, flag_bits: { DO_NOT_USE: 1, JUMP_DET: 4 }, mask: 1, removed_by_mask: 5 },
+    ];
+    expect(dqPlaneRows(counted, 1, perTable)).toEqual([
+      { filter: "F814W", table: "HST", removed: 13, flags: [{ name: "REED_SOLOMON", count: 2, excluded: true }, { name: "COSMIC_RAY", count: 12, excluded: true }, { name: "BIT20", count: 1, excluded: false }] },
+      { filter: "F150W", table: "JWST", removed: 5, flags: [{ name: "DO_NOT_USE", count: 5, excluded: true }, { name: "JUMP_DET", count: 7, excluded: false }] },
+    ]);
+    expect(dqPlaneRows(counted, 1).map((row) => row.removed)).toEqual([undefined, 5]);
+    expect(cubePrepTableMasks(MIXED)).toEqual(perTable);
+    expect(cubePrepTableMasks([{ filter: "X", table: "unknown (raw bits)", flagged_finite: {} }, { filter: "Y", table: "roman", flagged_finite: {} }])).toEqual({ unknown: 1, roman: 1 });
+    expect(cubePrepTableMasks([])).toBeNull();
+    expect(dqAdvice(MIXED, 16383, perTable)).toBeNull();
+    expect(dqAdvice(MIXED, 1, { jwst: 1 })).toEqual({ recommended: 16383, text: "The planes use different DQ tables (HST: F814W; JWST: F150W, F444W). Cube Prep excludes 0x3FFF (REED_SOLOMON to COSMIC_RAY_SINGLE) on HST planes and DO_NOT_USE (bit 0) on the other planes; their union is 16383." });
   });
 });
 

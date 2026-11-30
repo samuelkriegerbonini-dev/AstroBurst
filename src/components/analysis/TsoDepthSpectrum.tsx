@@ -30,6 +30,7 @@ import {
   isBlankDraft,
   leftOutRows,
   onDifferentScales,
+  whiteLightOriginText,
   whiteLightValues,
   type TransitDraft,
 } from "../../utils/tsoTransitSpectrum";
@@ -323,7 +324,7 @@ function TsoDepthSpectrum({ group, paths, set, series }: TsoSectionProps) {
           )}
           {draft.fromWhiteLight && (
             <div className={CAPTION_CLASS} data-tso-fit-origin>
-              Values taken from the white-light fit.
+              {whiteLightOriginText(handOver)}
             </div>
           )}
           <div className="space-y-1">

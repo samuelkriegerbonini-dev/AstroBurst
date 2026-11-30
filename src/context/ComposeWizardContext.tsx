@@ -198,6 +198,8 @@ interface ComposeWizardContextValue {
   alignRun: WizardAlignRun | null;
   startAlignRun: (run: WizardAlignRun) => void;
   finishAlignRun: (started: WizardAlignRun, run: WizardAlignRun) => boolean;
+  runsInFlight: number;
+  trackRun: <T>(run: Promise<T>) => Promise<T>;
 }
 
 const ComposeWizardCtx = createContext<ComposeWizardContextValue | null>(null);
@@ -240,6 +242,7 @@ export function ComposeWizardProvider({ children }: Props) {
   const [stackDiscarded, setStackDiscarded] = useState<Record<string, string>>({});
   const [alignRun, setAlignRunState] = useState<WizardAlignRun | null>(null);
   const alignRunRef = useRef<WizardAlignRun | null>(null);
+  const [runsInFlight, setRunsInFlight] = useState(0);
   const latestStateRef = useRef(INITIAL_STATE);
   const runEpochRef = useRef(0);
   const compositeGenerationRef = useRef(0);
@@ -270,6 +273,11 @@ export function ComposeWizardProvider({ children }: Props) {
     if (stackRunRef.current?.token !== token) return;
     stackRunRef.current = null;
     setStackRunState(null);
+  }, []);
+
+  const trackRun = useCallback(<T,>(run: Promise<T>): Promise<T> => {
+    setRunsInFlight((count) => count + 1);
+    return run.finally(() => setRunsInFlight((count) => Math.max(0, count - 1)));
   }, []);
 
   const getStackGeneration = useCallback(() => stackGenerationRef.current, []);
@@ -318,7 +326,8 @@ export function ComposeWizardProvider({ children }: Props) {
       const current = latestStateRef.current;
       if (current.compositeReady) dispatch({ type: "UPDATE", partial: lateCompositeDiscarded(current) });
     },
-  }), [dispatch, clearComposite]);
+    trackRun,
+  }), [dispatch, clearComposite, trackRun]);
   const wasReadyRef = useRef(state.compositeReady);
 
   useEffect(() => {
@@ -361,7 +370,9 @@ export function ComposeWizardProvider({ children }: Props) {
     alignRun,
     startAlignRun,
     finishAlignRun,
-  }), [state, dispatch, getState, activeStep, setActiveStep, setOutputForgetter, stackRun, setStackRun, finishStackRun, stackGeneration, getStackGeneration, stackDiscarded, recordStackOutcome, alignRun, startAlignRun, finishAlignRun]);
+    runsInFlight,
+    trackRun,
+  }), [state, dispatch, getState, activeStep, setActiveStep, setOutputForgetter, stackRun, setStackRun, finishStackRun, stackGeneration, getStackGeneration, stackDiscarded, recordStackOutcome, alignRun, startAlignRun, finishAlignRun, runsInFlight, trackRun]);
 
   return (
     <ComposeWizardCtx.Provider value={value}>

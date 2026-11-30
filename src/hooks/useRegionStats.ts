@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Region, RegionShape, RegionStatsEntry, RegionStatsResult } from "../shared/types/regions";
+import type { ZeroOutcome, ZeroRule } from "../shared/types/statistics";
 import type { PhotCal } from "../services/analysis";
 import { regionStats, type RegionStatsRequest } from "../services/regions";
 import type { RegionStatsMeasured } from "../utils/measurementLog";
@@ -121,11 +122,16 @@ export function measuredOfChunks(responses: readonly RegionStatsResult[]): Chunk
   };
 }
 
+export function zeroOutcomeOfChunks(responses: readonly RegionStatsResult[]): ZeroOutcome | null {
+  return responses.flatMap((r) => r.regions).find((entry) => entry.stats?.zero_rule)?.stats?.zero_rule ?? null;
+}
+
 export function measuredOf(
   regions: Region[],
   excludeDq: boolean,
   clip: RegionStatsClip,
   responses: readonly RegionStatsResult[],
+  zeroRule: ZeroRule = "auto",
 ): RegionStatsMeasured {
   const units = unitsOfChunks(responses);
   return {
@@ -137,6 +143,8 @@ export function measuredOf(
     notes: notesOfChunks(responses),
     bunit: units.bunit,
     summedUnit: units.summedUnit,
+    zeroRule,
+    zeroOutcome: zeroOutcomeOfChunks(responses),
   };
 }
 
@@ -172,6 +180,7 @@ export function useRegionStats(
   excludeDq: boolean,
   clip?: RegionStatsClip,
   measureKey?: string | null,
+  zeroRule: ZeroRule = "auto",
 ): RegionStatsState {
   const [stats, setStats] = useState<Map<string, RegionStatsEntry>>(EMPTY_STATS);
   const [calibration, setCalibration] = useState<RegionCalibrationState>(NO_CALIBRATION);
@@ -218,6 +227,7 @@ export function useRegionStats(
             sigma: sigma ?? undefined,
             maxiters: maxiters ?? undefined,
             exclude: call.exclude,
+            zeroRule,
           });
           if (seqRef.current !== seq) return;
           responses.push(res);
@@ -226,7 +236,7 @@ export function useRegionStats(
         }
         setStats(merged);
         setCalibration(last);
-        setMeasured(measuredOf(regions, excludeDq, { sigma, maxiters }, responses));
+        setMeasured(measuredOf(regions, excludeDq, { sigma, maxiters }, responses, zeroRule));
         setNotes(notesOfChunks(responses));
         setUnits(unitsOfChunks(responses));
         setError(null);
@@ -238,7 +248,7 @@ export function useRegionStats(
       }
     }, STATS_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [filePath, runKey, regions, excludeDq, sigma, maxiters]);
+  }, [filePath, runKey, regions, excludeDq, sigma, maxiters, zeroRule]);
 
   return { stats, loading, error, measured, notes, units, ...calibration };
 }

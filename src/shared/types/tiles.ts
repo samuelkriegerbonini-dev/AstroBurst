@@ -9,6 +9,7 @@ export interface TileLevel {
 
 export interface TileResult {
   tile_size: number;
+  tile_overlap?: number;
   original_width: number;
   original_height: number;
   levels: TileLevel[];

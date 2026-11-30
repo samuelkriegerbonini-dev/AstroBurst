@@ -2,6 +2,8 @@ import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Shapes, FileUp, FileDown, ClipboardCopy, Plus, Trash2, Loader2 } from "lucide-react";
 import type { Region, RegionStats, RegionStatsEntry, RegionSystem } from "../../shared/types";
 import { REGION_SYSTEMS, type RegionNetErrTerms, type RegionSky } from "../../shared/types/regions";
+import type { ZeroRule } from "../../shared/types/statistics";
+import { ZERO_RULES, ZERO_RULE_TITLE, zeroRuleChoice } from "../../utils/statisticsUnits";
 import { importRegions, exportRegions, toWire } from "../../services/regions";
 import { useRegionDoc } from "../../hooks/useRegionStore";
 import {
@@ -34,7 +36,7 @@ import {
   toggledInclude,
 } from "../../utils/regionExclude";
 import MeasurementBadge from "../analysis/MeasurementBadge";
-import { CopyCsvButton, DecimalField, ErrorAlert } from "../ui";
+import { CopyCsvButton, DecimalField, ErrorAlert, SectionHeader } from "../ui";
 import { ARMED_CONFIRM_WINDOW_MS, CONFIRM_DELETE_LABEL, useArmedConfirm } from "../../hooks/useArmedConfirm";
 
 interface RegionsPanelProps {
@@ -48,12 +50,13 @@ const DEFAULT_CLIP_SIGMA_TEXT = String(DEFAULT_CLIP_SIGMA);
 const DEFAULT_CLIP_ITERS_TEXT = String(DEFAULT_CLIP_ITERS);
 const CLIP_SIGMA_TITLE = `Sigma-clipping threshold for the clipped mean and sigma of each region (shown in the row when pixels are rejected, and logged); blank uses the default ${DEFAULT_CLIP_SIGMA}`;
 const CLIP_ITERS_TITLE = `Maximum sigma-clipping iterations, a whole number from 1 to ${MAX_CLIP_ITERS}; blank uses the default ${DEFAULT_CLIP_ITERS}`;
-const CLIP_ERROR_CLASS = "text-[9px] text-amber-400/90 px-3";
+const CLIP_ERROR_CLASS = "text-[10px] text-amber-400/90 px-3";
 const DQ_NOT_APPLIED_PREFIX = "DQ exclusion requested but not applied: ";
 const NO_DQ_MASK_TITLE = "No DQ mask was applied to these statistics";
 const PARTLY_OFF_IMAGE_TITLE = "Part of the region lies outside the image; the statistics use the pixels inside";
 const ZERO_PADDING_TITLE = "exact zeros are treated as padding and left out";
 const NO_DATA_TITLE = "pixels without data (NaN or infinite) are left out";
+const NO_ERR_TITLE = "pixels whose ERR is not a finite positive number are left out";
 const MAG_DECIMALS = 3;
 const SURFACE_BRIGHTNESS_DECIMALS = 2;
 const AREA_DECIMALS = 3;
@@ -61,16 +64,16 @@ const POSITION_ANGLE_DECIMALS = 1;
 const MISSING_CALIBRATION_REASON = "no flux calibration in the header";
 const MISSING_VALUE = "--";
 const CLIP_INPUT_CLASS =
-  "w-9 bg-zinc-900 border rounded px-1 py-0.5 text-[9px] text-zinc-300 font-mono text-right focus:outline-none focus:border-sky-500/60 focus-visible:ring-1 focus-visible:ring-sky-500/60";
+  "w-9 bg-zinc-900 border rounded px-1 py-0.5 text-[10px] text-zinc-300 font-mono text-right focus:outline-none focus:border-sky-500/60 focus-visible:ring-1 focus-visible:ring-sky-500/60";
 const HEADER_BUTTON_CLASS =
   "flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded text-zinc-400 hover:text-zinc-200 disabled:opacity-40";
 const DANGER_BUTTON_CLASS = "flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded text-red-400 hover:text-red-300";
 const DELETE_POINTS_CONFIRM_MS = 5000;
-const INCLUDE_TOGGLE_CLASS = "text-[9px] px-1 rounded border shrink-0";
+const INCLUDE_TOGGLE_CLASS = "text-[10px] px-1 rounded border shrink-0";
 const INCLUDE_ON_CLASS = "text-zinc-500 border-zinc-700/60 hover:text-zinc-300";
 const INCLUDE_OFF_CLASS = "text-amber-400/90 border-amber-700/60 bg-amber-900/20 hover:text-amber-300";
 const DELETE_IDLE_CLASS = "text-zinc-600 hover:text-red-400";
-const DELETE_ARMED_CLASS = "text-[9px] px-1 rounded border border-red-700/60 text-red-400 hover:text-red-300";
+const DELETE_ARMED_CLASS = "text-[10px] px-1 rounded border border-red-700/60 text-red-400 hover:text-red-300";
 const DELETE_ARMED_TITLE = `Press again within ${ARMED_CONFIRM_WINDOW_MS / 1000} s to delete the region`;
 const SNR_DECIMALS = 1;
 const NET_ERROR_TITLES: Record<RegionNetErrTerms, string> = {
@@ -129,6 +132,7 @@ function countCell(s: RegionStats): { value: string; title: string | undefined }
     excludedLabel && { label: excludedLabel, title: EXCLUDED_CELL_TITLE },
     s.n_padding > 0 && { label: `(−${s.n_padding} zero)`, title: ZERO_PADDING_TITLE },
     s.n_nan > 0 && { label: `(−${s.n_nan} no data)`, title: NO_DATA_TITLE },
+    (s.n_no_err ?? 0) > 0 && { label: `(−${s.n_no_err} no err)`, title: NO_ERR_TITLE },
   ].filter((part): part is { label: string; title: string } => !!part);
   return {
     value: [String(s.count), ...parts.map((part) => part.label)].join(" "),
@@ -220,7 +224,7 @@ function RegionRow({
             {region.props.include ? "incl" : "excl"}
           </button>
         ) : (
-          !region.props.include && <span className="text-[9px] text-amber-400/80">excl</span>
+          !region.props.include && <span className="text-[10px] text-amber-400/80">excl</span>
         )}
         <button
           type="button"
@@ -237,9 +241,9 @@ function RegionRow({
           {deleteArmed ? CONFIRM_DELETE_LABEL : <Trash2 size={11} />}
         </button>
       </div>
-      {entry?.error && <div className="mt-1 text-[9px] text-red-400 break-words">{entry.error}</div>}
+      {entry?.error && <div className="mt-1 text-[10px] text-red-400 break-words">{entry.error}</div>}
       {s && (
-        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[9px] font-mono">
+        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] font-mono">
           <StatCell label="n" {...countCell(s)} />
           <StatCell label="mean" value={fmt(s.mean)} />
           <StatCell label="med" value={fmt(s.median)} />
@@ -284,18 +288,18 @@ function RegionRow({
         </div>
       )}
       {skyText && (
-        <div className="mt-0.5 text-[9px] font-mono text-zinc-400 whitespace-nowrap overflow-hidden text-ellipsis">
+        <div className="mt-0.5 text-[10px] font-mono text-zinc-400 whitespace-nowrap overflow-hidden text-ellipsis">
           {skyText}
         </div>
       )}
       {canBackground && annuli.length > 0 && (
-        <div className="mt-1 flex items-center gap-1.5 text-[9px]" onClick={(e) => e.stopPropagation()}>
+        <div className="mt-1 flex items-center gap-1.5 text-[10px]" onClick={(e) => e.stopPropagation()}>
           <span className="text-zinc-600">bg</span>
           <select
             value={region.backgroundId ?? ""}
             aria-label={`bg annulus for ${shapeSummary(region.shape)}`}
             onChange={(e) => onBackground(region.id, e.target.value || null)}
-            className="bg-zinc-900 border border-zinc-800 rounded px-1 py-0.5 text-[9px] text-zinc-300 font-mono max-w-[180px]"
+            className="bg-zinc-900 border border-zinc-800 rounded px-1 py-0.5 text-[10px] text-zinc-300 font-mono max-w-[180px]"
           >
             <option value="">none</option>
             {annuli.map((a) => (
@@ -316,6 +320,7 @@ function RegionsPanel({ filePath, measurePath, measureKey }: RegionsPanelProps) 
   const provenance = useMeasurementProvenance();
   const [sigmaText, setSigmaText] = useState(DEFAULT_CLIP_SIGMA_TEXT);
   const [itersText, setItersText] = useState(DEFAULT_CLIP_ITERS_TEXT);
+  const [zeroRule, setZeroRule] = useState<ZeroRule>("auto");
   const sigma = parseClipSigma(sigmaText);
   const maxiters = parseClipIters(itersText);
   const clip = useMemo(() => ({ sigma, maxiters }), [sigma, maxiters]);
@@ -330,7 +335,7 @@ function RegionsPanel({ filePath, measurePath, measureKey }: RegionsPanelProps) 
     measured: statsMeasured,
     notes: statsNotes,
     units,
-  } = useRegionStats(measurePath, doc.regions, excludeDq, clip, measureKey);
+  } = useRegionStats(measurePath, doc.regions, excludeDq, clip, measureKey, zeroRule);
   const [system, setSystem] = useState<RegionSystem>("image");
   const [busy, setBusy] = useState(false);
   const [ioError, setIoError] = useState<string | null>(null);
@@ -460,8 +465,10 @@ function RegionsPanel({ filePath, measurePath, measureKey }: RegionsPanelProps) 
       clipSigma: statsMeasured?.sigma ?? DEFAULT_CLIP_SIGMA,
       clipMaxiters: statsMeasured?.maxiters ?? DEFAULT_CLIP_ITERS,
       notes: [...new Set([...statsNotes, ...calibrationWarnings])],
+      zeroRule: statsMeasured?.zeroRule ?? zeroRule,
+      zeroOutcome: statsMeasured?.zeroOutcome ?? null,
     }),
-    [provenance, units, photcal, statsMeasured, excludeDq, statsNotes, calibrationWarnings],
+    [provenance, units, photcal, statsMeasured, excludeDq, statsNotes, calibrationWarnings, zeroRule],
   );
 
   const copyText = useCallback(() => {
@@ -491,7 +498,7 @@ function RegionsPanel({ filePath, measurePath, measureKey }: RegionsPanelProps) 
     }
   }, [filePath, measurePath, busy, doc.regions, stats, csvContext]);
 
-  const logReady = regionLogReady(statsMeasured, { regions: doc.regions, excludeDq, sigma, maxiters });
+  const logReady = regionLogReady(statsMeasured, { regions: doc.regions, excludeDq, sigma, maxiters, zeroRule });
   const statsPending = doc.regions.length > 0 && (!logReady || loading);
   const handleLogRows = useCallback(() => {
     if (!logReady || !statsMeasured) return;
@@ -501,7 +508,7 @@ function RegionsPanel({ filePath, measurePath, measureKey }: RegionsPanelProps) 
   const calibrationBadge = measured ? (
     photcal ? (
       <span
-        className="text-[9px] px-1.5 py-0.5 rounded text-emerald-300 bg-emerald-900/30 truncate max-w-[220px]"
+        className="text-[10px] px-1.5 py-0.5 rounded text-emerald-300 bg-emerald-900/30 truncate max-w-[220px]"
         title={[
           `${photcal.label}. Region membership is centre-in on the pixel lattice, so a circle region and a click aperture of the same radius differ by their edge pixels.`,
           ...calibrationWarnings,
@@ -511,7 +518,7 @@ function RegionsPanel({ filePath, measurePath, measureKey }: RegionsPanelProps) 
       </span>
     ) : (
       <span
-        className="text-[9px] px-1.5 py-0.5 rounded text-amber-300 bg-amber-900/30 truncate max-w-[220px]"
+        className="text-[10px] px-1.5 py-0.5 rounded text-amber-300 bg-amber-900/30 truncate max-w-[220px]"
         title={calibrationWarnings.join("\n") || MISSING_CALIBRATION_REASON}
       >
         uncalibrated: {calibrationWarnings[0] ?? MISSING_CALIBRATION_REASON}
@@ -523,24 +530,23 @@ function RegionsPanel({ filePath, measurePath, measureKey }: RegionsPanelProps) 
     <div className="ab-panel overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-y-1 px-3 py-2 border-b border-zinc-800/50">
         <div className="flex items-center gap-2 min-w-0">
-          <Shapes size={12} className="text-sky-400" />
-          <span className="text-[11px] font-semibold text-zinc-300 uppercase tracking-wider">Regions</span>
-          <span className="text-[9px] text-zinc-600 font-mono">{doc.regions.length}</span>
+          <SectionHeader className="" icon={<Shapes size={12} className="text-sky-400" />} title="Regions" />
+          <span className="text-[10px] text-zinc-600 font-mono">{doc.regions.length}</span>
           {doc.regions.length > 0 && <MeasurementBadge />}
           {excludeDq &&
             (dqNotApplied ? (
               <span
-                className="text-[9px] px-1.5 py-0.5 rounded text-amber-300 bg-amber-900/30"
+                className="text-[10px] px-1.5 py-0.5 rounded text-amber-300 bg-amber-900/30"
                 title={statsNotes.find((note) => note.startsWith(DQ_NOT_APPLIED_PREFIX)) ?? NO_DQ_MASK_TITLE}
               >
                 DQ not applied
               </span>
             ) : (
-              <span className="text-[9px] px-1.5 py-0.5 rounded text-amber-300 bg-amber-900/30">DQ masked</span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded text-amber-300 bg-amber-900/30">DQ masked</span>
             ))}
           {(statsMeasured?.regionExcluded ?? 0) > 0 && (
             <span
-              className="text-[9px] px-1.5 py-0.5 rounded text-amber-300 bg-amber-900/30"
+              className="text-[10px] px-1.5 py-0.5 rounded text-amber-300 bg-amber-900/30"
               title={`${statsMeasured?.regionExcluded} pixels inside exclude regions are left out of the other regions`}
             >
               regions excluded
@@ -549,17 +555,22 @@ function RegionsPanel({ filePath, measurePath, measureKey }: RegionsPanelProps) 
           {calibrationBadge}
           {measured && units.bunit !== null && (
             <span
-              className="text-[9px] px-1.5 py-0.5 rounded text-zinc-400 bg-zinc-800/60"
+              className="text-[10px] px-1.5 py-0.5 rounded text-zinc-400 bg-zinc-800/60"
               title={`mean, median, sigma, min and max are pixel values in ${units.bunit}; sum and net are sums over pixels in ${units.summedUnit ?? units.bunit}`}
               data-region-unit
             >
               unit {units.bunit}
             </span>
           )}
+          {measured && statsMeasured?.zeroOutcome && (
+            <span className="text-[10px] px-1.5 py-0.5 rounded text-zinc-400 bg-zinc-800/60" title={ZERO_RULE_TITLE} data-zero-rule>
+              {`zeros: ${zeroRuleChoice(statsMeasured.zeroOutcome)}`}
+            </span>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-1">
           {(loading || busy) && <Loader2 size={12} className="animate-spin text-sky-400/70" />}
-          <label className="flex items-center gap-1 text-[9px] text-zinc-500" title={CLIP_SIGMA_TITLE}>
+          <label className="flex items-center gap-1 text-[10px] text-zinc-500" title={CLIP_SIGMA_TITLE}>
             sigma
             <DecimalField
               optional
@@ -571,7 +582,7 @@ function RegionsPanel({ filePath, measurePath, measureKey }: RegionsPanelProps) 
               title={CLIP_SIGMA_TITLE}
             />
           </label>
-          <label className="flex items-center gap-1 text-[9px] text-zinc-500" title={CLIP_ITERS_TITLE}>
+          <label className="flex items-center gap-1 text-[10px] text-zinc-500" title={CLIP_ITERS_TITLE}>
             iters
             <DecimalField
               optional
@@ -583,10 +594,26 @@ function RegionsPanel({ filePath, measurePath, measureKey }: RegionsPanelProps) 
               title={CLIP_ITERS_TITLE}
             />
           </label>
+          <label className="flex items-center gap-1 text-[10px] text-zinc-500" title={ZERO_RULE_TITLE}>
+            zeros
+            <select
+              value={zeroRule}
+              onChange={(e) => setZeroRule(e.target.value as ZeroRule)}
+              className="bg-zinc-900 border border-zinc-800 rounded px-1 py-0.5 text-[10px] text-zinc-300 font-mono"
+              aria-label="Zero rule"
+              title={ZERO_RULE_TITLE}
+            >
+              {ZERO_RULES.map((rule) => (
+                <option key={rule} value={rule}>
+                  {rule}
+                </option>
+              ))}
+            </select>
+          </label>
           <select
             value={system}
             onChange={(e) => setSystem(e.target.value as RegionSystem)}
-            className="bg-zinc-900 border border-zinc-800 rounded px-1 py-0.5 text-[9px] text-zinc-300 font-mono"
+            className="bg-zinc-900 border border-zinc-800 rounded px-1 py-0.5 text-[10px] text-zinc-300 font-mono"
             aria-label="Coordinate system for export"
             title="Coordinate system for export"
           >
@@ -674,7 +701,7 @@ function RegionsPanel({ filePath, measurePath, measureKey }: RegionsPanelProps) 
         )}
         <ErrorAlert compact message={ioError ?? statsError} />
         {warnings.length > 0 && (
-          <div className="text-[9px] text-amber-300/90 bg-amber-900/15 border border-amber-800/30 rounded px-2 py-1 space-y-0.5">
+          <div className="text-[10px] text-amber-300/90 bg-amber-900/15 border border-amber-800/30 rounded px-2 py-1 space-y-0.5">
             {warnings.map((w, i) => (
               <div key={i}>{w}</div>
             ))}
@@ -683,7 +710,7 @@ function RegionsPanel({ filePath, measurePath, measureKey }: RegionsPanelProps) 
         {doc.regions.length > 0 && statsNotes.length > 0 && (
           <div
             data-stats-notes
-            className="text-[9px] text-amber-300/90 bg-amber-900/15 border border-amber-800/30 rounded px-2 py-1 space-y-0.5"
+            className="text-[10px] text-amber-300/90 bg-amber-900/15 border border-amber-800/30 rounded px-2 py-1 space-y-0.5"
           >
             {statsNotes.map((note) => (
               <div key={note}>{note}</div>

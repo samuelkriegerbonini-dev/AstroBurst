@@ -48,6 +48,7 @@ import LineSkyReadout from "./LineSkyReadout";
 import MeasurementBadge from "../analysis/MeasurementBadge";
 import ResolutionCard from "../analysis/ResolutionCard";
 import { CopyCsvButton, ErrorAlert, SMALL_BUTTON_CLASS } from "../ui";
+import { ZERO_RULE_TITLE, zeroRuleChoice } from "../../utils/statisticsUnits";
 
 interface RegionProfilesPanelProps {
   filePath: string | null;
@@ -68,8 +69,8 @@ const ELLIPTICITY_DIGITS = 3;
 const MISSING_CALIBRATION_REASON = "no flux calibration in the header";
 const INPUT_CLASS =
   "bg-zinc-900 border border-zinc-700/50 rounded px-1.5 py-0.5 text-[10px] text-zinc-200 font-mono focus:border-sky-500/50 w-14 disabled:opacity-40";
-const SEGMENT_CLASS = "px-1.5 py-0.5 rounded text-[9px] font-mono text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/60 disabled:opacity-40 disabled:cursor-not-allowed";
-const SEGMENT_ACTIVE_CLASS = "px-1.5 py-0.5 rounded text-[9px] font-mono text-sky-300 bg-zinc-800/80";
+const SEGMENT_CLASS = "px-1.5 py-0.5 rounded text-[10px] font-mono text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/60 disabled:opacity-40 disabled:cursor-not-allowed";
+const SEGMENT_ACTIVE_CLASS = "px-1.5 py-0.5 rounded text-[10px] font-mono text-sky-300 bg-zinc-800/80";
 const LABEL_CLASS = "text-[9px] text-zinc-500 uppercase";
 const COPY_CSV_TITLE = "Copy every bin as CSV, with how the profile was measured";
 const PROFILE_PENDING_TITLE = "Waiting for the profile that matches the current region and DQ setting";
@@ -316,14 +317,19 @@ export function RegionProfilesPanelInner({ filePath, measurePath, measureKey }: 
         </div>
         <div className="flex items-center gap-2">
           {result && profileDqHandling(result.excludeDq, result.data) === "excluded" && (
-            <span className="text-[9px] px-1.5 py-0.5 rounded text-amber-300 bg-amber-900/30">DQ masked</span>
+            <span className="text-[10px] px-1.5 py-0.5 rounded text-amber-300 bg-amber-900/30">DQ masked</span>
           )}
           {result && result.data.region_excluded > 0 && (
             <span
-              className="text-[9px] px-1.5 py-0.5 rounded text-amber-300 bg-amber-900/30"
+              className="text-[10px] px-1.5 py-0.5 rounded text-amber-300 bg-amber-900/30"
               title={`${result.data.region_excluded} pixels inside exclude regions are left out of this profile`}
             >
               regions excluded
+            </span>
+          )}
+          {result && result.kind !== "cut" && result.data.zero_rule && (
+            <span className="text-[10px] px-1.5 py-0.5 rounded text-zinc-400 bg-zinc-800/60" title={ZERO_RULE_TITLE} data-zero-rule>
+              {`zeros: ${zeroRuleChoice(result.data.zero_rule)}`}
             </span>
           )}
           {loading && <Loader2 size={12} className="animate-spin text-sky-400/70" />}
@@ -378,7 +384,7 @@ export function RegionProfilesPanelInner({ filePath, measurePath, measureKey }: 
             </div>
           </div>
         )}
-        {request.kind === "sb" && binWidth === null && <div className="text-[9px] text-amber-300">{BIN_WIDTH_HINT}</div>}
+        {request.kind === "sb" && binWidth === null && <div className="text-[10px] text-amber-300">{BIN_WIDTH_HINT}</div>}
         <ErrorAlert compact message={error} />
         {result && (
           <ProfilePlot
@@ -416,14 +422,14 @@ export function RegionProfilesPanelInner({ filePath, measurePath, measureKey }: 
             <div className="flex flex-wrap items-center justify-between gap-1">
               {sb.photcal ? (
                 <span
-                  className="text-[9px] px-1.5 py-0.5 rounded text-emerald-300 bg-emerald-900/30 truncate max-w-[220px]"
+                  className="text-[10px] px-1.5 py-0.5 rounded text-emerald-300 bg-emerald-900/30 truncate max-w-[220px]"
                   title={[sb.photcal.label, ...sb.calibration_warnings].join("\n")}
                 >
                   mag/arcsec^2: {sb.photcal.label}
                 </span>
               ) : (
                 <span
-                  className="text-[9px] px-1.5 py-0.5 rounded text-amber-300 bg-amber-900/30 truncate max-w-[220px]"
+                  className="text-[10px] px-1.5 py-0.5 rounded text-amber-300 bg-amber-900/30 truncate max-w-[220px]"
                   title={sb.calibration_warnings.join("\n") || MISSING_CALIBRATION_REASON}
                 >
                   uncalibrated: {sb.calibration_warnings[0] ?? MISSING_CALIBRATION_REASON}
@@ -440,7 +446,7 @@ export function RegionProfilesPanelInner({ filePath, measurePath, measureKey }: 
               </button>
             </div>
             <ErrorAlert compact message={copyError} />
-            <div className="flex flex-wrap gap-x-3 text-[9px] font-mono text-zinc-500">
+            <div className="flex flex-wrap gap-x-3 text-[10px] font-mono text-zinc-500">
               <span>{sb.bins.length} bins</span>
               <span>bin {sb.bin_width} px</span>
               {sb.background && (
@@ -451,7 +457,7 @@ export function RegionProfilesPanelInner({ filePath, measurePath, measureKey }: 
               <span>{sb.elapsed_ms} ms</span>
             </div>
             {sb.notes.length > 0 && (
-              <details className="text-[9px] text-zinc-600">
+              <details className="text-[10px] text-zinc-600">
                 <summary className="cursor-pointer">notes ({sb.notes.length})</summary>
                 <ul className="list-disc pl-4 mt-0.5 space-y-0.5">
                   {sb.notes.map((n) => (
@@ -463,7 +469,7 @@ export function RegionProfilesPanelInner({ filePath, measurePath, measureKey }: 
           </>
         )}
         {result?.kind === "radial" && (
-          <div className="flex flex-wrap gap-x-3 text-[9px] font-mono text-zinc-500">
+          <div className="flex flex-wrap gap-x-3 text-[10px] font-mono text-zinc-500">
             <span>{result.data.bins.length} bins</span>
             {result.data.background && (
               <span>
@@ -480,7 +486,7 @@ export function RegionProfilesPanelInner({ filePath, measurePath, measureKey }: 
         )}
         {result?.kind === "cut" && (
           <div className="space-y-0.5">
-            <div className="flex flex-wrap gap-x-3 text-[9px] font-mono text-zinc-500">
+            <div className="flex flex-wrap gap-x-3 text-[10px] font-mono text-zinc-500">
               <span>length {result.data.length.toFixed(1)} px</span>
               <span>{result.data.n_samples} samples</span>
               <button type="button" onClick={handleLog} disabled={loading || !logReady} className={SMALL_BUTTON_CLASS} title="Log the profile summary on screen">
@@ -491,7 +497,7 @@ export function RegionProfilesPanelInner({ filePath, measurePath, measureKey }: 
           </div>
         )}
         {resultNotes.length > 0 && (
-          <details className="text-[9px] text-zinc-600">
+          <details className="text-[10px] text-zinc-600">
             <summary className="cursor-pointer">notes ({resultNotes.length})</summary>
             <ul className="list-disc pl-4 mt-0.5 space-y-0.5">
               {resultNotes.map((n) => (

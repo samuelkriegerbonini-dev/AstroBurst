@@ -37,7 +37,7 @@ export default function ColorBalanceStep({ state, doneFiles, filterDetections, o
   useSyncExternalStore(subscribeSolvedWcs, solvedWcsVersion, solvedWcsVersion);
   const wcsSource = spccWcsSource(state);
   const { compositeStfLinked } = useCompositeStf();
-  const { beginComposite, discardLateComposite } = useWizardRunGuard();
+  const { beginComposite, discardLateComposite, trackRun } = useWizardRunGuard();
 
   const [localR, setLocalR] = useState(state.wbR);
   const [localG, setLocalG] = useState(state.wbG);
@@ -415,12 +415,12 @@ export default function ColorBalanceStep({ state, doneFiles, filterDetections, o
               running={loading}
               disabled={state.wbMode === "spcc" && spccBlocked !== null}
               accent="cyan"
-              onClick={handleApply}
+              onClick={() => trackRun(handleApply())}
             />
           </div>
           {!isFactorsNeutral && (
             <button
-              onClick={handleReset}
+              onClick={() => trackRun(handleReset())}
               disabled={loading}
               className="px-2.5 py-1.5 rounded-md text-[10px] font-medium bg-zinc-800/60 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-700/60 transition-all disabled:opacity-40"
             >

@@ -451,6 +451,42 @@ describe("RegionsPanel row values (front-photometry/U3, trust-4)", () => {
     cell = statCell(show(stats({ count: 320, n_excluded: 5 })), "n");
     expect(cell).toContain(`title="${EXCLUDED_CELL_TITLE}"`);
   });
+
+  it("counts the pixels left out because their error is not usable", () => {
+    const cell = statCell(show(stats({ count: 397, n_no_err: 3 })), "n");
+    expect(cell).toContain(">397 (−3 no err)<");
+    expect(cell).toContain('title="pixels whose ERR is not a finite positive number are left out"');
+    expect(statCell(show(stats({ count: 400, n_no_err: 0 })), "n")).not.toContain("no err");
+  });
+});
+
+describe("RegionsPanel zero rule (D-ZERO)", () => {
+  beforeEach(() => hooks.mount());
+
+  const ZERO_RULE_LABEL = "Zero rule";
+  const lastZeroRule = () => useRegionStatsMock.mock.calls.at(-1)?.[5];
+
+  it("sends auto by default, then the chosen rule, to the statistics hook", () => {
+    let tree = hooks.render(panelFunction, PROPS);
+    expect(lastZeroRule()).toBe("auto");
+    const select = findElement<Record<string, unknown>>(tree, (e) => e.type === "select" && e.props["aria-label"] === ZERO_RULE_LABEL);
+    expect(select, "zero rule select").toBeDefined();
+    const options = elementsOf<{ value: string }>(select!.props.children).filter((e) => e.type === "option");
+    expect(options.map((o) => o.props.value)).toEqual(["auto", "data", "padding"]);
+    (select!.props.onChange as (e: unknown) => void)({ target: { value: "padding" } });
+    tree = hooks.render(panelFunction, PROPS);
+    expect(lastZeroRule()).toBe("padding");
+  });
+
+  it("names the rule applied to the image next to the statistics", () => {
+    live.measured = {
+      ...measuredFor([BOX]),
+      zeroRule: "auto",
+      zeroOutcome: { requested: "auto", applied: "data", zeros_left_out: 0, nonfinite_left_out: 0 },
+    };
+    const html = show(stats());
+    expect(html).toMatch(/data-zero-rule[^>]*>zeros: data \(auto\)</);
+  });
 });
 
 describe("RegionsPanel CSV provenance (trust-7)", () => {

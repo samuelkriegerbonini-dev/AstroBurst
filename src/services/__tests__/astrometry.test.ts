@@ -45,7 +45,11 @@ describe("PlateSolveResult", () => {
       | "parity"
       | "warnings"
       | "credit"
+      | "catalog_host"
+      | "history"
     >();
+    expectTypeOf<PlateSolveResult["catalog_host"]>().toEqualTypeOf<string | null | undefined>();
+    expectTypeOf<PlateSolveResult["history"]>().toEqualTypeOf<string[] | undefined>();
     expectTypeOf<PlateSolveResult["credit"]>().toEqualTypeOf<{ text: string; citation: string } | null | undefined>();
     expectTypeOf<PlateSolveResult["wcs_cards"]>().toEqualTypeOf<[string, string][]>();
     expectTypeOf<PlateSolveResult["orientation"]>().toEqualTypeOf<number | null | undefined>();
@@ -205,6 +209,21 @@ describe("writeSolvedWcs with a Gaia DR3 tie", () => {
     withPreviewMock.mockClear();
     await writeSolvedWcs("C:/d/light.fits", [["CRVAL1", "80.65"]], undefined, null, null);
     expect(withPreviewMock.mock.calls[0][2]).not.toHaveProperty("solveCatalog");
+  });
+
+  it("passes the HISTORY lines of the solve, such as the epoch of a catalogue without proper motions", async () => {
+    const line = "Plate solved against tier1-2mass, star positions at J2000.0 without proper motions: the WCS is tied to the sky of J2000.0";
+    await writeSolvedWcs("C:/d/light.fits", [["CRVAL1", "80.65"]], undefined, null, null, [line]);
+    expect(withPreviewMock).toHaveBeenCalledWith("write_solved_wcs_cmd", undefined, {
+      path: "C:/d/light.fits",
+      wcsCards: [["CRVAL1", "80.65"]],
+      solveHistory: [line],
+    });
+    for (const none of [null, undefined, []]) {
+      withPreviewMock.mockClear();
+      await writeSolvedWcs("C:/d/light.fits", [["CRVAL1", "80.65"]], undefined, null, null, none);
+      expect(withPreviewMock.mock.calls[0][2]).not.toHaveProperty("solveHistory");
+    }
   });
 });
 

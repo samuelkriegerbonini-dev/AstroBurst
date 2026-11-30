@@ -41,6 +41,7 @@ const PROPS = {
   onExport: () => Promise.resolve(),
   rgbChannels: null as typeof CHANNELS | null,
   headerChannels: null as typeof CHANNELS | null,
+  rowOrder: undefined as "bottom-up" | "top-down" | undefined,
 };
 
 type Props = typeof PROPS;
@@ -130,7 +131,13 @@ describe("ExportPanel PNG switch (EX-01)", () => {
     const [path, output, options] = exportPngMock.mock.calls[0];
     expect(path).toBe(FILE);
     expect(String(output)).toMatch(/^C:\/out\/673nmos_stf_\d{8}-\d{6}-\d{3}\.png$/);
-    expect(options).toEqual({ bitDepth: 16, applyStfStretch: true, ...AUTO });
+    expect(options).toEqual({ bitDepth: 16, applyStfStretch: true, ...AUTO, rowOrder: "bottom-up" });
+  });
+
+  it("asks for the PNG in the row order of the selected file, so a ROWORDER = 'TOP-DOWN' file exports as 0.9.x did", async () => {
+    const run = elements(render({ rowOrder: "top-down" })).find((el) => el.props.label === "Export as PNG");
+    await (run?.props.onClick as () => Promise<void>)();
+    expect(exportPngMock.mock.calls[0][2]).toMatchObject({ rowOrder: "top-down" });
   });
 
   it("keeps an RGB image on its own PNG path, as shown or with the automatic linked STF, instead of the Image tool's mono STF", async () => {
@@ -153,6 +160,6 @@ describe("ExportPanel PNG switch (EX-01)", () => {
     const [r, g, b, output, options] = exportRgbPngMock.mock.calls[0];
     expect([r, g, b]).toEqual([CHANNELS.r, CHANNELS.g, CHANNELS.b]);
     expect(String(output)).toMatch(/^C:\/out\/astroburst_composite_stf_16bit_\d{8}-\d{6}-\d{3}\.png$/);
-    expect(options).toEqual({ bitDepth: 16, applyStfStretch: true, linked: true });
+    expect(options).toEqual({ bitDepth: 16, applyStfStretch: true, linked: true, rowOrder: "bottom-up" });
   });
 });

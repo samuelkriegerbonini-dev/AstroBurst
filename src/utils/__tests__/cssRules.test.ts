@@ -79,6 +79,21 @@ describe("viewer canvas", () => {
   it("keeps touch panning to the viewer, so a pan drag does not scroll or zoom the page", () => {
     expect(rule(viewerCss, ".ab-viewer-canvas").get("touch-action")).toBe("none");
   });
+
+  it("draws the keyboard focus ring of the canvas as a layer above the image layers, which would paint over an inset outline", () => {
+    expect(rule(viewerCss, ".ab-viewer-canvas:focus-visible").get("outline")).toBe("none");
+    const ring = rule(viewerCss, ".ab-viewer-canvas:focus-visible::after");
+    expect(ring.get("position")).toBe("absolute");
+    expect(ring.get("inset")).toBe("0");
+    expect(ring.get("pointer-events")).toBe("none");
+    expect(Number(ring.get("z-index"))).toBeGreaterThan(10);
+    expect(ring.get("box-shadow")).toBe("inset 0 0 0 2px var(--ab-accent)");
+  });
+
+  it("paints the viewer background from the --ab-bg-viewer token", () => {
+    expect(rule(indexCss, ":root").get("--ab-bg-viewer")).toBe("rgba(5, 5, 16, 0.9)");
+    expect(rule(viewerCss, ".ab-viewer-root").get("background")).toBe("var(--ab-bg-viewer)");
+  });
 });
 
 describe("sidebar rail", () => {

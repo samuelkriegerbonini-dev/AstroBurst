@@ -11,11 +11,9 @@ use crate::cmd::common::{blocking_cmd, save_auto_stf_preview_png, write_derived_
 use crate::cmd::cube::{cube_frame_json, CARD_GROUP, CARD_INTEGRATION};
 use crate::core::cube::cache::GLOBAL_CUBE_CACHE;
 use crate::core::ramp::info::{ramp_info, roman_ramp_info, RampInfo};
-use crate::infra::asdf::converter::{
-    is_asdf_file, is_interleaved_layout, list_arrays, plane_geometry, AsdfArrayInfo, AsdfImage,
-};
+use crate::infra::asdf::converter::{is_asdf_file, is_interleaved_layout, list_arrays, plane_geometry, AsdfArrayInfo};
 use crate::infra::asdf::tree::untag;
-use crate::infra::asdf::AsdfFile;
+use crate::infra::asdf::{AsdfFile, AsdfLazyArray};
 use crate::infra::fits::gzip::resolve_gzip;
 use crate::infra::fits::reader::{extract_header_by_index, list_extensions, read_primary_header, HduInfo};
 use crate::infra::fits::table::{list_tables, load_bintable, Column, ColumnInfo, ColumnValues, TableHdu};
@@ -76,21 +74,21 @@ pub struct TablePreview {
 
 struct AsdfRampEntry {
     path: String,
-    key: String,
-    mtime: Option<SystemTime>,
-    image: Arc<AsdfImage>,
-}
-
-static ASDF_RAMP_CACHE: Mutex<Option<AsdfRampEntry>> = Mutex::new(None);
-
-struct AsdfSourceEntry {
-    path: String,
     plane: PlaneSelector,
     mtime: Option<SystemTime>,
     source: Arc<AsdfRampSource>,
+    array: Arc<AsdfLazyArray>,
 }
 
-static ASDF_SOURCE_CACHE: Mutex<Option<AsdfSourceEntry>> = Mutex::new(None);
+impl AsdfRampEntry {
+    fn serves(&self, path: &str, plane: &PlaneSelector, mtime: Option<SystemTime>) -> bool {
+        self.path == path
+            && self.mtime == mtime
+            && (&self.plane == plane || matches!(plane, PlaneSelector::Array(key) if *key == self.source.key))
+    }
+}
+
+static ASDF_RAMP_CACHE: Mutex<Option<AsdfRampEntry>> = Mutex::new(None);
 
 #[cfg(test)]
 static ASDF_RAMP_CACHE_EVENTS: Mutex<(usize, usize)> = Mutex::new((0, 0));
@@ -126,51 +124,26 @@ fn file_mtime(path: &str) -> Option<SystemTime> {
     std::fs::metadata(path).ok().and_then(|m| m.modified().ok())
 }
 
-fn cached_asdf_image(path: &str, key: &str, mtime: Option<SystemTime>) -> Option<Arc<AsdfImage>> {
-    let slot = ASDF_RAMP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    slot.as_ref().filter(|entry| entry.path == path && entry.key == key && entry.mtime == mtime).map(|entry| Arc::clone(&entry.image))
-}
-
-fn load_asdf_image(asdf: &AsdfFile, path: &str, key: &str, mtime: Option<SystemTime>) -> Result<Arc<AsdfImage>> {
-    let mut slot = ASDF_RAMP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    slot.take();
-    let image = Arc::new(AsdfImage::load_array(asdf, key).map_err(|e| anyhow!("ASDF load failed: {}", e))?);
-    *slot = Some(AsdfRampEntry { path: path.to_string(), key: key.to_string(), mtime, image: Arc::clone(&image) });
-    Ok(image)
-}
-
-fn asdf_ramp_image(path: &str, key: &str) -> Result<Arc<AsdfImage>> {
+fn asdf_ramp(path: &str, plane: &PlaneSelector) -> Result<(Arc<AsdfRampSource>, Arc<AsdfLazyArray>)> {
     let mtime = file_mtime(path);
-    if let Some(image) = cached_asdf_image(path, key, mtime) {
+    let mut slot = ASDF_RAMP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = slot.as_ref().filter(|entry| entry.serves(path, plane, mtime)) {
         note_cache_event(true);
-        return Ok(image);
+        return Ok((Arc::clone(&entry.source), Arc::clone(&entry.array)));
     }
     note_cache_event(false);
-    ASDF_RAMP_CACHE.lock().unwrap_or_else(|e| e.into_inner()).take();
-    load_asdf_image(&open_asdf(path)?, path, key, mtime)
-}
-
-fn cached_asdf_source(path: &str, plane: &PlaneSelector, mtime: Option<SystemTime>) -> Option<Arc<AsdfRampSource>> {
-    let slot = ASDF_SOURCE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    slot.as_ref().filter(|entry| entry.path == path && &entry.plane == plane && entry.mtime == mtime).map(|entry| Arc::clone(&entry.source))
-}
-
-fn asdf_ramp(path: &str, plane: &PlaneSelector, with_image: bool) -> Result<(Arc<AsdfRampSource>, Option<Arc<AsdfImage>>)> {
-    let mtime = file_mtime(path);
-    if let Some(source) = cached_asdf_source(path, plane, mtime) {
-        let image = if with_image { Some(asdf_ramp_image(path, &source.key)?) } else { None };
-        return Ok((source, image));
-    }
+    slot.take();
     let asdf = open_asdf(path)?;
     let source = Arc::new(ramp_source_of(&asdf, path, plane)?);
-    *ASDF_SOURCE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some(AsdfSourceEntry { path: path.to_string(), plane: plane.clone(), mtime, source: Arc::clone(&source) });
-    let image = match (with_image, cached_asdf_image(path, &source.key, mtime)) {
-        (false, _) => None,
-        (true, Some(image)) => Some(image),
-        (true, None) => Some(load_asdf_image(&asdf, path, &source.key, mtime)?),
-    };
-    Ok((source, image))
+    let array = Arc::new(AsdfLazyArray::from_file(asdf, &source.key).map_err(|e| anyhow!("ASDF load failed: {}", e))?);
+    *slot = Some(AsdfRampEntry {
+        path: path.to_string(),
+        plane: plane.clone(),
+        mtime,
+        source: Arc::clone(&source),
+        array: Arc::clone(&array),
+    });
+    Ok((source, array))
 }
 
 pub(crate) fn release_asdf_ramp(path: &str) {
@@ -178,10 +151,6 @@ pub(crate) fn release_asdf_ramp(path: &str) {
     let mut slot = ASDF_RAMP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if slot.as_ref().is_some_and(|entry| path_key(&entry.path) == source) {
         slot.take();
-    }
-    let mut parsed = ASDF_SOURCE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if parsed.as_ref().is_some_and(|entry| path_key(&entry.path) == source) {
-        parsed.take();
     }
 }
 
@@ -338,7 +307,7 @@ pub(crate) fn ramp_info_json(path: &str) -> Result<serde_json::Value> {
     if !is_asdf_ref(&reference) {
         return fits_ramp_info_json(path);
     }
-    let (source, _) = asdf_ramp(&reference.path, &reference.plane, false)?;
+    let (source, _) = asdf_ramp(&reference.path, &reference.plane)?;
     let geometry = plane_geometry(&source.shape);
     Ok(json!({
         KEY_SOURCE: SOURCE_ASDF,
@@ -350,21 +319,11 @@ pub(crate) fn ramp_info_json(path: &str) -> Result<serde_json::Value> {
     }))
 }
 
-fn asdf_pixel_series(image: &AsdfImage, x: usize, y: usize) -> Result<Vec<f32>> {
-    let (width, height) = (image.width, image.height);
-    if x >= width || y >= height {
-        bail!("Pixel ({}, {}) out of bounds", y, x);
-    }
-    let plane_len = width * height;
-    (0..image.plane_count())
-        .map(|g| {
-            image
-                .data
-                .get(g * plane_len + y * width + x)
-                .copied()
-                .with_context(|| format!("resultant {} is missing from the ASDF array", g))
-        })
-        .collect()
+fn asdf_pixel_series(array: &AsdfLazyArray, x: usize, y: usize) -> Result<Vec<f32>> {
+    array
+        .pixel_series(x, y)
+        .map_err(|e| anyhow!("ASDF read failed: {}", e))?
+        .with_context(|| format!("Pixel ({}, {}) out of bounds", y, x))
 }
 
 pub(crate) fn ramp_pixel_series_json(path: &str, x: usize, y: usize, integration: Option<usize>) -> Result<serde_json::Value> {
@@ -374,10 +333,9 @@ pub(crate) fn ramp_pixel_series_json(path: &str, x: usize, y: usize, integration
         if integration != 0 {
             bail!("Integration {} out of range (nints=1)", integration);
         }
-        let (source, image) = asdf_ramp(&reference.path, &reference.plane, true)?;
-        let image = image.context("the ASDF ramp array was not loaded")?;
-        let values = asdf_pixel_series(&image, x, y)?;
-        (values, source.ramp.clone(), image.plane_count(), 1)
+        let (source, array) = asdf_ramp(&reference.path, &reference.plane)?;
+        let values = asdf_pixel_series(&array, x, y)?;
+        (values, source.ramp.clone(), array.plane_count(), 1)
     } else {
         let cube = GLOBAL_CUBE_CACHE.get_or_open(path)?;
         let values = cube.extract_group_series(y, x, integration)?;
@@ -495,11 +453,11 @@ pub(crate) fn ramp_frame_json(
     if !is_asdf_ref(&reference) {
         return cube_frame_json(path, frame_index, output_path, output_fits);
     }
-    let (_, image) = asdf_ramp(&reference.path, &reference.plane, true)?;
-    let image = image.context("the ASDF ramp array was not loaded")?;
-    let plane = image
-        .plane(frame_index)
-        .with_context(|| format!("Frame index {} out of range (depth={})", frame_index, image.plane_count()))?;
+    let (_, array) = asdf_ramp(&reference.path, &reference.plane)?;
+    if frame_index >= array.plane_count() {
+        bail!("Frame index {} out of range (depth={})", frame_index, array.plane_count());
+    }
+    let plane = array.plane(frame_index).map_err(|e| anyhow!("ASDF read failed: {}", e))?;
     save_auto_stf_preview_png(&plane, output_path)?;
     if let Some(fits_path) = output_fits {
         write_derived_fits(fits_path, &plane, Some(&asdf_frame_header(frame_index)))?;
@@ -566,6 +524,15 @@ mod tests {
         let path = dir.path().join(name);
         std::fs::write(&path, bytes).unwrap();
         path.to_str().unwrap().to_string()
+    }
+
+    fn ramp_array(path: &str, key: &str) -> Result<Arc<AsdfLazyArray>> {
+        asdf_ramp(path, &PlaneSelector::Array(key.to_string())).map(|(_, array)| array)
+    }
+
+    fn touch_later(path: &str) {
+        let later = SystemTime::now() + std::time::Duration::from_secs(5);
+        File::options().write(true).open(path).unwrap().set_modified(later).unwrap();
     }
 
     fn ramp_value(i: usize, g: usize, y: usize, x: usize) -> u16 {
@@ -847,16 +814,16 @@ mod tests {
         let _serial = ASDF_CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let path = write_asdf(&dir, "release.asdf", ROMAN_RAMP_TREE);
-        let image = asdf_ramp_image(&path, "roman.data").unwrap();
+        let image = ramp_array(&path, "roman.data").unwrap();
         assert_eq!(Arc::strong_count(&image), 2, "the cache holds the second reference");
-        assert!(asdf_ramp_image(&path, "roman.missing").is_err());
+        assert!(ramp_array(&path, "roman.missing").is_err());
         assert_eq!(Arc::strong_count(&image), 1, "a miss drops the old entry before loading the new array");
-        let image = asdf_ramp_image(&path, "roman.data").unwrap();
+        let image = ramp_array(&path, "roman.data").unwrap();
         assert_eq!(Arc::strong_count(&image), 2);
         release_asdf_ramp(&format!("{}#array=roman.data", path));
         assert_eq!(Arc::strong_count(&image), 1, "release forgets the entry of that file");
         let other = write_asdf(&dir, "other.asdf", ROMAN_RAMP_TREE);
-        let kept = asdf_ramp_image(&other, "roman.data").unwrap();
+        let kept = ramp_array(&other, "roman.data").unwrap();
         release_asdf_ramp(&path);
         assert_eq!(Arc::strong_count(&kept), 2, "releasing another file keeps the entry");
         release_asdf_ramp(&other);
@@ -868,12 +835,12 @@ mod tests {
         let _serial = ASDF_CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let path = write_asdf(&dir, "released_by_cmd.asdf", ROMAN_RAMP_TREE);
-        let image = asdf_ramp_image(&path, "roman.data").unwrap();
+        let image = ramp_array(&path, "roman.data").unwrap();
         assert_eq!(Arc::strong_count(&image), 2, "precondition: the slot holds the array");
         crate::cmd::io::release_cube_cmd(format!("{}#array=roman.data", path)).await.unwrap();
         assert_eq!(Arc::strong_count(&image), 1, "release_cube_cmd forgets the cached ASDF ramp");
 
-        let image = asdf_ramp_image(&path, "roman.data").unwrap();
+        let image = ramp_array(&path, "roman.data").unwrap();
         assert_eq!(Arc::strong_count(&image), 2);
         let forward_slashes = path.replace('\\', "/");
         if cfg!(windows) {
@@ -913,12 +880,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = write_asdf(&dir, "cached.asdf", ROMAN_RAMP_TREE);
         let before = *ASDF_RAMP_CACHE_EVENTS.lock().unwrap();
-        let first = asdf_ramp_image(&path, "roman.data").unwrap();
-        let second = asdf_ramp_image(&path, "roman.data").unwrap();
+        let first = ramp_array(&path, "roman.data").unwrap();
+        let second = ramp_array(&path, "roman.data").unwrap();
         assert!(Arc::ptr_eq(&first, &second), "the second call must reuse the loaded array");
-        let other = asdf_ramp_image(&path, "roman.dq").unwrap();
+        let other = ramp_array(&path, "roman.dq").unwrap();
         assert!(!Arc::ptr_eq(&first, &other));
-        let back = asdf_ramp_image(&path, "roman.data").unwrap();
+        let back = ramp_array(&path, "roman.data").unwrap();
         assert!(!Arc::ptr_eq(&first, &back), "a single-entry cache reloads after another key displaced it");
         let after = *ASDF_RAMP_CACHE_EVENTS.lock().unwrap();
         let (hits, misses) = (after.0 - before.0, after.1 - before.1);
@@ -934,9 +901,8 @@ mod tests {
         assert!(ramp_pixel_series_json(&path, 1, 0, Some(1)).is_err());
         assert!(ramp_pixel_series_json(&path, 2, 0, None).is_err());
 
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::write(&path, std::fs::read(&path).unwrap()).unwrap();
-        let rewritten = asdf_ramp_image(&path, "roman.data").unwrap();
+        touch_later(&path);
+        let rewritten = ramp_array(&path, "roman.data").unwrap();
         assert!(!Arc::ptr_eq(&back, &rewritten), "a newer mtime must reload the array");
     }
 
@@ -1000,11 +966,87 @@ mod tests {
         }
         let parses = asdf_source_parses() - before;
         assert_eq!(parses, 1, "seven requests on the same file and array parsed the ASDF tree {parses} times");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::write(&path, std::fs::read(&path).unwrap()).unwrap();
+        touch_later(&path);
         ramp_pixel_series_json(&path, 0, 0, None).unwrap();
         assert_eq!(asdf_source_parses() - before, 2, "a rewritten file is parsed again");
         release_asdf_ramp(&path);
+    }
+
+    const BLOCK_RAMP_TREE: &str = "roman:\n  meta:\n    exposure:\n      frame_time: 3.04\n  data: !core/ndarray-1.0.0\n    source: 0\n    datatype: uint16\n    byteorder: big\n    shape: [4, 6, 5]\n";
+    const BLOCK_RAMP_PLANE: usize = 30;
+
+    fn resultant_value(g: usize, y: usize, x: usize) -> u16 {
+        (1000 + g * 100 + y * 10 + x) as u16
+    }
+
+    fn write_block_ramp(dir: &tempfile::TempDir, name: &str, stored_samples: usize) -> String {
+        let stored: Vec<u8> = (0..stored_samples)
+            .flat_map(|i| {
+                let (g, r) = (i / BLOCK_RAMP_PLANE, i % BLOCK_RAMP_PLANE);
+                resultant_value(g, r / 5, r % 5).to_be_bytes()
+            })
+            .collect();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"#ASDF 1.0.0\n#ASDF_STANDARD 1.5.0\n%YAML 1.1\n%TAG ! tag:stsci.edu:asdf/\n--- !core/asdf-1.1.0\n");
+        bytes.extend_from_slice(BLOCK_RAMP_TREE.as_bytes());
+        bytes.extend_from_slice(b"...\n");
+        bytes.extend_from_slice(&[0xd3, 0x42, 0x4c, 0x4b]);
+        bytes.extend_from_slice(&48u16.to_be_bytes());
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes.extend_from_slice(b"\0\0\0\0");
+        for _ in 0..3 {
+            bytes.extend_from_slice(&(stored.len() as u64).to_be_bytes());
+        }
+        bytes.extend_from_slice(&[0u8; 16]);
+        bytes.extend_from_slice(&stored);
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().to_string()
+    }
+
+    fn frame_values(dir: &tempfile::TempDir, path: &str, frame: usize) -> Result<Vec<f32>> {
+        let png = dir.path().join(format!("frame_{frame}.png"));
+        let fits = dir.path().join(format!("frame_{frame}.fits"));
+        ramp_frame_json(path, frame, png.to_str().unwrap(), Some(fits.to_str().unwrap()))?;
+        let reopened = extract_image_mmap(&File::open(&fits)?)?;
+        Ok(reopened.image.iter().copied().collect())
+    }
+
+    #[test]
+    fn ramp_inspection_reads_planes_and_series_without_decoding_the_whole_ramp() {
+        use crate::infra::asdf::converter::AsdfImage;
+        let _serial = ASDF_CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let whole = write_block_ramp(&dir, "whole.asdf", 4 * BLOCK_RAMP_PLANE);
+        let reference = AsdfImage::load_array(&AsdfFile::open(&whole).unwrap(), ROMAN_DATA_KEY).unwrap();
+        for y in 0..6 {
+            for x in 0..5 {
+                let expected: Vec<f32> = (0..4).map(|g| f32::from(resultant_value(g, y, x))).collect();
+                let decoded: Vec<f32> = (0..4).map(|g| reference.data[g * BLOCK_RAMP_PLANE + y * 5 + x]).collect();
+                assert_eq!(decoded, expected, "the reference decode of pixel ({x}, {y})");
+                let series = ramp_pixel_series_json(&whole, x, y, None).unwrap();
+                assert_eq!(series[KEY_VALUES], json!(expected), "pixel ({x}, {y})");
+                assert_eq!(series[KEY_NGROUPS], 4);
+            }
+        }
+        for frame in 0..4 {
+            let expected: Vec<f32> = (0..BLOCK_RAMP_PLANE).map(|i| f32::from(resultant_value(frame, i / 5, i % 5))).collect();
+            assert_eq!(reference.plane(frame).unwrap().iter().copied().collect::<Vec<f32>>(), expected);
+            assert_eq!(frame_values(&dir, &whole, frame).unwrap(), expected, "frame {frame}");
+        }
+        release_asdf_ramp(&whole);
+
+        let cut = write_block_ramp(&dir, "cut.asdf", 3 * BLOCK_RAMP_PLANE + 5);
+        assert!(AsdfImage::load_array(&AsdfFile::open(&cut).unwrap(), ROMAN_DATA_KEY).is_err(), "precondition: the whole ramp cannot be decoded");
+        assert_eq!(ramp_info_json(&cut).unwrap()[RES_FRAMES], 4);
+        let frame = frame_values(&dir, &cut, 2)
+            .unwrap_or_else(|e| panic!("a frame must be read on its own, not through a decode of the whole ramp: {e:#}"));
+        assert_eq!(frame[7], f32::from(resultant_value(2, 1, 2)));
+        let series = ramp_pixel_series_json(&cut, 2, 0, None)
+            .unwrap_or_else(|e| panic!("a pixel series must be read on its own, not through a decode of the whole ramp: {e:#}"));
+        assert_eq!(series[KEY_VALUES], json!([1002.0, 1102.0, 1202.0, 1302.0]));
+        assert!(ramp_pixel_series_json(&cut, 2, 1, None).is_err(), "the last resultant of row 1 is not in the block");
+        release_asdf_ramp(&cut);
     }
 
     #[test]

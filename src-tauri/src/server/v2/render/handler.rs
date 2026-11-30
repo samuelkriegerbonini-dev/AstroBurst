@@ -12,13 +12,17 @@ use astroburst_lib::core::astrometry::wcs::WcsTransform;
 use astroburst_lib::infra::wcs_source::load_wcs;
 use astroburst_lib::core::imaging::colormap::{apply_colormap_inverted, encode_png_rgb8, Colormap};
 use astroburst_lib::core::imaging::scale::{
-    normalize_and_stretch, resolve_limits, symmetric_about, validate_symmetric_centre, LimitMode,
-    StretchKind, DEFAULT_ASINH_A, DEFAULT_POWER, DEFAULT_SYMMETRIC_CENTRE, MAX_ABS_SYMMETRIC_CENTRE,
-    SYMMETRIC_FALLBACK_NOTE, SYMMETRIC_NONLINEAR_STRETCH_NOTE,
+    dq_exclusion_for, normalize_and_stretch, resolve_limits, resolve_limits_leaving_out_flagged, symmetric_about,
+    validate_symmetric_centre, LimitMode, StretchKind, DEFAULT_ASINH_A, DEFAULT_POWER, DEFAULT_SYMMETRIC_CENTRE,
+    MAX_ABS_SYMMETRIC_CENTRE, SYMMETRIC_FALLBACK_NOTE, SYMMETRIC_NONLINEAR_STRETCH_NOTE,
 };
+use astroburst_lib::core::imaging::dq_flags::apply_exclusion;
+use astroburst_lib::infra::cache::{ImageCache, ImageEntry};
+use astroburst_lib::infra::image_source::load_companions_into;
 
 use crate::error::{AppError, Result};
 use crate::extractors::SessionExtractor;
+use crate::v2::images::load_ref;
 
 use super::super::bin::padding_area_downsample;
 use super::super::region::{resolve_region_clamped, RegionSpec, ResolvedRegion};
@@ -63,6 +67,8 @@ pub struct ScaleSpec {
     pub symmetric: Option<bool>,
     #[serde(default, alias = "center")]
     pub centre: Option<f64>,
+    #[serde(default)]
+    pub exclude_dq: Option<bool>,
 }
 
 enum DrawOp {
@@ -162,6 +168,13 @@ fn draw_overlays(
     }
 }
 
+fn dq_exclusion_in_region(cache: &ImageCache, entry: &ImageEntry, region: &ResolvedRegion) -> Option<ndarray::Array2<u8>> {
+    let comps = load_companions_into(cache, entry, load_ref);
+    let (dq, _) = comps.dq.as_ref()?;
+    let map = dq_exclusion_for(&dq.int_plane()?.bits, comps.exclusion_mask(), entry.arr().dim())?;
+    Some(map.slice(s![region.y..region.y + region.height, region.x..region.x + region.width]).to_owned())
+}
+
 fn names_of<T: Copy>(all: &[T], name: fn(T) -> &'static str) -> String {
     all.iter().map(|&k| name(k)).collect::<Vec<_>>().join(", ")
 }
@@ -232,7 +245,9 @@ pub async fn render(
         .ok_or_else(|| AppError::NotFound(format!("image ref {target} not found in session")))?;
     let wcs_path = session.wcs_source_path(&target);
     let region = params.region.clone();
-    let (wcs, resolved, region_arr) = tokio::task::spawn_blocking(move || {
+    let exclude_dq = params.scale.as_ref().and_then(|s| s.exclude_dq).unwrap_or(false);
+    let cache = session.cache.clone();
+    let (wcs, resolved, region_arr, dq_region) = tokio::task::spawn_blocking(move || {
         let arr = entry.arr();
         let (rows, cols) = arr.dim();
         let wcs = entry.header().and_then(|h| load_wcs(&wcs_path, h).ok());
@@ -243,7 +258,8 @@ pub async fn render(
         let region_arr = arr
             .slice(s![resolved.y..resolved.y + resolved.height, resolved.x..resolved.x + resolved.width])
             .to_owned();
-        Ok::<_, AppError>((wcs, resolved, region_arr))
+        let dq_region = if exclude_dq { dq_exclusion_in_region(&cache, &entry, &resolved) } else { None };
+        Ok::<_, AppError>((wcs, resolved, region_arr, dq_region))
     })
     .await
     .map_err(|e| AppError::Internal(anyhow::anyhow!("task panic: {e}")))??;
@@ -272,8 +288,13 @@ pub async fn render(
         .filter(|s| s.is_finite() && *s > 0.0);
     let overlays = build_overlays(&params.overlays, wcs.as_ref(), pixel_scale, factor);
 
+    let dq_excluded = dq_region.as_ref().map(|m| m.iter().filter(|&&v| v != 0).count() as u64);
     let resolved_c = resolved.clone();
     let (png, vmin, vmax, below_frac, above_frac, symmetric_fallback) = tokio::task::spawn_blocking(move || {
+        let left_out_before_binning = match &dq_region {
+            Some(map) if factor > 1 => Some(apply_exclusion(&region_arr, map).map_err(AppError::Internal)?),
+            _ => None,
+        };
         let display = if factor > 1 {
             let out_rows = resolved_c.height.div_ceil(factor).max(1);
             let out_cols = resolved_c.width.div_ceil(factor).max(1);
@@ -283,7 +304,10 @@ pub async fn render(
         };
         let (disp_rows, disp_cols) = display.dim();
 
-        let (vmin, vmax) = resolve_limits(&display, mode);
+        let (vmin, vmax) = match &left_out_before_binning {
+            Some(kept) => resolve_limits(&padding_area_downsample(kept, disp_rows, disp_cols), mode),
+            None => resolve_limits_leaving_out_flagged(&display, dq_region.as_ref(), mode).map_err(AppError::Internal)?,
+        };
         let (vmin, vmax, symmetric_fallback) = match symmetric_centre {
             Some(c) => {
                 let s = symmetric_about(c, vmin, vmax);
@@ -331,6 +355,8 @@ pub async fn render(
         "symmetric": symmetric_centre.is_some(),
         "centre": symmetric_centre,
         "notes": notes,
+        "masked": dq_excluded.is_some(),
+        "dq_excluded": dq_excluded,
         "stretch": stretch_kind.name(),
         "colormap": cmap.name(),
         "binning_applied": factor,
@@ -487,5 +513,92 @@ mod tests {
             assert!(message.contains("centre must be"), "{message}");
             assert!(hint.expect("hint present").contains("scale.centre"));
         }
+    }
+
+    async fn post_render_json(app: &axum::Router, uri: String, body: serde_json::Value) -> Response {
+        use tower::ServiceExt;
+        app.clone()
+            .oneshot(
+                axum::http::Request::post(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn jwst_ramp_with_two_dq_flagged_pixels(dir: &tempfile::TempDir) -> (axum::Router, String) {
+        let mef = dir.path().join("jw_ramp_cal.fits");
+        crate::tests::v2_fixtures::write_mef_with_dq(&mef, 4, 4);
+        let state = crate::state::AppState::new(std::sync::Arc::new(crate::config::ServerConfig::default()));
+        let sid = state.create_session().unwrap().id.clone();
+        let app = crate::router::build_router(state);
+        let opened = post_render_json(&app, format!("/v2/sessions/{sid}/open"), json!({ "path": mef, "hdu": 1 })).await;
+        assert_eq!(opened.status(), axum::http::StatusCode::OK);
+        (app, sid)
+    }
+
+    async fn rendered_limits(app: &axum::Router, sid: &str, body: serde_json::Value) -> serde_json::Value {
+        let resp = post_render_json(app, format!("/v2/sessions/{sid}/render"), body).await;
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        serde_json::from_str(resp.headers()["x-render-resolved"].to_str().unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn render_leaves_dq_flagged_pixels_out_of_the_limits_like_the_desktop_when_exclude_dq_is_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, sid) = jwst_ramp_with_two_dq_flagged_pixels(&dir).await;
+        for scale in [
+            json!({ "algorithm": "minmax", "exclude_dq": true }),
+            json!({ "algorithm": "percentile", "percentile": [0.0, 100.0], "exclude_dq": true }),
+        ] {
+            let resolved = rendered_limits(&app, &sid, json!({ "scale": scale })).await;
+            assert_eq!((resolved["vmin"].as_f64(), resolved["vmax"].as_f64()), (Some(2.0), Some(15.0)), "{resolved}");
+            assert_eq!(resolved["masked"], true, "{resolved}");
+            assert_eq!(resolved["dq_excluded"], 2, "{resolved}");
+        }
+    }
+
+    #[tokio::test]
+    async fn render_keeps_dq_flagged_pixels_in_the_limits_when_exclude_dq_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, sid) = jwst_ramp_with_two_dq_flagged_pixels(&dir).await;
+        for scale in [json!({ "algorithm": "minmax" }), json!({ "algorithm": "minmax", "exclude_dq": false })] {
+            let resolved = rendered_limits(&app, &sid, json!({ "scale": scale })).await;
+            assert_eq!((resolved["vmin"].as_f64(), resolved["vmax"].as_f64()), (Some(1.0), Some(15.0)), "{resolved}");
+            assert!(resolved["dq_excluded"].is_null(), "{resolved}");
+        }
+    }
+
+    #[tokio::test]
+    async fn render_of_a_region_leaves_out_only_the_dq_flagged_pixels_inside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, sid) = jwst_ramp_with_two_dq_flagged_pixels(&dir).await;
+        let resolved = rendered_limits(
+            &app,
+            &sid,
+            json!({
+                "region": { "type": "pixel", "x": 1, "y": 0, "width": 2, "height": 2 },
+                "scale": { "algorithm": "minmax", "exclude_dq": true },
+            }),
+        )
+        .await;
+        assert_eq!((resolved["vmin"].as_f64(), resolved["vmax"].as_f64()), (Some(2.0), Some(5.0)), "{resolved}");
+        assert_eq!(resolved["dq_excluded"], 2, "{resolved}");
+    }
+
+    #[tokio::test]
+    async fn binned_render_leaves_the_dq_flagged_pixels_out_of_each_block_before_the_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, sid) = jwst_ramp_with_two_dq_flagged_pixels(&dir).await;
+        let resolved = rendered_limits(
+            &app,
+            &sid,
+            json!({ "max_dim": 2, "scale": { "algorithm": "minmax", "exclude_dq": true } }),
+        )
+        .await;
+        assert_eq!(resolved["binning_applied"], 2, "{resolved}");
+        assert_eq!((resolved["vmin"].as_f64(), resolved["vmax"].as_f64()), (Some(4.0), Some(12.5)), "{resolved}");
     }
 }

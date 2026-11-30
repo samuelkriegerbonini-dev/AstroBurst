@@ -51,13 +51,14 @@ export interface MastMission {
   id: MastMissionId;
   label: string;
   availability: MastAvailability;
-  capabilities: { search: boolean; images: boolean; products: boolean };
+  capabilities: { search: boolean; images: boolean; products: boolean; downloads?: boolean };
   views: { gallery: boolean; table: boolean };
   quickFilters: MastQuickFilter[];
   defaultColumns: MastColumn[];
   note: string | null;
   checkedOn: string;
   filterGroups: MastFilterGroup[];
+  downloadsNote?: string | null;
 }
 
 export interface MastResolved {
@@ -341,6 +342,7 @@ export interface MastDownloadItem {
   action: MastDownloadAction | null;
   error: MastError | null;
   calibration?: MastCalibration;
+  partBytes?: number;
 }
 
 export interface MastFootprintInput {

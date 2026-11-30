@@ -40,7 +40,7 @@ function ImageTool() {
   const { display } = useDisplayContext();
   const { excludeDq } = useDqContext();
   const { gpuDisplay } = useToolHost();
-  const { target, effectivePath, compositeOnScreen, rgbPath, regionKey, measureKey, targetWidth, targetHeight, filePath } =
+  const { target, effectivePath, compositeOnScreen, rgbPath, regionKey, measureKey, targetWidth, targetHeight, filePath, rowOrder } =
     useAnalysisMeasure();
 
   const rgbStfMode = rgbStfPanelMode({
@@ -192,7 +192,7 @@ function ImageTool() {
 
         {showFft && effectivePath && (
           <section id={ANALYSIS_SECTION.fft.id}>
-            <FFTPanel filePath={effectivePath} computeFftSpectrum={computeFftSpectrum} />
+            <FFTPanel filePath={effectivePath} computeFftSpectrum={computeFftSpectrum} rowOrder={rowOrder} />
           </section>
         )}
 
@@ -204,6 +204,7 @@ function ImageTool() {
               rgbPath={rgbPath}
               imageWidth={targetWidth}
               imageHeight={targetHeight}
+              rowOrder={rowOrder}
             />
           </section>
         )}

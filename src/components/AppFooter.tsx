@@ -21,14 +21,13 @@ export default function AppFooter({ mode, onModeChange, onOpenPalette, onOpenSho
   return (
     <footer
       data-testid="app-footer"
-      className="px-4 py-1.5 flex items-center justify-between shrink-0"
-      style={{ borderTop: "1px solid var(--ab-border)", background: "rgba(5,5,16,0.6)" }}
+      className="ab-app-footer px-4 py-1.5 flex items-center justify-between shrink-0"
     >
       <div className="flex items-center gap-3">
         <div className="flex items-center gap-2.5 pointer-events-auto select-none">
           <AstroLogo size={22} showText={false} className="opacity-40" />
           <span className="text-[10px] font-bold tracking-[0.25em] uppercase cosmic-text" style={{ opacity: 0.6 }}>AstroBurst</span>
-          <span className="text-[9px] font-mono uppercase" style={{ color: "rgba(20,184,166,0.55)" }}>{APP_VERSION}</span>
+          <span className="text-[10px] font-mono uppercase" style={{ color: "color-mix(in srgb, var(--ab-teal) 80%, transparent)" }}>{APP_VERSION}</span>
         </div>
         <ModeSwitch mode={mode} onChange={onModeChange} />
         {children ? (

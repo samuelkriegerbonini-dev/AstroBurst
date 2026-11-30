@@ -104,3 +104,15 @@ describe("exportFitsRgbWithHeader", () => {
     expect(out.headerWarning).toBeNull();
   });
 });
+
+describe("PNG exports carry the row order the viewer shows", () => {
+  beforeEach(() => typedInvokeMock.mockReset());
+
+  it("sends the row order of the selected file to both PNG commands, so the PNG has row 0 where the viewer draws it", async () => {
+    const { exportPng, exportRgbPng } = await import("../export");
+    await exportPng("C:/data/i2d.fits", "C:/out/i2d.png", { rowOrder: "bottom-up" });
+    expect(typedInvokeMock).toHaveBeenLastCalledWith("export_png", expect.objectContaining({ rowOrder: "bottom-up" }));
+    await exportRgbPng(null, null, null, "C:/out/rgb.png", { rowOrder: "top-down" });
+    expect(typedInvokeMock).toHaveBeenLastCalledWith("export_rgb_png", expect.objectContaining({ rowOrder: "top-down" }));
+  });
+});

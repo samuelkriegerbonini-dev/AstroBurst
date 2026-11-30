@@ -2,6 +2,7 @@ use std::fs::File;
 
 use anyhow::{anyhow, bail, Context, Result};
 
+use crate::core::stacking::companions::companion_kinds;
 use crate::infra::fits::gzip::resolve_gzip;
 use crate::infra::fits::reader::{extract_header_by_index_merged, extract_header_mmap};
 use crate::types::header::HduHeader;
@@ -17,6 +18,9 @@ const MIB: f64 = 1024.0 * 1024.0;
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 const DRIZZLE_OUTPUT_PLANES: u64 = 5;
 const STACK_WORK_PLANES: u64 = 4;
+const MASK_BYTES: u64 = 1;
+const STACK_PLANE_OUTPUTS: u64 = 3;
+const DRIZZLE_PLANE_OUTPUTS: u64 = 4;
 const PIPELINE_STATS_PLANES: u64 = 4;
 const DRIZZLE_MIN_SCALE: f64 = 1.0;
 const DRIZZLE_MAX_SCALE: f64 = 4.0;
@@ -318,12 +322,40 @@ pub fn stack_copies(config: &StackConfig) -> bool {
     config.align || config.normalization != NormalizationMethod::None
 }
 
+fn companion_pixels(paths: &[String], sizes: &[FrameSize]) -> (u64, u64) {
+    paths.iter().zip(sizes).fold((0u64, 0u64), |(sigma, masked), (path, size)| {
+        let kinds = companion_kinds(path);
+        (
+            sigma.saturating_add(if kinds.sigma { size.pixels() } else { 0 }),
+            masked.saturating_add(if kinds.mask { size.pixels() } else { 0 }),
+        )
+    })
+}
+
+pub fn companion_bytes(
+    (sigma_pixels, masked_pixels): (u64, u64),
+    sigma_copies: bool,
+    output_planes: u64,
+    output_pixels: u64,
+) -> u64 {
+    if sigma_pixels == 0 && masked_pixels == 0 {
+        return 0;
+    }
+    let sigma = F32_BYTES.saturating_mul(sigma_pixels).saturating_mul(1 + sigma_copies as u64);
+    let masked = (F32_BYTES + MASK_BYTES).saturating_mul(masked_pixels);
+    let output = F32_BYTES.saturating_mul(output_planes).saturating_mul(output_pixels);
+    sigma.saturating_add(masked).saturating_add(output)
+}
+
 pub fn stack_memory_check(paths: &[String], config: &StackConfig, info: Option<MemoryInfo>) -> Result<Option<String>> {
     if info.is_none() {
         return Ok(None);
     }
     let sizes = frame_sizes(paths)?;
-    let required = stack_bytes(&pixel_counts(&sizes), stack_copies(config));
+    let pixels = pixel_counts(&sizes);
+    let (_, largest) = sum_and_max(&pixels);
+    let planes = companion_bytes(companion_pixels(paths, &sizes), config.align, STACK_PLANE_OUTPUTS, largest);
+    let required = stack_bytes(&pixels, stack_copies(config)).saturating_add(planes);
     check_memory(required, info, &MemoryJob::Stack { frames: sizes.len(), largest: largest_frame(&sizes) })
 }
 
@@ -345,9 +377,13 @@ pub fn drizzle_channels_memory_check(
     for paths in channels {
         let sizes = frame_sizes(paths)?;
         let pixels = pixel_counts(&sizes);
+        let (_, largest) = sum_and_max(&pixels);
+        let scale = config.scale.clamp(DRIZZLE_MIN_SCALE, DRIZZLE_MAX_SCALE);
+        let output_pixels = largest.saturating_mul((scale * scale).ceil() as u64);
         required = required
             .saturating_add(drizzle_bytes(&pixels, config.align, config.scale))
-            .saturating_add(registration_transient_bytes(&pixels, config.align, threads));
+            .saturating_add(registration_transient_bytes(&pixels, config.align, threads))
+            .saturating_add(companion_bytes(companion_pixels(paths, &sizes), false, DRIZZLE_PLANE_OUTPUTS, output_pixels));
         all.extend(sizes);
     }
     check_memory(required, info, &MemoryJob::Drizzle { frames: all.len(), largest: largest_frame(&all) })

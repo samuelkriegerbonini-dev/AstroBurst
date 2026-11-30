@@ -87,4 +87,5 @@ pub struct DrizzleRgbResult {
     pub stats_b: ChannelStats,
     pub scnr_applied: bool,
     pub warnings: Vec<String>,
+    pub companion_planes: Option<super::stacking::CompanionPlanesSummary>,
 }

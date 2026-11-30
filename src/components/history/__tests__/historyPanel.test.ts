@@ -236,6 +236,52 @@ describe("HistoryPanelView", () => {
     expect(render({ snapshot: snapshot(BRANCHED, {}, "a step is still running on this image") })).toContain("a step is still running on this image");
   });
 
+  it("says which build rebuilt a step and warns when it was another version than the one that computed it", () => {
+    const rebuilt = doc(
+      [
+        { ...node("n0001", null, BACKGROUND), rebuilt_app: "0.6.9", rebuilt_at: "2026-11-01T09:00:00Z" },
+        { ...node("n0002", "n0001", DENOISE), rebuilt_app: "0.9.1", rebuilt_at: "2026-11-20T10:00:00Z" },
+        node("n0003", "n0002", ARCSINH),
+      ],
+      "n0003",
+    );
+    const html = render({ snapshot: snapshot(rebuilt) });
+    expect(goToButton(html, "n0002").name).toContain("rebuilt by AstroBurst 0.9.1 on 2026-11-20T10:00:00Z, first computed by 0.6.9");
+    expect(goToButton(html, "n0001").name).toContain("rebuilt by AstroBurst 0.6.9 on 2026-11-01T09:00:00Z");
+    expect(goToButton(html, "n0001").name).not.toContain("first computed by");
+    expect(goToButton(html, "n0003").name).not.toContain("rebuilt by");
+    expect(textOf(html)).toContain(
+      "Rebuilt with AstroBurst 0.9.1: n0002 was first computed by another version; its pixels may differ from the original.",
+    );
+  });
+
+  it("gives no rebuild warning when every rebuilt step was rebuilt by the build that computed it", () => {
+    const rebuilt = doc([{ ...node("n0001", null, BACKGROUND), rebuilt_app: "0.6.9", rebuilt_at: "2026-11-01T09:00:00Z" }], "n0001");
+    expect(textOf(render({ snapshot: snapshot(rebuilt) }))).not.toContain("Rebuilt with AstroBurst");
+  });
+
+  it("lists every step rebuilt by another version in one warning per rebuilding version", () => {
+    const rebuilt = doc(
+      [
+        { ...node("n0001", null, BACKGROUND), rebuilt_app: "0.9.1", rebuilt_at: "2026-11-20T10:00:00Z" },
+        { ...node("n0002", "n0001", DENOISE), rebuilt_app: "0.9.1", rebuilt_at: "2026-11-20T10:00:01Z" },
+      ],
+      "n0002",
+    );
+    expect(textOf(render({ snapshot: snapshot(rebuilt) }))).toContain(
+      "Rebuilt with AstroBurst 0.9.1: n0001, n0002 were first computed by another version; their pixels may differ from the originals.",
+    );
+  });
+
+  it("shows the SHA-256 the history recorded for its source", () => {
+    const sha256 = "a5e7022d22e779fdf43b14fba6e7d23644c9547c920b6a52c13435c63706bfbc";
+    const withHash = { ...BRANCHED, image: { ...BRANCHED.image, sha256 } };
+    const html = render({ snapshot: snapshot(withHash) });
+    expect(textOf(html)).toContain("Source SHA-256: a5e7022d22e7");
+    expect(html).toContain(`title="${sha256}"`);
+    expect(textOf(render({ snapshot: snapshot(BRANCHED) }))).not.toContain("Source SHA-256");
+  });
+
   it("formats sizes in decimal units like the plan's estimates", () => {
     expect(formatDecimalBytes(16_941_456)).toBe("16.9 MB");
     expect(formatDecimalBytes(492_815_664)).toBe("492.8 MB");

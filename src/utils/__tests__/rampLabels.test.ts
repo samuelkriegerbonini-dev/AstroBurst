@@ -539,6 +539,7 @@ describe("quick slope parameter drafts", () => {
       ref_correction: "auto",
       ref_window_rows: "200",
       whole_band: false,
+      gain_e_per_dn: "",
     });
     expect(paramsFromDraft(draft)).toEqual(DEFAULT_QUICK_SLOPE_PARAMS);
     expect(paramsFromDraft({ ...draft, whole_band: true }).ref_window_rows).toBeNull();
@@ -552,12 +553,30 @@ describe("quick slope parameter drafts", () => {
     expect(Number.isNaN(params.min_groups_ols)).toBe(true);
     expect(validateQuickSlopeParams(params)).toEqual([expect.stringMatching(/^saturation/), expect.stringMatching(/^min groups/)]);
   });
+
+  it("carries an optional gain: empty sends null, a number is sent, anything else is refused by name", () => {
+    const draft = draftFromParams(DEFAULT_QUICK_SLOPE_PARAMS);
+    expect(draft.gain_e_per_dn).toBe("");
+    expect(paramsFromDraft(draft).gain_e_per_dn).toBeNull();
+    const withGain = { ...draft, gain_e_per_dn: " 3.9 " };
+    expect(paramsFromDraft(withGain).gain_e_per_dn).toBe(3.9);
+    expect(validateQuickSlopeParams(paramsFromDraft(withGain))).toEqual([]);
+    expect(draftFromParams({ ...DEFAULT_QUICK_SLOPE_PARAMS, gain_e_per_dn: 1.5 })).toMatchObject({ gain_e_per_dn: "1.5" });
+    for (const bad of ["0", "-1", "two", "Infinity"]) {
+      expect(validateQuickSlopeParams(paramsFromDraft({ ...draft, gain_e_per_dn: bad })), bad).toEqual([expect.stringMatching(/^gain/)]);
+    }
+  });
 });
 
 describe("QSLOPE_ACCURACY_NOTE", () => {
   it("tells the user the product is not a rate", () => {
     expect(QSLOPE_ACCURACY_NOTE).toContain("not a rate");
     expect(QSLOPE_ACCURACY_NOTE).toContain("8 program-1266 NIRSpec IRS2 exposures");
+  });
+
+  it("does not blame the excess on the missing linearity correction, which would lower the slope", () => {
+    expect(QSLOPE_ACCURACY_NOTE).toMatch(/excess at 1-30 DN\/s, cause not identified/);
+    expect(QSLOPE_ACCURACY_NOTE).toContain("NRSIRS2RAPID, 10 groups");
   });
 });
 
@@ -727,17 +746,37 @@ describe("cube panel gates", () => {
 describe("compare verdict title", () => {
   it("says full-frame tolerances for a full frame and labels a row window as windowed", () => {
     const full = comparison();
-    expect(compareVerdictTitle(full, compareVerdict(full))).toBe("Within the published tolerances (G1-G3)");
+    const validated = { instrument: "NIRSpec", readpatt: "NRSIRS2RAPID", ngroups: 10 };
+    expect(compareVerdictTitle(full, compareVerdict(full), validated)).toBe("Within the published tolerances (G1-G3) for NIRSPEC NRSIRS2RAPID, 10 groups");
     const shifted = comparison({ zero_shift: { ...full.zero_shift, best_dy: 512, passed: false } });
-    expect(compareVerdictTitle(shifted, compareVerdict(shifted))).toBe("Outside the published tolerances");
+    expect(compareVerdictTitle(shifted, compareVerdict(shifted), validated)).toBe("Outside the published tolerances (G1-G3) for NIRSPEC NRSIRS2RAPID, 10 groups");
     const windowed = comparison({ science_rows: [528, 688] });
-    expect(compareVerdictTitle(windowed, compareVerdict(windowed))).toBe(
+    expect(compareVerdictTitle(windowed, compareVerdict(windowed), validated)).toBe(
       "Science rows 528..688 within the full-frame tolerances (G1-G3 are full-frame gates)",
     );
     const windowedShifted = comparison({ zero_shift: shifted.zero_shift, science_rows: [528, 688] });
-    expect(compareVerdictTitle(windowedShifted, compareVerdict(windowedShifted))).toBe(
+    expect(compareVerdictTitle(windowedShifted, compareVerdict(windowedShifted), validated)).toBe(
       "Science rows 528..688 outside the full-frame tolerances (G1-G3 are full-frame gates)",
     );
+  });
+
+  it("gives the published-tolerance verdict only for the configuration the tolerances were measured on", () => {
+    const full = comparison();
+    const validated = { instrument: "NIRSPEC", readpatt: "NRSIRS2RAPID", ngroups: 10 };
+    expect(compareVerdictTitle(full, compareVerdict(full), validated)).toBe(
+      "Within the published tolerances (G1-G3) for NIRSPEC NRSIRS2RAPID, 10 groups",
+    );
+    const nircam = { instrument: "NIRCAM", readpatt: "BRIGHT2", ngroups: 5 };
+    expect(compareVerdictTitle(full, compareVerdict(full), nircam)).toBe(
+      "G1-G3 met for NIRCAM BRIGHT2, 5 groups: the tolerances were validated on NIRSPEC NRSIRS2RAPID, 10 groups only, so this is no verdict",
+    );
+    const fewerGroups = { ...validated, ngroups: 5 };
+    expect(compareVerdictTitle(full, compareVerdict(full), fewerGroups)).toMatch(/^G1-G3 met for NIRSPEC NRSIRS2RAPID, 5 groups: /);
+    const shifted = comparison({ zero_shift: { ...full.zero_shift, best_dy: 512, passed: false } });
+    expect(compareVerdictTitle(shifted, compareVerdict(shifted), nircam)).toMatch(/^G1-G3 not met for NIRCAM BRIGHT2, 5 groups: /);
+    expect(compareVerdictTitle(full, compareVerdict(full), null)).toMatch(/^G1-G3 met for an unknown configuration: /);
+    const windowed = comparison({ science_rows: [528, 688] });
+    expect(compareVerdictTitle(windowed, compareVerdict(windowed), nircam)).toMatch(/^Science rows 528\.\.688: G1-G3 met for NIRCAM BRIGHT2, 5 groups: /);
   });
 });
 

@@ -2,6 +2,7 @@ import type {
   CorrectionFrame,
   GaussianFitResult,
   LineMeasurement,
+  LineVelocity,
   MeasuredLineSource,
   SeriesSpectrumSource,
   SpectralAxisInfo,
@@ -82,6 +83,9 @@ const VELOCITY_DECIMALS = 1;
 const UNDECLARED_AXIS_FRAME = "axis frame not declared (no SPECSYS)";
 const NO_ERR_SOURCE = "none: flux error from the continuum scatter";
 const NIRISS_SOSS_DETECTOR = "NIS";
+const ON_BOUND = "on bound";
+const AT_BOUND_SEPARATOR = ";";
+const OBSERVED_WIDTHS_TEXT = "not removed: the km/s widths above are observed (no resolving power R given)";
 
 export const CSV_COLUMNS = [
   "source_kind",
@@ -167,6 +171,17 @@ export const CSV_COLUMNS = [
   "file",
   "dq",
   "source_series",
+  "velocity_resolving_power",
+  "velocity_sigma_inst_kms",
+  "velocity_sigma_corr_kms",
+  "velocity_sigma_corr_err_kms",
+  "velocity_fwhm_corr_kms",
+  "velocity_source_sigma_corr_kms",
+  "velocity_source_sigma_corr_err_kms",
+  "velocity_source_fwhm_corr_kms",
+  "velocity_unresolved",
+  "fit_at_bound",
+  "wavelength_unit_source",
 ] as const;
 
 type LineCsvColumn = (typeof CSV_COLUMNS)[number];
@@ -382,6 +397,32 @@ function windowChannelCount([[a0, a1], [b0, b1]]: LineMeasurement["continuum_win
   return span(a0, a1) + span(b0, b1) - span(Math.max(a0, b0), Math.min(a1, b1));
 }
 
+function instrumentalWidthText(v: LineVelocity): string | null {
+  if (v.resolving_power === undefined) return null;
+  if (!finite(v.resolving_power)) return OBSERVED_WIDTHS_TEXT;
+  const resolvingPower = `R = ${v.resolving_power}`;
+  const instrumental = formatVelocity(v.sigma_inst_kms);
+  if (v.unresolved) {
+    return `unresolved at ${resolvingPower}: the observed sigma is not above the instrumental sigma ${instrumental}, so the widths stay as observed`;
+  }
+  const source = `sigma ${velocityWithError(v.source_sigma_corr_kms, v.source_sigma_corr_err_kms)}, FWHM ${formatVelocity(v.source_fwhm_corr_kms)}`;
+  const observer =
+    (v.redshift ?? 0) !== 0
+      ? `; observer frame: sigma ${velocityWithError(v.sigma_corr_kms, v.sigma_corr_err_kms)}, FWHM ${formatVelocity(v.fwhm_corr_kms)}`
+      : "";
+  return `removed with ${resolvingPower} (sigma_inst ${instrumental}): ${source}${observer}`;
+}
+
+function wavelengthUnitOriginText(m: LineMeasurement): string | null {
+  if (m.wavelength_unit_source === "assumed") return `${m.axis_unit} assumed: the file does not state it`;
+  if (m.wavelength_unit_source === "user") return "set by the user";
+  return null;
+}
+
+function fitAtBoundText(fit: GaussianFitResult | null): string | null {
+  return fit?.at_bound ? fit.at_bound.join(AT_BOUND_SEPARATOR) : null;
+}
+
 function errorReliabilityText(m: LineMeasurement): string | null {
   if (m.errors_reliable === false && [m.equivalent_width_err, m.centroid_err, m.sigma_err].some(finite)) {
     const snr = finite(m.snr) ? Math.abs(m.snr).toFixed(1) : UNAVAILABLE;
@@ -487,14 +528,23 @@ export function lineMeasurementRows(m: LineMeasurement, options: LineRowOptions 
         value: `z = ${formatWithUncertainty(v.z_line, v.z_line_err)} (centroid over rest wavelength, minus 1)`,
       });
     }
+    const instrumental = instrumentalWidthText(v);
+    if (instrumental) rows.push({ label: "Instrumental width", value: instrumental });
   }
   if (m.fit) {
     const f = m.fit;
+    const bound = new Set(f.at_bound ?? []);
+    const errorTerm = (parameter: string, err: number | null | undefined) =>
+      bound.has(parameter) ? ` ${ON_BOUND}` : ` ${PLUS_MINUS} ${formatQuantity(err)}`;
     const centreErr = scaled(f.centre_err, factor);
-    const fitWidths = `s ${formatQuantity(scaled(f.sigma, factor))} ${PLUS_MINUS} ${formatQuantity(scaled(f.sigma_err, factor))} ${unit}, FWHM ${formatQuantity(scaled(f.sigma, factor * FWHM_PER_SIGMA))} ${PLUS_MINUS} ${formatQuantity(scaled(f.sigma_err, factor * FWHM_PER_SIGMA))} ${unit}`;
+    const sigmaText = formatQuantity(scaled(f.sigma, factor));
+    const fwhmText = formatQuantity(scaled(f.sigma, factor * FWHM_PER_SIGMA));
+    const fitWidths = bound.has("sigma")
+      ? `s ${sigmaText} ${unit} ${ON_BOUND}, FWHM ${fwhmText} ${unit}`
+      : `s ${sigmaText} ${PLUS_MINUS} ${formatQuantity(scaled(f.sigma_err, factor))} ${unit}, FWHM ${fwhmText} ${PLUS_MINUS} ${formatQuantity(scaled(f.sigma_err, factor * FWHM_PER_SIGMA))} ${unit}`;
     rows.push({
       label: "Gaussian fit",
-      value: `A ${formatQuantity(f.amplitude)} ${PLUS_MINUS} ${formatQuantity(f.amplitude_err)}, c ${formatAxisQuantity(scaled(f.centre, factor), centreErr)} ${PLUS_MINUS} ${formatQuantity(centreErr)}, ${fitWidths}, ${fitChi2Text(f.chi2, f.dof)}, ${f.iterations} it`,
+      value: `A ${formatQuantity(f.amplitude)}${errorTerm("amplitude", f.amplitude_err)}, c ${formatAxisQuantity(scaled(f.centre, factor), centreErr)}${errorTerm("centre", centreErr)}, ${fitWidths}, ${fitChi2Text(f.chi2, f.dof)}, ${f.iterations} it`,
     });
   }
   const chi2Red = m.continuum_chi2_red;
@@ -521,6 +571,8 @@ export function lineMeasurementRows(m: LineMeasurement, options: LineRowOptions 
       ? `in line ${nominal - m.n_channels} of ${nominal}, in continuum ${continuumNominal - m.continuum_channels} of ${continuumNominal}: ${exclusions}`
       : exclusions,
   });
+  const unitOrigin = wavelengthUnitOriginText(m);
+  if (unitOrigin) rows.push({ label: "Wavelength unit", value: unitOrigin });
   return rows;
 }
 
@@ -637,6 +689,17 @@ export function lineMeasurementCsv(m: LineMeasurement, context?: LineCsvContext)
     context?.fileName ?? null,
     context?.dq ?? null,
     s.kind === "series" ? JSON.stringify({ paths: s.paths, detector: s.detector, sporder: s.sporder, pick: s.pick }) : null,
+    v?.resolving_power ?? null,
+    v?.sigma_inst_kms ?? null,
+    v?.sigma_corr_kms ?? null,
+    v?.sigma_corr_err_kms ?? null,
+    v?.fwhm_corr_kms ?? null,
+    v?.source_sigma_corr_kms ?? null,
+    v?.source_sigma_corr_err_kms ?? null,
+    v?.source_fwhm_corr_kms ?? null,
+    v?.unresolved ?? null,
+    fitAtBoundText(f),
+    m.wavelength_unit_source ?? null,
   ];
   const body = `${CSV_COLUMNS.join(",")}\n${values.map(csvCell).join(",")}`;
   const provenance = context?.provenance;

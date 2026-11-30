@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { lutNodataRgb, type DisplayTransfer } from "../../utils/displayTransfer";
 import { COLORBAR_HEIGHT_PX, colorbarPixels, colorbarTicks, valueAtFraction } from "../../utils/colorbar";
+import { devicePixelRatioOrOne, sizeCanvas } from "../../utils/canvasDpr";
 
 interface ColorbarProps {
   transfer: DisplayTransfer;
@@ -38,11 +39,11 @@ function Colorbar({ transfer, lut, unit, pending, centre }: ColorbarProps) {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || width < 1) return;
-    const ctx = canvas.getContext("2d");
+    const ctx = sizeCanvas(canvas, width, COLORBAR_HEIGHT_PX, devicePixelRatioOrOne());
     if (!ctx) return;
-    const row = colorbarPixels(lut, width, transfer.invert);
-    const img = ctx.createImageData(width, COLORBAR_HEIGHT_PX);
-    for (let y = 0; y < COLORBAR_HEIGHT_PX; y++) img.data.set(row, y * row.length);
+    const row = colorbarPixels(lut, canvas.width, transfer.invert);
+    const img = ctx.createImageData(canvas.width, canvas.height);
+    for (let y = 0; y < canvas.height; y++) img.data.set(row, y * row.length);
     ctx.putImageData(img, 0, 0);
   }, [lut, width, transfer.invert]);
 
@@ -76,8 +77,6 @@ function Colorbar({ transfer, lut, unit, pending, centre }: ColorbarProps) {
           <canvas
             data-colorbar-strip
             ref={canvasRef}
-            width={Math.max(width, 1)}
-            height={COLORBAR_HEIGHT_PX}
             className="block w-full"
             style={{ height: COLORBAR_HEIGHT_PX }}
             onMouseMove={onMove}

@@ -23,7 +23,7 @@ use crate::core::astrometry::frames::{convert_from_icrs, convert_to_icrs, SkyFra
 use crate::core::astrometry::gaia_tie::{GAIA_DR3_ATTRIBUTION, GAIA_DR3_ATTRIBUTION_SIRIL, GAIA_ESA_ACKNOWLEDGEMENT};
 use crate::core::astrometry::grid::{wcs_grid, WcsGrid, DEFAULT_DENSITY, MAX_DENSITY, MIN_DENSITY};
 use crate::core::astrometry::local_solve::{
-    detect_for_solve, expected_tier0_stars, solve_stars, CatalogProvider, CatalogTier, FailureReason, FieldSize,
+    detect_for_solve, expected_tier0_stars, frozen_epoch_history, solve_stars, CatalogProvider, CatalogTier, FailureReason, FieldSize,
     ImageParity, LocalSolution, LocalSolveParams, RankingKey, SolveFailure, TierChain, TierSpec, GAIA_ONLINE_TIER,
     MAX_NEAR_RADIUS_DEG, SIRIL_GAIA_TIER, STAGE_DETECT, TIER0_MIN_EXPECTED_STARS, TWOMASS_TIER, TYCHO2_TIER,
 };
@@ -1103,7 +1103,11 @@ fn solve_locally(
                     catalog_host,
                     ..local_result(&solution, *tier, label, (width, height))
                 };
-                return serde_json::to_value(&result).map_err(|e| plain_error(e.to_string()));
+                let mut solved = serde_json::to_value(&result).map_err(|e| plain_error(e.to_string()))?;
+                if let Some(line) = frozen_epoch_history(provider.as_ref()) {
+                    solved["history"] = json!([line]);
+                }
+                return Ok(solved);
             }
             Err(failure) if failure.reason == FailureReason::Cancelled || env.cancelled() => {
                 return Err(cancelled_error())
@@ -1375,6 +1379,16 @@ pub(crate) fn solve_credit_history(catalog: Option<&str>) -> Vec<String> {
     })
 }
 
+pub(crate) fn solve_history_lines(catalog: Option<&str>, solve_history: Option<&[String]>) -> Vec<String> {
+    let mut lines = solve_credit_history(catalog);
+    for line in solve_history.unwrap_or_default() {
+        if !lines.contains(line) {
+            lines.push(line.clone());
+        }
+    }
+    lines
+}
+
 fn solve_credit_value(catalog: Option<&str>) -> serde_json::Value {
     solve_credit(catalog).map_or(serde_json::Value::Null, |credit| json!({ "text": credit.text, "citation": credit.citation }))
 }
@@ -1478,13 +1492,14 @@ pub async fn write_solved_wcs_cmd(
     output_dir: String,
     gaia_history: Option<Vec<String>>,
     solve_catalog: Option<String>,
+    solve_history: Option<Vec<String>>,
 ) -> Result<serde_json::Value, String> {
     blocking_cmd!(write_wcs_copy_with_credit(
         &path,
         &wcs_cards,
         &output_dir,
         gaia_history.as_deref(),
-        &solve_credit_history(solve_catalog.as_deref()),
+        &solve_history_lines(solve_catalog.as_deref(), solve_history.as_deref()),
     ))
 }
 
@@ -3054,6 +3069,90 @@ mod tests {
             for other in [Some(TIER1_2MASS_LABEL), Some(""), None] {
                 assert!(super::super::solve_credit_value(other).is_null(), "{other:?}");
             }
+        }
+
+        struct FrozenProvider {
+            inner: SyntheticProvider,
+            epoch_year: f64,
+        }
+
+        impl CatalogProvider for FrozenProvider {
+            fn label(&self) -> &'static str {
+                self.inner.label()
+            }
+
+            fn cone(&self, ra_deg: f64, dec_deg: f64, radius_deg: f64) -> Result<Vec<CatalogRow>, String> {
+                self.inner.cone(ra_deg, dec_deg, radius_deg)
+            }
+
+            fn fixed_epoch_year(&self) -> Option<f64> {
+                Some(self.epoch_year)
+            }
+        }
+
+        const FROZEN_EPOCH_HISTORY: &str =
+            "Plate solved against tier1-2mass, star positions at J2000.0 without proper motions: the WCS is tied to the sky of J2000.0";
+
+        #[tokio::test]
+        async fn a_solve_on_a_frozen_epoch_catalogue_returns_the_history_line_of_its_epoch() {
+            let dir = tempfile::tempdir().unwrap();
+            let rows = sky_rows(3);
+            let sky = write_sky_frame(dir.path(), &rows);
+            let nova = serve(Resource::new(b"{}".to_vec()));
+            let mut frozen = TierSet::default();
+            frozen.push(
+                CatalogTier::Tier1,
+                Box::new(FrozenProvider { inner: SyntheticProvider::new(TIER1_2MASS_LABEL, rows.clone()), epoch_year: 2000.0 }),
+            );
+
+            let on_frozen = run_plate_solve(FakeEnv::new(frozen, None, &nova), request(&sky)).await.unwrap();
+            let with_motions = run_plate_solve(FakeEnv::new(memory_tiers(&rows), None, &nova), request(&sky)).await.unwrap();
+
+            assert_eq!(on_frozen["catalog"], TIER1_2MASS_LABEL, "{on_frozen}");
+            assert_eq!(on_frozen["history"], serde_json::json!([FROZEN_EPOCH_HISTORY]), "{on_frozen}");
+            assert!(with_motions.get("history").is_none(), "{with_motions}");
+        }
+
+        #[test]
+        fn write_wcs_records_the_frozen_epoch_line_of_the_solve_in_history() {
+            let dir = tempfile::tempdir().unwrap();
+            let sky = write_sky_frame(dir.path(), &sky_rows(3));
+            let out = dir.path().join("out").to_string_lossy().to_string();
+            let truth = truth_wcs();
+            let (crpix1, crpix2, crval1, crval2, cd, _) = truth.raw_params();
+            let cards: Vec<(String, String)> = [
+                ("CTYPE1", "RA---TAN".to_string()),
+                ("CTYPE2", "DEC--TAN".to_string()),
+                ("CRPIX1", crpix1.to_string()),
+                ("CRPIX2", crpix2.to_string()),
+                ("CRVAL1", crval1.to_string()),
+                ("CRVAL2", crval2.to_string()),
+                ("CD1_1", cd[0][0].to_string()),
+                ("CD1_2", cd[0][1].to_string()),
+                ("CD2_1", cd[1][0].to_string()),
+                ("CD2_2", cd[1][1].to_string()),
+            ]
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value))
+            .collect();
+            let solve_history = vec![FROZEN_EPOCH_HISTORY.to_string()];
+            let history_of = |credit: &[String]| -> String {
+                let written = super::super::write_wcs_copy_with_credit(&sky, &cards, &out, None, credit).unwrap();
+                let fits_path = written["fits_path"].as_str().unwrap().to_string();
+                let header = crate::infra::image_source::load_plane_header(&crate::cmd::common::image_ref(&fits_path)).unwrap();
+                let lines: Vec<&str> = header.cards.iter().filter(|(key, _)| key.trim() == "HISTORY").map(|(_, line)| line.trim()).collect();
+                lines.join(" ")
+            };
+
+            let frozen = history_of(&super::super::solve_history_lines(None, Some(&solve_history)));
+            assert!(frozen.contains(FROZEN_EPOCH_HISTORY), "the epoch line of the solve is missing from HISTORY: {frozen}");
+
+            let credited = super::super::solve_history_lines(Some(TIER1_SIRIL_LABEL), Some(&solve_history));
+            assert_eq!(credited.last().map(String::as_str), Some(FROZEN_EPOCH_HISTORY), "{credited:?}");
+            assert_eq!(credited[..credited.len() - 1], super::super::solve_credit_history(Some(TIER1_SIRIL_LABEL))[..]);
+            assert_eq!(super::super::solve_history_lines(Some(TIER1_SIRIL_LABEL), None), super::super::solve_credit_history(Some(TIER1_SIRIL_LABEL)));
+            let plain = history_of(&super::super::solve_history_lines(None, None));
+            assert!(!plain.contains("without proper motions"), "{plain}");
         }
 
         #[tokio::test]

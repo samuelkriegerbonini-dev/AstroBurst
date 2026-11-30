@@ -1,6 +1,7 @@
 import type { ProcessedResult } from "../shared/types/preview";
-import type { DrizzleRgbResult, PipelineChannelStats, PipelineMasterOutput, PipelineResult, PipelineRgbPalette, StackResult } from "../shared/types/stacking";
+import type { DrizzleRgbResult, PipelineChannelStats, PipelineMasterOutput, PipelineResult, PipelineRgbPalette, StackCompanionPlanes, StackResult, StackWeightKind } from "../shared/types/stacking";
 import { samePath } from "./processingChain";
+import { formatCount } from "./formatCount";
 
 function baseName(path: string): string {
   return path.split(/[/\\]/).pop() ?? "";
@@ -200,4 +201,31 @@ export function showsOutput(
     output.previewUrl !== null &&
     samePath(withoutQuery(processed.previewUrl), withoutQuery(output.previewUrl))
   );
+}
+
+const WEIGHT_KIND_TEXT: Record<StackWeightKind, string> = {
+  frames: "frames per pixel",
+  weights: "sum of frame weights",
+  ivar: "sum of inverse variances",
+  weights_ivar: "sum of frame weight times inverse variance",
+  overlap: "sum of drop overlap areas",
+  overlap_ivar: "sum of drop overlap times inverse variance",
+  mixed: "differs between channels",
+};
+
+function extensionsWritten(planes: StackCompanionPlanes): string {
+  const err = planes.error_extension;
+  const wht = planes.weight_extension;
+  const weight = `(${wht ?? "WHT"}: ${WEIGHT_KIND_TEXT[planes.weight_kind] ?? planes.weight_kind})`;
+  if (err && wht) return `${err} and ${wht} extensions written ${weight}`;
+  if (wht) return `${wht} extension written ${weight}, no ERR (see warnings)`;
+  if (err) return `${err} extension written, no WHT (see warnings)`;
+  return "No ERR or WHT extension written (see warnings)";
+}
+
+export function companionPlanesLine(planes: StackCompanionPlanes | null | undefined): string | null {
+  if (!planes) return null;
+  const excluded = `${formatCount(planes.excluded_pixels)} flagged ${planes.excluded_pixels === 1 ? "pixel" : "pixels"} left out`;
+  const frames = `DQ planes in ${planes.dq_frames} frames, error planes in ${planes.error_frames}, weight planes in ${planes.weight_frames}`;
+  return `${extensionsWritten(planes)}. ${excluded}; ${frames}.`;
 }

@@ -61,7 +61,7 @@ describe("SAGUI desktop lifecycle", () => {
     const { store, api } = setup();
     const report = { output_dir: "/prepared/run", cube: "08_export/final.fits", steps: [] } as unknown as CubePrepReport;
     expect(await store.prepareCubePrep(report)).toBe(true);
-    expect(api.inspectInput).toHaveBeenCalledWith("/prepared/run/08_export/final.fits");
+    expect(api.inspectInput).toHaveBeenCalledWith("/prepared/run/08_export/final.fits", expect.objectContaining({ dq_exclude_bits: 1 }));
     expect(store.get().config).toMatchObject({ input_path: "/prepared/run/08_export/final.fits", psf_target: "", rscript_path: "/bin/Rscript", output_dir: "/out" });
     expect(store.get().input).toEqual(input);
     expect(api.run).not.toHaveBeenCalled();
@@ -82,7 +82,7 @@ describe("SAGUI desktop lifecycle", () => {
     resolve(input);
     expect(await pending).toBe(false);
     expect(store.get().config.input_path).toBe("/data/cube.fits");
-    expect(api.inspectInput).toHaveBeenLastCalledWith("/absolute/final.fits");
+    expect(api.inspectInput).toHaveBeenLastCalledWith("/absolute/final.fits", expect.objectContaining({ dq_exclude_bits: 1 }));
   });
   it("installs into a separate folder and adopts the library only after runtime verification", async () => {
     const { store, api } = setup();
@@ -388,6 +388,20 @@ describe("SAGUI fixes (PREPUI)", () => {
     expect(store.get().config.dq_exclude_bits).toBe(7);
   });
 
+  it("hands the Cube Prep mask of each DQ table to SAGUI and counts the removals with the masks it will run with (PREPUI-07 per table)", async () => {
+    const { store, api } = setup();
+    const report = { output_dir: "/prepared", cube: "final.fits", steps: [] } as unknown as CubePrepReport;
+    vi.mocked(api.inspectInput).mockResolvedValueOnce({ ...input, dq_flags: [{ filter: "F814W", table: "hst", flagged_finite: { COSMIC_RAY: 12 } }, { filter: "F444W", table: "jwst", flagged_finite: { DO_NOT_USE: 3 } }] });
+    await store.prepareCubePrep(report);
+    expect(vi.mocked(api.inspectInput).mock.lastCall?.[1]).toEqual({ dq_exclude_bits: 1, dq_exclude_by_table: { hst: 16383, jwst: 1, roman: 1, unknown: 1 } });
+    expect(store.get().config.dq_exclude_by_table).toEqual({ hst: 16383, jwst: 1 });
+    await store.inspect();
+    expect(vi.mocked(api.inspectInput).mock.lastCall).toEqual([store.get().config.input_path, { dq_exclude_bits: 16383, dq_exclude_by_table: { hst: 16383, jwst: 1 } }]);
+    expect(saguiConfigProblems({ ...store.get().config, dq_exclude_by_table: { spitzer: 1 } })).toContain("DQ masks per table must be unsigned 32-bit integers for the tables jwst, roman, hst or unknown.");
+    expect(saguiConfigProblems({ ...store.get().config, dq_exclude_by_table: { hst: -1 } })).toContain("DQ masks per table must be unsigned 32-bit integers for the tables jwst, roman, hst or unknown.");
+    expect(saguiConfigProblems(store.get().config).filter((problem) => problem.startsWith("DQ"))).toEqual([]);
+  });
+
   it("does not read the cube and start R again for a run right after a check (PREPUI-09)", async () => {
     const { store, api } = setup();
     await store.inspect();
@@ -399,7 +413,7 @@ describe("SAGUI fixes (PREPUI)", () => {
     store.edit({ ...store.get().config, psf_target: "F444W" });
     await store.run();
     expect(api.inspectInput).toHaveBeenCalledTimes(2);
-    expect(api.inspectInput).toHaveBeenLastCalledWith("/data/other.fits");
+    expect(api.inspectInput).toHaveBeenLastCalledWith("/data/other.fits", expect.objectContaining({ dq_exclude_bits: 1 }));
   });
 
   it("names the fix of each runtime issue when Run refuses the runtime (PREPUI-13)", async () => {
@@ -458,7 +472,7 @@ describe("SAGUI fixes (PREPUI)", () => {
   it("checks a newly chosen cube without starting R (proposal 14)", async () => {
     const { store, api } = setup();
     await store.inspectCube();
-    expect(api.inspectInput).toHaveBeenCalledWith("/data/cube.fits");
+    expect(api.inspectInput).toHaveBeenCalledWith("/data/cube.fits", expect.objectContaining({ dq_exclude_bits: 1 }));
     expect(api.inspectRuntime).not.toHaveBeenCalled();
     expect(store.get()).toMatchObject({ status: "idle", input });
     store.edit({ ...store.get().config, input_path: "/data/recipe.json" });

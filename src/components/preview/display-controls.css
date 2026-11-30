@@ -1,4 +1,5 @@
 .ab-display-controls {
+  position: relative;
   display: flex;
   flex: 0 0 auto;
   flex-wrap: wrap;
@@ -128,6 +129,50 @@
   gap: 4px;
   color: var(--ab-amber);
   font-size: 9px;
+}
+
+.ab-display-more {
+  display: none;
+}
+
+.ab-display-overflow {
+  display: contents;
+}
+
+@container preview (max-width: 640px) {
+  .ab-display-more {
+    display: inline-flex;
+    border-color: var(--ab-border-strong);
+  }
+
+  .ab-display-more[aria-expanded="true"] {
+    color: var(--ab-text-1);
+    background: var(--ab-bg-active);
+  }
+
+  .ab-display-overflow {
+    display: none;
+  }
+
+  .ab-display-overflow[data-open="true"] {
+    position: absolute;
+    top: 100%;
+    right: 10px;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    max-width: calc(100% - 20px);
+    padding: 6px 8px;
+    border: 1px solid var(--ab-border-strong);
+    border-radius: var(--ab-radius-sm);
+    background: linear-gradient(var(--ab-bg-raised), var(--ab-bg-raised)), var(--ab-deep);
+  }
+
+  .ab-display-overflow[data-open="true"] .ab-display-memory {
+    margin-left: 0;
+  }
 }
 
 @media (forced-colors: active) {

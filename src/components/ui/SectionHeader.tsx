@@ -6,11 +6,12 @@ interface SectionHeaderProps {
   subtitle?: string;
   truncateSubtitle?: boolean;
   actions?: React.ReactNode;
+  className?: string;
 }
 
-function SectionHeader({ icon, title, subtitle, truncateSubtitle = false, actions }: SectionHeaderProps) {
+function SectionHeader({ icon, title, subtitle, truncateSubtitle = false, actions, className = "mb-1" }: SectionHeaderProps) {
   return (
-    <div className="flex items-center gap-2 mb-1">
+    <div className={className ? `flex items-center gap-2 ${className}` : "flex items-center gap-2"}>
       {icon}
       <h3 className="text-sm font-semibold text-zinc-200 tracking-wide">{title}</h3>
       {subtitle && (truncateSubtitle ? (

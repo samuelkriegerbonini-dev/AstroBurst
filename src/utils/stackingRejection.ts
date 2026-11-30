@@ -148,6 +148,22 @@ export function pipelineRejectionFields(settings: RejectionSettings): PipelineRe
   };
 }
 
+export const SIGMA_SMALL_SAMPLE_MIN_FRAMES = 3;
+export const SIGMA_SMALL_SAMPLE_MAX_FRAMES = 5;
+
+function sigmaClipHint(frameCount: number): FrameCountHint {
+  if (frameCount < SIGMA_SMALL_SAMPLE_MIN_FRAMES) {
+    return { severity: "warn", text: `Sigma clipping cannot reject anything with ${frameCount} frame${frameCount === 1 ? "" : "s"}.` };
+  }
+  if (frameCount <= SIGMA_SMALL_SAMPLE_MAX_FRAMES) {
+    return {
+      severity: "warn",
+      text: `With ${frameCount} frames sigma clipping uses a small-sample test that keeps the nominal false rejection rate: only strong outliers are rejected (3 frames: most cosmic rays stay; 4 frames: from about 30 sigma; 5 frames: from about 10 to 30 sigma). Add frames, or use percentile clipping when the frames have a sky pedestal.`,
+    };
+  }
+  return { severity: "ok", text: `Robust sigma estimated per pixel from ${frameCount} frames.` };
+}
+
 export function rejectionFrameHint(
   method: RejectionMethod,
   frameCount: number,
@@ -158,13 +174,14 @@ export function rejectionFrameHint(
     case "none":
       return { severity: "ok", text: "No pixel rejection: every frame contributes to each output pixel." };
     case "sigma_clip":
+      return sigmaClipHint(frameCount);
     case "winsorized_sigma_clip":
       return frameCount < SIGMA_RECOMMENDED_FRAMES
         ? { severity: "warn", text: `Sigma clipping works best with at least ${SIGMA_RECOMMENDED_FRAMES} frames (have ${frameCount}).` }
         : { severity: "ok", text: `Robust sigma estimated per pixel from ${frameCount} frames.` };
     case "linear_fit_clip":
       if (frameCount < LINEAR_FIT_MIN_FRAMES) {
-        return { severity: "warn", text: `Linear fit needs at least ${LINEAR_FIT_MIN_FRAMES} frames (have ${frameCount}); sigma clipping is used instead.` };
+        return { severity: "warn", text: `Linear fit needs at least ${LINEAR_FIT_MIN_FRAMES} frames (have ${frameCount}); sigma clipping is used instead. ${sigmaClipHint(frameCount).text}` };
       }
       return frameCount < LINEAR_FIT_RECOMMENDED_FRAMES
         ? { severity: "warn", text: `Linear fit works best with at least ${LINEAR_FIT_RECOMMENDED_FRAMES} frames (have ${frameCount}).` }

@@ -2,9 +2,10 @@ use anyhow::{bail, Result};
 use ndarray::Array2;
 use rayon::prelude::*;
 
+use crate::core::astrometry::legacy_pc::{LEGACY_CD_CARDS, LEGACY_PC_CARDS};
 use crate::core::astrometry::wcs::read_effective_cd;
 use crate::core::imaging::cfa::CfaPattern;
-use crate::core::imaging::debayer::BayerPattern;
+use crate::core::imaging::debayer::{is_bottom_up, BayerPattern};
 use crate::core::imaging::push_history;
 use crate::types::header::HduHeader;
 
@@ -17,6 +18,7 @@ const ALTERNATE_MATRIX_PREFIXES: [&str; 2] = ["PC", "CD"];
 const ALTERNATE_SCALAR_KEYS: [&str; 5] = ["LONPOLE", "LATPOLE", "WCSNAME", "RADESYS", "EQUINOX"];
 const LINEAR_FORM_CARDS: [&str; 8] = ["PC1_1", "PC1_2", "PC2_1", "PC2_2", "CDELT1", "CDELT2", "CROTA1", "CROTA2"];
 const CD_CARDS: [&str; 4] = ["CD1_1", "CD1_2", "CD2_1", "CD2_2"];
+const OLD_STYLE_MATRIX_HISTORY: &str = "geometry: old-style PC00i00j/CD00i00j cards removed (CDi_j written)";
 const PHYSICAL_CARDS: [&str; 6] = ["LTV1", "LTV2", "LTM1_1", "LTM1_2", "LTM2_1", "LTM2_2"];
 const CFA_PATTERN_CARDS: [&str; 2] = ["BAYERPAT", "COLORTYP"];
 const CFA_OFFSET_CARDS: [&str; 2] = ["XBAYROFF", "YBAYROFF"];
@@ -157,7 +159,9 @@ fn remap_cfa(header: &mut HduHeader, source: &HduHeader, op: GeometryOp, dims: (
     let (Some(base), Some(effective), Some(new)) = (base, effective, remapped) else {
         return Some(CFA_UNRECOGNISED_HISTORY.to_string());
     };
-    header.remove("ROWORDER");
+    if is_bottom_up(source) {
+        header.remove("ROWORDER");
+    }
     header.set("BAYERPAT", new.name().to_string());
     Some(if base == effective {
         format!("geometry: CFA pattern {} -> {}", base.name(), new.name())
@@ -199,6 +203,10 @@ fn is_alternate_wcs_key(key: &str) -> bool {
             .and_then(|rest| rest.split_once('_'))
             .is_some_and(|(i, j)| all_digits(i) && all_digits(j))
     })
+}
+
+fn is_old_style_matrix_card(key: &str) -> bool {
+    LEGACY_PC_CARDS.iter().chain(LEGACY_CD_CARDS.iter()).any(|(old, _)| *old == key)
 }
 
 fn remove_stale_orientation(header: &mut HduHeader) -> Vec<String> {
@@ -334,7 +342,8 @@ pub fn geometry_header(source: &HduHeader, op: GeometryOp, dims: (usize, usize))
         header.set_f64("CRPIX1", crpix[0] + t_f[0]);
         header.set_f64("CRPIX2", crpix[1] + t_f[1]);
         let linear_form = exact_keys(source, |k| LINEAR_FORM_CARDS.contains(&k));
-        for key in &linear_form {
+        let old_style = exact_keys(source, is_old_style_matrix_card);
+        for key in linear_form.iter().chain(&old_style) {
             header.remove(key);
         }
         let cd_new = mat_mul(&cd, &transpose(&m));
@@ -344,6 +353,9 @@ pub fn geometry_header(source: &HduHeader, op: GeometryOp, dims: (usize, usize))
         let cd_was_present = CD_CARDS.iter().any(|k| source.get_f64(k).is_some());
         if !linear_form.is_empty() && !cd_was_present {
             history.push("geometry: PC/CDELT converted to CD".to_string());
+        }
+        if !old_style.is_empty() {
+            history.push(OLD_STYLE_MATRIX_HISTORY.to_string());
         }
         remap_sip(&mut header, source, &m);
     }
@@ -821,6 +833,17 @@ mod tests {
     }
 
     #[test]
+    fn a_top_down_cfa_frame_stays_top_down_so_the_viewer_keeps_drawing_its_first_row_on_top() {
+        let mut before = tan_cd_header(64);
+        before.set("BAYERPAT", "'RGGB'".to_string());
+        before.set("ROWORDER", "'TOP-DOWN'".to_string());
+        let flip = geometry_header(&before, GeometryOp::FlipH, (4, 6)).unwrap();
+        assert_eq!(text(&flip, "ROWORDER"), Some("TOP-DOWN"));
+        assert_eq!(text(&flip, "BAYERPAT"), Some("GRBG"));
+        assert_eq!(BayerPattern::detect(&flip), Some(BayerPattern::Grbg));
+    }
+
+    #[test]
     fn cfa_offsets_and_row_order_fold_into_the_new_bayerpat() {
         let mut before = HduHeader::empty();
         before.set("BAYERPAT", "'RGGB'".to_string());
@@ -849,5 +872,110 @@ mod tests {
             "{:?}",
             history(&after)
         );
+    }
+
+    const ROTATE_EXPORT_ORACLE: &str = "scripts/oracle/wcs_rotate_export_goldens.py, astropy 8.0.2";
+    const ROTATE_EXPORT_TOLERANCE_DEG: f64 = 1e-9;
+
+    fn rotate_export_goldens() -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("wcs")
+            .join("astropy_rotate_export_goldens.json");
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn golden_header(case: &serde_json::Value) -> HduHeader {
+        let mut h = HduHeader::empty();
+        for card in case["cards"].as_array().unwrap() {
+            h.set(card[0].as_str().unwrap(), card[1].as_str().unwrap().to_string());
+        }
+        h
+    }
+
+    fn golden_pairs(value: &serde_json::Value) -> Vec<(f64, f64)> {
+        value.as_array().unwrap().iter().map(|p| (p[0].as_f64().unwrap(), p[1].as_f64().unwrap())).collect()
+    }
+
+    fn is_old_style_matrix_key(key: &str) -> bool {
+        key.len() == 8 && (key.starts_with("PC00") || key.starts_with("CD00")) && key[2..].bytes().all(|b| b.is_ascii_digit())
+    }
+
+    fn sky_failures(header: &HduHeader, pixels: &[(f64, f64)], expected: &[(f64, f64)], what: &str) -> Vec<String> {
+        let wcs = match crate::infra::wcs_source::header_wcs(header) {
+            Ok(wcs) => wcs,
+            Err(error) => return vec![format!("{what}: {error:#}")],
+        };
+        pixels
+            .iter()
+            .zip(expected)
+            .filter_map(|(&(x, y), &(ra, dec))| {
+                let sky = wcs.pixel_to_world(x, y);
+                let far = (sky.ra - ra).abs() >= ROTATE_EXPORT_TOLERANCE_DEG || (sky.dec - dec).abs() >= ROTATE_EXPORT_TOLERANCE_DEG;
+                far.then(|| format!("{what} at ({x}, {y}): ({}, {}) vs ({ra}, {dec}) from {ROTATE_EXPORT_ORACLE}", sky.ra, sky.dec))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn geometry_of_an_old_style_matrix_header_leaves_no_old_form_and_keeps_the_astropy_sky() {
+        let goldens = rotate_export_goldens();
+        let mut failures = Vec::new();
+        for case in goldens["cases"].as_array().unwrap() {
+            let before = golden_header(case);
+            let dims = (before.get_i64("NAXIS2").unwrap() as usize, before.get_i64("NAXIS1").unwrap() as usize);
+            let expected = golden_pairs(&case["icrs"]);
+            for op in ALL_OPS {
+                let what = format!("{} {}", case["name"].as_str().unwrap(), op.name());
+                let after = geometry_header(&before, op, dims).unwrap();
+                let survivors = exact_keys(&after, is_old_style_matrix_key);
+                if !survivors.is_empty() {
+                    failures.push(format!("{what}: old-style matrix cards survive next to CDi_j: {}", survivors.join(", ")));
+                }
+                if !history(&after).iter().any(|h| h == OLD_STYLE_MATRIX_HISTORY) {
+                    failures.push(format!("{what}: no HISTORY line says that the old-style matrix was replaced: {:?}", history(&after)));
+                }
+                failures.extend(sky_failures(&after, &golden_pairs(&goldens["ops"][op.name()]["pixels"]), &expected, &what));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        let modern = geometry_header(&f444w_sci_header(), GeometryOp::Rot180, (4177, 7065)).unwrap();
+        assert!(history(&modern).iter().all(|h| h != OLD_STYLE_MATRIX_HISTORY), "{:?}", history(&modern));
+    }
+
+    #[test]
+    fn geometry_exports_of_old_style_matrix_headers_are_written_without_the_old_form() {
+        let goldens = rotate_export_goldens();
+        let dir = tempfile::tempdir().unwrap();
+        let keep = std::env::var_os("ASTROBURST_WCS_ORACLE_DIR");
+        let mut failures = Vec::new();
+        for case in goldens["cases"].as_array().unwrap() {
+            let before = golden_header(case);
+            let dims = (before.get_i64("NAXIS2").unwrap() as usize, before.get_i64("NAXIS1").unwrap() as usize);
+            let expected = golden_pairs(&case["icrs"]);
+            for op in ALL_OPS {
+                let name = format!("{}_{}.fits", case["name"].as_str().unwrap(), op.name());
+                let moved = &goldens["ops"][op.name()];
+                let after = geometry_header(&before, op, dims).unwrap();
+                let path = dir.path().join(&name);
+                crate::infra::fits::writer::write_fits_mono(path.to_str().unwrap(), &Array2::<f32>::zeros(op.output_dims(dims)), Some(&after))
+                    .unwrap();
+                let bytes = std::fs::read(&path).unwrap();
+                if let Some(keep) = &keep {
+                    std::fs::write(std::path::Path::new(keep).join(&name), &bytes).unwrap();
+                }
+                let written = crate::infra::fits::reader::parse_header_at(&bytes, 0).unwrap().header;
+                let survivors = exact_keys(&written, is_old_style_matrix_key);
+                if !survivors.is_empty() {
+                    failures.push(format!("{name}: the written file keeps old-style matrix cards next to CDi_j: {}", survivors.join(", ")));
+                }
+                if (written.get_i64("NAXIS1"), written.get_i64("NAXIS2")) != (moved["naxis1"].as_i64(), moved["naxis2"].as_i64()) {
+                    failures.push(format!("{name}: written as {:?} x {:?}", written.get_i64("NAXIS1"), written.get_i64("NAXIS2")));
+                }
+                failures.extend(sky_failures(&written, &golden_pairs(&moved["pixels"]), &expected, &name));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

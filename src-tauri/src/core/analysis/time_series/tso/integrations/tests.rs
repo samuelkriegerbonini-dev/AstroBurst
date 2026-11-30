@@ -98,7 +98,7 @@ fn every_time_series_fixture_cites_a_generating_script_kept_in_the_repository() 
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let repository = manifest.parent().expect("the crate sits inside the repository");
     let mut checked = 0;
-    for (folder, expected) in [("transit", 3), ("tso", 4), ("tso/goldens", 36), ("lightcurve", 1)] {
+    for (folder, expected) in [("transit", 4), ("tso", 4), ("tso/goldens", 36), ("lightcurve", 1)] {
         let mut found = 0;
         for entry in std::fs::read_dir(manifest.join("tests").join("fixtures").join(folder)).unwrap() {
             let path = entry.unwrap().path();
@@ -119,5 +119,5 @@ fn every_time_series_fixture_cites_a_generating_script_kept_in_the_repository() 
         assert_eq!(found, expected, "JSON fixtures under tests/fixtures/{folder}");
         checked += found;
     }
-    assert_eq!(checked, 44);
+    assert_eq!(checked, 45);
 }

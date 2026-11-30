@@ -18,12 +18,12 @@ function header(fields: { cols: number; rows: number; paddedCols: number; padded
 describe("parseFftGrid", () => {
   it("reads the padded grid per axis and the downsampled flag", () => {
     const grid = parseFftGrid(header({ cols: 16, rows: 8, paddedCols: 8192, paddedRows: 4096, flags: 3 }));
-    expect(grid).toEqual({ grid_width: 8192, grid_height: 4096, windowed: true, downsampled: true });
+    expect(grid).toEqual({ grid_width: 8192, grid_height: 4096, windowed: true, downsampled: true, bin_cols: 1, bin_rows: 1 });
   });
 
   it("reports a tall grid that was not downsampled", () => {
     const grid = parseFftGrid(header({ cols: 32, rows: 512, paddedCols: 32, paddedRows: 512, flags: 1 }));
-    expect(grid).toEqual({ grid_width: 32, grid_height: 512, windowed: true, downsampled: false });
+    expect(grid).toEqual({ grid_width: 32, grid_height: 512, windowed: true, downsampled: false, bin_cols: 1, bin_rows: 1 });
   });
 
   it("reads each flag bit on its own", () => {
@@ -42,6 +42,12 @@ describe("parseFftGrid", () => {
     const outer = new Uint8Array(inner.length + 5);
     outer.set(inner, 5);
     expect(parseFftGrid(outer.subarray(5))).toMatchObject({ grid_width: 64, grid_height: 128 });
+  });
+
+  it("reads the bin factor per axis of a transform block-averaged above 4096 px", () => {
+    const binned = 1 | 2 | 4 | (5 << 8) | (2 << 16);
+    expect(parseFftGrid(header({ cols: 1, rows: 1, paddedCols: 4096, paddedRows: 4096, flags: binned }))).toMatchObject({ bin_cols: 5, bin_rows: 2 });
+    expect(parseFftGrid(header({ cols: 1, rows: 1, paddedCols: 4096, paddedRows: 4096, flags: 3 }))).toMatchObject({ bin_cols: 1, bin_rows: 1 });
   });
 
   it("rejects a response shorter than the header", () => {

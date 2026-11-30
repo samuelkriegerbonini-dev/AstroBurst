@@ -140,6 +140,7 @@ const TABLE_COLUMNS: TableColumn[] = [
   { key: "fwhm", header: "FWHM" },
   { key: "ee50_radius", header: "EE50" },
   { key: "aperture_correction", header: "corr" },
+  { key: "masked_fraction", header: "masked", note: "Share of the aperture beyond the image edge or on masked or non-finite pixels (0 for a whole aperture)" },
 ];
 
 const APERTURE_FIELD: DecimalFieldOptions = { optional: true };
@@ -178,6 +179,8 @@ function cellText(row: PhotometryTableRow, column: TableColumn): string {
       return fmt(p.ee50_radius, 2);
     case "aperture_correction":
       return fmt(p.aperture_correction, 3);
+    case "masked_fraction":
+      return fmt(p.masked_fraction, 2);
     default:
       return "--";
   }

@@ -6,10 +6,10 @@ use serde_json::{json, Value};
 use astroburst_lib::infra::wcs_source::load_wcs;
 use astroburst_lib::core::imaging::region::RegionShape;
 use astroburst_lib::core::imaging::statistics::{
-    evaluate_noise, evaluate_noise_in_region, evaluate_noise_window, statistics_from_finite,
+    empty_selection_reason, evaluate_noise, evaluate_noise_in_region, evaluate_noise_window, statistics_of_selection,
     RegionNoise,
 };
-use astroburst_lib::core::imaging::stats::{finite_slice_stats, percentile};
+use astroburst_lib::core::imaging::stats::{finite_slice_stats, percentile, ZeroRule};
 use astroburst_lib::infra::cache::ImageEntry;
 use astroburst_lib::math::sigma_clipped_stats;
 use ndarray::{s, Array2};
@@ -34,6 +34,8 @@ pub struct StatsParams {
     pub percentiles: Vec<f64>,
     #[serde(default)]
     pub noise: bool,
+    #[serde(default)]
+    pub zero_rule: ZeroRule,
 }
 
 #[derive(Deserialize)]
@@ -140,14 +142,13 @@ fn stats_body(entry: &ImageEntry, target: String, wcs_path: &str, params: &Stats
     let arr = entry.arr();
     let wcs = entry.header().and_then(|h| load_wcs(wcs_path, h).ok());
     let values = region_values(arr, params.region.as_ref(), wcs.as_ref())?;
-    let mut finite = values.finite;
     let n_nan = match values.shape {
         Some(_) => values.n_nan,
         None => rect_pixel_count(&values.region)
-            .map(|total| total.saturating_sub(finite.len() as u64))
+            .map(|total| total.saturating_sub(values.finite.len() as u64))
             .unwrap_or(values.n_nan),
     };
-    let exact = statistics_from_finite(finite.clone(), finite.len() as u64 + n_nan, n_nan, 0);
+    let (exact, mut finite) = statistics_of_selection(arr, params.zero_rule, values.finite, n_nan);
     let base = finite_slice_stats(&mut finite);
 
     let mut body = json!({
@@ -166,6 +167,7 @@ fn stats_body(entry: &ImageEntry, target: String, wcs_path: &str, params: &Stats
         "std_dev": exact.std_dev,
         "count_fraction": exact.fraction,
         "nan_count": exact.nan_count,
+        "zero_rule": exact.zero_rule,
     });
 
     if params.noise {
@@ -206,6 +208,15 @@ fn stats_body(entry: &ImageEntry, target: String, wcs_path: &str, params: &Stats
             })
             .collect();
         body["percentiles"] = json!(results);
+    }
+
+    if let Some(reason) = empty_selection_reason(&exact) {
+        for key in ["min", "max", "median", "mad", "sigma", "mean", "avg_dev", "bwmv_sqrt", "std_dev", "sum"] {
+            if body.get(key).is_some() {
+                body[key] = Value::Null;
+            }
+        }
+        body["empty_reason"] = json!(reason);
     }
 
     Ok(body)
@@ -251,11 +262,81 @@ mod tests {
             sigma_clip: Some(SigmaClipParams { sigma: 3.0, maxiters: 5 }),
             percentiles: Vec::new(),
             noise: false,
+            zero_rule: ZeroRule::Auto,
         };
 
         let body = stats_body(&entry, "all-nan".into(), "", &params).unwrap();
 
         assert_eq!(body["clipped"], json!({ "mean": null, "median": null, "std": null, "n_rejected": 0 }));
+        assert!(body["mean"].is_null() && body["median"].is_null() && body["min"].is_null(), "{body}");
+        assert_eq!(body["valid_count"], 0);
+        assert!(body["empty_reason"].as_str().unwrap().contains("9 non-finite"), "{body}");
+    }
+
+    const ZERO_RULE_GOLDENS: &str = include_str!("../../../../tests/fixtures/zero_rule/zero_rule_goldens.json");
+
+    fn zero_rule_case(name: &str) -> (Array2<f32>, Value) {
+        let doc: Value = serde_json::from_str(ZERO_RULE_GOLDENS).unwrap();
+        let found = doc["cases"].as_array().unwrap().iter().find(|c| c["name"] == name).unwrap().clone();
+        let rows = found["rows"].as_u64().unwrap() as usize;
+        let cols = found["cols"].as_u64().unwrap() as usize;
+        let values = found["values"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+        (Array2::from_shape_vec((rows, cols), values).unwrap(), found)
+    }
+
+    fn zero_rule_body(name: &str, request: Value) -> (Value, Value) {
+        let (arr, golden) = zero_rule_case(name);
+        let cache = astroburst_lib::infra::cache::ImageCache::new(4, 1 << 20);
+        let stats = compute_image_stats(&arr);
+        cache.insert_synthetic(name, std::sync::Arc::new(arr), stats);
+        let entry = cache.get(name).unwrap();
+        let params: StatsParams = serde_json::from_value(request).unwrap();
+        (stats_body(&entry, name.into(), "", &params).unwrap(), golden)
+    }
+
+    #[test]
+    fn zero_rule_auto_stats_match_the_desktop_on_a_poisson_count_image_and_a_zero_border_mosaic() {
+        for name in ["poisson_counts", "zero_border_mosaic"] {
+            let (body, golden) = zero_rule_body(name, json!({}));
+            let want = &golden["whole"]["auto"];
+            assert_eq!(body["valid_count"], want["count"], "{name}: {body}");
+            let mean = body["mean"].as_f64().unwrap();
+            let expected = want["mean"].as_f64().unwrap();
+            assert!((mean - expected).abs() <= 1e-12 * expected.abs().max(1.0), "{name} mean {mean} vs numpy {expected}");
+            assert_eq!(body["median"], want["median"], "{name}");
+            assert_eq!(body["zero_rule"]["requested"], "auto");
+            assert_eq!(body["zero_rule"]["applied"], golden["auto_applied"]);
+            assert_eq!(body["zero_rule"]["zeros_left_out"], want["zeros_left_out"]);
+        }
+    }
+
+    #[test]
+    fn zero_rule_forced_in_the_request_overrides_the_automatic_choice() {
+        for (name, rule) in [("poisson_counts", "padding"), ("zero_border_mosaic", "data")] {
+            let (body, golden) = zero_rule_body(name, json!({ "zero_rule": rule }));
+            let want = &golden["whole"][rule];
+            assert_eq!(body["valid_count"], want["count"], "{name} {rule}");
+            assert_eq!(body["median"], want["median"], "{name} {rule}");
+            assert_eq!(
+                body["zero_rule"],
+                json!({ "requested": rule, "applied": rule, "zeros_left_out": want["zeros_left_out"], "nonfinite_left_out": 0 })
+            );
+        }
+        assert!(serde_json::from_value::<StatsParams>(json!({ "zero_rule": "bogus" })).is_err());
+    }
+
+    #[test]
+    fn zero_rule_a_selection_of_only_padding_reports_no_numbers_and_the_reason() {
+        let region = json!({ "type": "shape", "shape": "circle", "x": 2.0, "y": 12.0, "r": 2.0, "system": "image" });
+        let (body, _) = zero_rule_body("zero_border_mosaic", json!({ "region": region, "sigma_clip": {}, "percentiles": [50] }));
+        assert_eq!(body["valid_count"], 0, "{body}");
+        for key in ["mean", "median", "min", "max", "std_dev", "sum"] {
+            assert!(body[key].is_null(), "{key}: {body}");
+        }
+        assert_eq!(body["zero_rule"]["zeros_left_out"], 13);
+        assert!(body["empty_reason"].as_str().unwrap().contains("13 exact zeros left out as padding"), "{body}");
+        assert_eq!(body["clipped"]["n_rejected"], 0);
+        assert!(body["percentiles"][0]["value"].is_null(), "{body}");
     }
 
     #[test]

@@ -31,7 +31,7 @@ use crate::service::cubeprep::{
     align_set_with, build_cube_with, build_kernels_with, convert_units_file, crop_destination, crop_set_with, edit_cube_with, filter_registry, filter_registry_report,
     load_psfs_with, psf_match_cube_with, CubeInputSpec, PsfInputSpec, RunStems,
 };
-use super::process_liveness::process_exists;
+use super::process_liveness::{host_name, process_exists};
 use crate::service::cutout::export_cutout_rect;
 use crate::service::empirical_psf::{build_empirical_psf_file, PsfStarSource};
 use crate::service::image_files::invalidate_written;
@@ -62,6 +62,7 @@ const VERIFYING_INPUTS: &str = "verifying_inputs";
 const HASHING_PRODUCTS: &str = "hashing_products";
 const PUBLISHING: &str = "publishing";
 const PANIC: &str = "panic";
+const ABANDONED: &str = "abandoned";
 const KERNEL_MISSING_HINT: &str =
     "give a PSF for every filter of the cube in the psfs step, or set allow_unmatched to true in the match step to copy those planes unmatched";
 
@@ -1081,6 +1082,12 @@ fn clear_abandoned_run(dir: &Path) -> Result<String> {
     let pid = holder["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).ok_or_else(not_empty)?;
     let started = holder["started_at_utc"].as_str().unwrap_or("an unknown time");
     let version = holder["software_version"].as_str().unwrap_or("unknown");
+    if let Some(elsewhere) = holder["host"].as_str().filter(|theirs| host_name().is_some_and(|ours| ours != *theirs)) {
+        bail!(
+            "the output folder {} holds a preparation started on another computer ({elsewhere}, process {pid}, started {started}) that may still be running there; it was left as it is: give a new or empty folder",
+            dir.display()
+        );
+    }
     if process_exists(pid) {
         bail!("Another preparation is using this output folder: process {pid}, started {started}");
     }
@@ -1121,6 +1128,86 @@ fn clear_abandoned_run(dir: &Path) -> Result<String> {
         names.len(),
         names.join(", ")
     ))
+}
+
+fn temporary_product(name: &str) -> bool {
+    name.starts_with(STAGING_PREFIX) || name.ends_with(PARTIAL_SUFFIX)
+}
+
+fn partial_writer(name: &str) -> Option<u32> {
+    let (_, tag) = name.strip_suffix(PARTIAL_SUFFIX)?.rsplit_once('.')?;
+    tag.split_once('-')?.0.parse().ok()
+}
+
+fn temporary_products(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![(folder.to_path_buf(), true)];
+    while let Some((dir, top)) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if kind.is_dir() {
+                if !top || step_folder_name(&name) {
+                    pending.push((entry.path(), false));
+                }
+            } else if kind.is_file() && temporary_product(&name) && !partial_writer(&name).is_some_and(process_exists) {
+                found.push(entry.path());
+            }
+        }
+    }
+    found
+}
+
+fn close_abandoned_neighbour(folder: &Path, host: &str) -> Option<String> {
+    let lock = folder.join(RUN_LOCK);
+    let holder: Value = serde_json::from_str(&std::fs::read_to_string(&lock).ok()?).ok()?;
+    if holder["host"].as_str() != Some(host) || folder.join(RESULT_FILE).exists() {
+        return None;
+    }
+    let pid = holder["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok())?;
+    if process_exists(pid) {
+        return None;
+    }
+    let claim = folder.join(format!("{RUN_LOCK}.{}{STALE_LOCK_SUFFIX}", std::process::id()));
+    std::fs::rename(&lock, &claim).ok()?;
+    let started = holder["started_at_utc"].as_str().unwrap_or("an unknown time");
+    let version = holder["software_version"].as_str().unwrap_or("unknown");
+    let removed = temporary_products(folder).iter().filter(|path| std::fs::remove_file(path).is_ok()).count();
+    let marker = json!({
+        "schema_version": 1,
+        "status": "failed",
+        "stage": "unknown",
+        "step_index": Value::Null,
+        "code": ABANDONED,
+        "message": format!("the preparation ended without a result: process {pid} of AstroBurst {version}, started {started}, is no longer running; a later run removed its lock and {removed} temporary files and kept the finished step products"),
+        "hint": Value::Null,
+        "warnings": [],
+        "published": false,
+        "software_version": version,
+        "started_at_utc": holder["started_at_utc"],
+        "ended_at_utc": Value::Null,
+        "closed_at_utc": utc_timestamp(SystemTime::now()),
+    });
+    let _ = atomic_json(&folder.join(FAILURE_FILE), &marker);
+    let _ = std::fs::remove_file(&claim);
+    Some(format!(
+        "the folder {} beside this run held the remains of a preparation that ended without a result (process {pid} of AstroBurst {version}, started {started}, no longer running); its lock and {removed} temporary files were removed, its finished step products were kept and its {FAILURE_FILE} marks it as abandoned",
+        folder.display()
+    ))
+}
+
+fn close_abandoned_neighbours(out_dir: &Path) -> Vec<String> {
+    let Some(host) = host_name() else { return Vec::new() };
+    let parent = match out_dir.parent() {
+        Some(parent) if parent.as_os_str().is_empty() => Path::new("."),
+        Some(parent) => parent,
+        None => return Vec::new(),
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else { return Vec::new() };
+    let mut folders: Vec<PathBuf> = entries.flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path()).collect();
+    folders.sort();
+    folders.iter().filter_map(|folder| close_abandoned_neighbour(folder, &host)).collect()
 }
 
 fn prepare_output_dir(dir: &Path) -> Result<Option<String>> {
@@ -1251,7 +1338,7 @@ impl RecipeLock {
         let path = out_dir.join(RUN_LOCK);
         let mut file = OpenOptions::new().write(true).create_new(true).open(&path).context("Another preparation is using this output folder")?;
         let lock = Self(path);
-        let holder = json!({ "pid": std::process::id(), "started_at_utc": started_at_utc, "software_version": env!("CARGO_PKG_VERSION") });
+        let holder = json!({ "pid": std::process::id(), "host": host_name(), "started_at_utc": started_at_utc, "software_version": env!("CARGO_PKG_VERSION") });
         serde_json::to_writer_pretty(&mut file, &holder)?;
         Ok(lock)
     }
@@ -1336,6 +1423,7 @@ pub fn run_recipe(recipe: &Recipe, out_dir: &Path, progress: &ProgressHandle) ->
     let mut warnings = recipe.validate()?;
     check_cancelled(progress)?;
     warnings.extend(prepare_output_dir(out_dir)?);
+    warnings.extend(close_abandoned_neighbours(out_dir));
     let _lock = RecipeLock::acquire(out_dir, &started_at_utc)?;
     let _stems = RunStems::begin();
     let total = recipe.steps.len() as u64;
@@ -2879,6 +2967,91 @@ mod tests {
         let error = run_recipe(&recipe, &published, &quiet()).unwrap_err();
         assert!(format!("{error:#}").contains("not empty"), "{error:#}");
         assert!(published.join(RESULT_FILE).exists() && published.join("01_crop").join("finished_product.fits").exists(), "a published folder is never cleared");
+    }
+
+    fn interrupted_run(folder: &Path, writer: u32, edit_holder: &dyn Fn(&mut Value)) -> [PathBuf; 5] {
+        let step = folder.join("01_crop");
+        std::fs::create_dir_all(&step).unwrap();
+        std::mem::forget(RecipeLock::acquire(folder, "2026-11-20T10:00:00Z").unwrap());
+        let lock = folder.join(RUN_LOCK);
+        let mut holder = read_value(&lock);
+        edit_holder(&mut holder);
+        std::fs::write(&lock, holder.to_string()).unwrap();
+        let files = [folder.join(".tmpAb12Cd"), step.join(format!(".d1_crop.fits.{writer}-0.partial")), step.join("d1_crop.fits"), folder.join(RECIPE_FILE)];
+        for (file, text) in files.iter().zip(["staged", "half", "whole", "{}"]) {
+            std::fs::write(file, text).unwrap();
+        }
+        let [staged, partial, finished, saved] = files;
+        [staged, partial, finished, saved, lock]
+    }
+
+    #[test]
+    fn a_finished_step_product_stays_in_place_when_a_run_closes_the_abandoned_run_beside_it() {
+        let recipe = Recipe::from_value(&d1_recipe()).unwrap().resolved(&fixtures().join("d1"));
+        let out = tempfile::tempdir().unwrap();
+        let gone = finished_process_id();
+        let dead = |holder: &mut Value| holder["pid"] = json!(gone);
+
+        let abandoned = out.path().join("cubeprep-field-1");
+        let [staged, partial, finished, saved, lock] = interrupted_run(&abandoned, gone, &dead);
+        let busy_partial = abandoned.join("01_crop").join(format!(".d1_other.fits.{}-3.partial", std::process::id()));
+        std::fs::write(&busy_partial, "being written").unwrap();
+
+        let running = interrupted_run(&out.path().join("cubeprep-field-2"), gone, &|_: &mut Value| {});
+        let elsewhere = interrupted_run(&out.path().join("cubeprep-field-3"), gone, &|holder: &mut Value| {
+            dead(holder);
+            holder["host"] = json!("another-computer");
+        });
+        let older = interrupted_run(&out.path().join("cubeprep-field-4"), gone, &|holder: &mut Value| {
+            dead(holder);
+            holder.as_object_mut().unwrap().remove("host");
+        });
+        let published = interrupted_run(&out.path().join("cubeprep-field-5"), gone, &dead);
+        std::fs::write(out.path().join("cubeprep-field-5").join(RESULT_FILE), "{}").unwrap();
+        let notes = out.path().join("my-notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        let unrelated = [notes.join(".tmpdraft"), notes.join("scan.partial")];
+        for file in &unrelated {
+            std::fs::write(file, "mine").unwrap();
+        }
+
+        let report = run_recipe(&recipe, &out.path().join("cubeprep-field-6"), &quiet()).unwrap();
+
+        assert!(!staged.exists() && !partial.exists(), "the temporary files of a run whose process is gone are removed by the next run beside it");
+        assert!(finished.exists() && saved.exists(), "its finished step product and its recipe stay");
+        assert!(busy_partial.exists(), "a partial file whose writer still runs stays");
+        assert!(!lock.exists());
+        let claims: Vec<String> = std::fs::read_dir(&abandoned).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).filter(|name| name.starts_with(RUN_LOCK)).collect();
+        assert!(claims.is_empty(), "{claims:?}");
+        let marker = read_value(&abandoned.join(FAILURE_FILE));
+        assert_eq!((&marker["status"], &marker["code"], &marker["published"]), (&json!("failed"), &json!("abandoned"), &json!(false)));
+        assert_eq!(marker["started_at_utc"], "2026-11-20T10:00:00Z");
+        assert!(marker["message"].as_str().unwrap().contains(&format!("process {gone}")), "{marker}");
+        let told: Vec<&String> = report.warnings.iter().filter(|warning| warning.contains("ended without a result")).collect();
+        assert!(told.len() == 1 && told[0].contains("cubeprep-field-1") && told[0].contains(&format!("process {gone}")), "{:?}", report.warnings);
+        assert_eq!(read_value(&out.path().join("cubeprep-field-6").join(RESULT_FILE))["warnings"], json!(report.warnings));
+
+        for (case, files) in [("a run whose process still exists", &running), ("a run of another computer", &elsewhere), ("a lock that names no computer", &older), ("a published run", &published)] {
+            assert!(files.iter().all(|file| file.exists()), "{case} is left as it is: {files:?}");
+            assert!(!files[4].with_file_name(FAILURE_FILE).exists(), "{case} gets no failure marker");
+        }
+        assert!(unrelated.iter().all(|file| file.exists()), "a folder without a run lock is never touched");
+    }
+
+    #[test]
+    fn a_folder_abandoned_on_another_host_stays_in_place() {
+        let recipe = Recipe::from_value(&d1_recipe()).unwrap().resolved(&fixtures().join("d1"));
+        let out = tempfile::tempdir().unwrap();
+        let gone = finished_process_id();
+        let target = out.path().join("run");
+        let files = interrupted_run(&target, gone, &|holder: &mut Value| {
+            holder["pid"] = json!(gone);
+            holder["host"] = json!("another-computer");
+        });
+        let outcome = run_recipe(&recipe, &target, &quiet());
+        assert!(files.iter().all(|file| file.exists()), "a process of another computer cannot be seen from here, so its folder is left as it is");
+        let error = outcome.expect_err("the folder is refused");
+        assert!(format!("{error:#}").contains("another-computer"), "{error:#}");
     }
 
     fn psfs_only_run(step: Value, target: &Path) -> RecipeReport {

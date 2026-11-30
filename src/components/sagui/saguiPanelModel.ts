@@ -19,7 +19,7 @@ const FLAG_NAMES: Record<string, readonly string[]> = { jwst: JWST_FLAGS, roman:
 const TABLE_NAMES: Record<string, string> = { jwst: "JWST", roman: "Roman", hst: "HST" };
 
 export interface DqFlagRow { name: string; count: number; excluded: boolean }
-export interface DqPlaneRow { filter: string; table: string; flags: DqFlagRow[] }
+export interface DqPlaneRow { filter: string; table: string; flags: DqFlagRow[]; removed?: number }
 export interface PanelNote { tone: "ok" | "warn"; text: string }
 
 export function psfTargetWarning(input: SaguiInputInfo, psfTarget: string): string | null {
@@ -47,29 +47,65 @@ export function recommendedDqMask(flags: readonly SaguiPlaneDqFlags[] | undefine
   return flags.reduce((mask, plane) => mask | (plane.table === "hst" ? HST_EXCLUSION_MASK : DO_NOT_USE_MASK), 0);
 }
 
-export function dqPlaneRows(flags: readonly SaguiPlaneDqFlags[] | undefined, bits: number): DqPlaneRow[] {
-  return (flags ?? []).map((plane) => ({
-    filter: plane.filter,
-    table: tableName(plane.table),
-    flags: Object.entries(plane.flagged_finite)
-      .map(([name, count]) => ({ name, count, bit: flagBit(plane.table, name) }))
-      .sort((a, b) => (a.bit ?? Infinity) - (b.bit ?? Infinity))
-      .map(({ name, count, bit }) => ({ name, count, excluded: bit !== null && holdsBit(bits, bit) })),
-  }));
+export const CUBE_PREP_TABLE_MASKS: Readonly<Record<string, number>> = { jwst: DO_NOT_USE_MASK, roman: DO_NOT_USE_MASK, hst: HST_EXCLUSION_MASK, unknown: DO_NOT_USE_MASK };
+
+function dqTableKey(table: string): string {
+  return TABLE_NAMES[table] ? table : "unknown";
 }
 
-export function dqAdvice(flags: readonly SaguiPlaneDqFlags[] | undefined, bits: number): { recommended: number; text: string } | null {
+function perTablePolicy(byTable: Record<string, number> | undefined): byTable is Record<string, number> {
+  return byTable !== undefined && Object.keys(byTable).length > 0;
+}
+
+export function planeDqMask(table: string, bits: number, byTable?: Record<string, number>): number {
+  return byTable?.[dqTableKey(table)] ?? bits;
+}
+
+export function cubePrepTableMasks(flags: readonly SaguiPlaneDqFlags[] | undefined): Record<string, number> | null {
+  if (!flags || flags.length === 0) return null;
+  return Object.fromEntries(flags.map((plane) => [dqTableKey(plane.table), CUBE_PREP_TABLE_MASKS[dqTableKey(plane.table)]]));
+}
+
+export function dqTableMasksText(byTable: Record<string, number> | undefined): string | null {
+  if (!perTablePolicy(byTable)) return null;
+  const masks = Object.entries(byTable).sort(([a], [b]) => a.localeCompare(b)).map(([table, mask]) => `${tableName(table)} ${mask} (0x${mask.toString(16).toUpperCase()})`);
+  return `Masks per DQ table: ${masks.join(", ")}. Tables not listed use the mask above.`;
+}
+
+function lacksBits(mask: number, required: number): boolean {
+  return Array.from({ length: 14 }, (_, n) => 2 ** n).some((bit) => holdsBit(required, bit) && !holdsBit(mask, bit));
+}
+
+export function dqPlaneRows(flags: readonly SaguiPlaneDqFlags[] | undefined, bits: number, byTable?: Record<string, number>): DqPlaneRow[] {
+  return (flags ?? []).map((plane) => {
+    const mask = planeDqMask(plane.table, bits, byTable);
+    const row: DqPlaneRow = {
+      filter: plane.filter,
+      table: tableName(plane.table),
+      flags: Object.entries(plane.flagged_finite)
+        .map(([name, count]) => ({ name, count, bit: plane.flag_bits?.[name] ?? flagBit(plane.table, name) }))
+        .sort((a, b) => (a.bit ?? Infinity) - (b.bit ?? Infinity))
+        .map(({ name, count, bit }) => ({ name, count, excluded: bit !== null && holdsBit(mask, bit) })),
+    };
+    if (plane.mask === mask && plane.removed_by_mask !== undefined) row.removed = plane.removed_by_mask;
+    return row;
+  });
+}
+
+export function dqAdvice(flags: readonly SaguiPlaneDqFlags[] | undefined, bits: number, byTable?: Record<string, number>): { recommended: number; text: string } | null {
   const recommended = recommendedDqMask(flags);
   if (recommended === null || !flags) return null;
+  const perTable = perTablePolicy(byTable);
   const groups = new Map<string, string[]>();
   for (const plane of flags) if (TABLE_NAMES[plane.table]) groups.set(tableName(plane.table), [...(groups.get(tableName(plane.table)) ?? []), plane.filter]);
   const mixed = groups.size > 1;
   const hst = flags.some((plane) => plane.table === "hst");
   const others = flags.some((plane) => plane.table !== "hst");
-  const missing = Array.from({ length: 14 }, (_, n) => 2 ** n).some((bit) => holdsBit(recommended, bit) && !holdsBit(bits, bit));
+  const missing = perTable ? flags.some((plane) => lacksBits(planeDqMask(plane.table, bits, byTable), CUBE_PREP_TABLE_MASKS[dqTableKey(plane.table)])) : lacksBits(bits, recommended);
+  if (perTable && !missing) return null;
   if (!mixed && !missing) return null;
   const parts: string[] = [];
-  if (mixed) parts.push(`The planes use different DQ tables (${[...groups].map(([table, filters]) => `${table}: ${filters.join(", ")}`).join("; ")}) and one mask applies to all of them.`);
+  if (mixed) parts.push(`The planes use different DQ tables (${[...groups].map(([table, filters]) => `${table}: ${filters.join(", ")}`).join("; ")})${perTable ? "." : " and one mask applies to all of them."}`);
   if (missing) {
     const usage = [hst ? "0x3FFF (REED_SOLOMON to COSMIC_RAY_SINGLE) on HST planes" : null, others ? "DO_NOT_USE (bit 0) on the other planes" : null].filter(Boolean).join(" and ");
     parts.push(`Cube Prep excludes ${usage}; ${hst && others ? "their union is" : "the same flags here need"} ${recommended}.`);

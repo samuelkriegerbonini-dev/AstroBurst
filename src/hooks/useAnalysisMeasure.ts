@@ -4,6 +4,7 @@ import { useCompositePreview } from "../context/CompositeContext";
 import { analysisMeasureKey, detectedStarsOnMeasuredImage, starDetectionScope } from "../utils/analysisTarget";
 import { useAnalysisTarget, type AnalysisTarget } from "./useAnalysisTarget";
 import { useRegionKey } from "./useRegionKey";
+import { rowOrderOf, type RowOrder } from "../utils/pixelMapping";
 
 export interface AnalysisMeasure {
   target: AnalysisTarget;
@@ -18,6 +19,7 @@ export interface AnalysisMeasure {
   fileKey: string | null;
   detectionScope: string;
   starsOnMeasuredImage: boolean;
+  rowOrder: RowOrder;
 }
 
 export function useAnalysisMeasure(): AnalysisMeasure {
@@ -30,6 +32,7 @@ export function useAnalysisMeasure(): AnalysisMeasure {
   const filePath = file?.path;
   const reloads = file?.reloads ?? 0;
   const fileKey = fileKeyOf(file);
+  const rowOrder = rowOrderOf(file?.result?.header);
   return useMemo(() => {
     const effectivePath = target.path;
     const compositeOnScreen = target.composite;
@@ -48,6 +51,7 @@ export function useAnalysisMeasure(): AnalysisMeasure {
       fileKey,
       detectionScope: starDetectionScope({ path: effectivePath, measureKey, composite: compositeOnScreen, rgbPath, compositeVersion }),
       starsOnMeasuredImage: detectedStarsOnMeasuredImage({ compositeOnScreen, measuresFilePlanes: rgbPath !== null }),
+      rowOrder,
     };
-  }, [target, regionKey, processedFitsPath, processedVersion, filePath, reloads, fileKey, compositeVersion]);
+  }, [target, regionKey, processedFitsPath, processedVersion, filePath, reloads, fileKey, compositeVersion, rowOrder]);
 }

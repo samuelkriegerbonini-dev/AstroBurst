@@ -12,6 +12,19 @@ const GET_ATTEMPTS: u32 = 3;
 const RETRY_BACKOFF: Duration = Duration::from_secs(1);
 const GET_BODY_CAP: u64 = 64 << 20;
 
+pub(crate) fn host_matches(pattern: &str, host: &str) -> bool {
+    let (pattern, host) = (pattern.to_ascii_lowercase(), host.to_ascii_lowercase());
+    match pattern.split_once('*') {
+        None => pattern == host,
+        Some((prefix, suffix)) => {
+            host.len() > prefix.len() + suffix.len()
+                && host.starts_with(prefix)
+                && host.ends_with(suffix)
+                && !host[prefix.len()..host.len() - suffix.len()].contains('.')
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RedirectRule {
     pub https_only: bool,
@@ -35,7 +48,7 @@ impl RedirectRule {
         url.host_str().is_some_and(|host| {
             self.hosts
                 .iter()
-                .any(|allowed| allowed.eq_ignore_ascii_case(host))
+                .any(|allowed| host_matches(allowed, host))
         })
     }
 
@@ -696,6 +709,31 @@ mod tests {
             .unwrap_err();
         assert!(err.is_redirect(), "{err:?}");
         assert_eq!(origin.heads().len(), 4);
+    }
+
+    #[test]
+    fn a_one_label_wildcard_matches_the_mast_roman_bucket_and_nothing_wider() {
+        const MAST_TRANSFER: &[&str] = &["mast.stsci.edu", "roman-hlpp-arch-stor-*-ops.s3.us-east-1.amazonaws.com"];
+        let rule = RedirectRule::https(MAST_TRANSFER);
+        let allows = |url: &str| rule.allows(&reqwest::Url::parse(url).unwrap());
+        assert!(allows("https://roman-hlpp-arch-stor-123-ops.s3.us-east-1.amazonaws.com/r0001_cal.asdf?X-Amz-Signature=abc"));
+        assert!(allows("https://ROMAN-HLPP-ARCH-STOR-abc-OPS.s3.us-east-1.amazonaws.com/x"));
+        assert!(allows("https://mast.stsci.edu/api/v0.1/Download/file"));
+        for refused in [
+            "https://roman-hlpp-arch-stor--ops.s3.us-east-1.amazonaws.com/x",
+            "https://roman-hlpp-arch-stor-1.2-ops.s3.us-east-1.amazonaws.com/x",
+            "https://roman-hlpp-arch-stor-evil.example.com-ops.s3.us-east-1.amazonaws.com/x",
+            "http://roman-hlpp-arch-stor-123-ops.s3.us-east-1.amazonaws.com/x",
+            "https://roman-hlpp-arch-stor-123-ops.s3.us-east-1.amazonaws.com.evil.example/x",
+            "https://xroman-hlpp-arch-stor-123-ops.s3.us-east-1.amazonaws.com/x",
+            "https://other.s3.us-east-1.amazonaws.com/x",
+            "https://mast.stsci.edu.evil.example/x",
+            "https://sub.mast.stsci.edu/x",
+        ] {
+            assert!(!allows(refused), "{refused}");
+        }
+        assert!(!RedirectRule::https(&["*"]).allows(&reqwest::Url::parse("https://a.b/x").unwrap()));
+        assert_eq!(rule.max_hops, 3);
     }
 
     const EVERY_KIND: [NetKind; 10] = [

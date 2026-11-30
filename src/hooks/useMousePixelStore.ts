@@ -1,4 +1,5 @@
 import { useSyncExternalStore, useCallback } from "react";
+import { pixelRowFromTop, type RowOrder } from "../utils/pixelMapping";
 
 export interface PixelCoord {
   x: number;
@@ -94,13 +95,14 @@ export function pixelFromRect(
   clientY: number,
   rect: ElementRect,
   dimensions: readonly [number, number] | null | undefined,
+  rowOrder: RowOrder,
 ): PixelCoord | null {
   if (!dimensions || !(rect.width > 0) || !(rect.height > 0)) return null;
   const px = Math.floor(((clientX - rect.left) / rect.width) * dimensions[0]);
   const py = Math.floor(((clientY - rect.top) / rect.height) * dimensions[1]);
   if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
   if (px < 0 || px >= dimensions[0] || py < 0 || py >= dimensions[1]) return null;
-  return { x: px, y: py };
+  return { x: px, y: pixelRowFromTop(py, dimensions[1], rowOrder) };
 }
 
 export function useMousePixelActions() {

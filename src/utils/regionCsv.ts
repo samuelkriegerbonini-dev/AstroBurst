@@ -1,4 +1,5 @@
 import type { Region, RegionSky, RegionStats, RegionStatsEntry } from "../shared/types/regions";
+import type { ZeroOutcome, ZeroRule } from "../shared/types/statistics";
 import { buildCsv, CSV_LINE_END, type CsvColumn } from "./catalogCsv";
 import { exportEntries, provenanceLines, summedPixelUnit, unitLines, withProvenance, type ProvenanceEntry } from "./csvProvenance";
 import { shapeSummary } from "./regionGeometry";
@@ -22,6 +23,8 @@ export interface RegionCsvContext {
   clipSigma: number;
   clipMaxiters: number;
   notes: readonly string[];
+  zeroRule?: ZeroRule;
+  zeroOutcome?: ZeroOutcome | null;
 }
 
 export const REGION_SIGMA_NOTE = "1.4826 x MAD of the region pixels (robust); std is the sample standard deviation";
@@ -80,11 +83,16 @@ export const REGION_CSV_COLUMNS: CsvColumn<RegionCsvRow>[] = [
   { header: "bg_median", value: (r) => r.entry?.stats?.background?.median },
   { header: "bg_sigma", value: (r) => r.entry?.stats?.background?.sigma },
   { header: "bg_n", value: (r) => r.entry?.stats?.background?.count },
+  { header: "n_no_err", value: (r) => r.entry?.stats?.n_no_err },
 ];
 
 function dqExclusionText(context: RegionCsvContext): string {
   if (!context.excludeDq) return "off";
   return context.dqExcludedPx !== null ? `applied, ${context.dqExcludedPx} pixels excluded` : "requested, not applied";
+}
+
+function zeroRuleAppliedText(outcome: ZeroOutcome | null | undefined): string {
+  return outcome ? `${outcome.applied} (column n_padding counts the exact zeros left out)` : "not known: no region was measured";
 }
 
 export function regionCsvProvenance(context: RegionCsvContext, nRegions: number): ProvenanceEntry[] {
@@ -96,6 +104,8 @@ export function regionCsvProvenance(context: RegionCsvContext, nRegions: number)
     ["calibration", context.calibration ?? "none"],
     ["dq_exclusion", dqExclusionText(context)],
     ["exclude_regions_px", context.regionExcludedPx],
+    ["zero_rule_requested", context.zeroRule ?? "auto"],
+    ["zero_rule_applied", zeroRuleAppliedText(context.zeroOutcome)],
     [
       "sigma_clip",
       `${context.clipSigma} sigma, at most ${context.clipMaxiters} iterations (columns clipped_mean, clipped_median, clipped_sigma, n_rejected)`,

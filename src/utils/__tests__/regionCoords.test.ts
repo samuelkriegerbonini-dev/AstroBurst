@@ -17,6 +17,7 @@ const GPU_PREVIEW: RegionMapping = {
   renderH: 800,
   fitsW: 1600,
   fitsH: 1600,
+  rowOrder: "bottom-up",
 };
 
 const CPU_FULL: RegionMapping = {
@@ -25,7 +26,10 @@ const CPU_FULL: RegionMapping = {
   renderH: 1600,
   fitsW: 1600,
   fitsH: 1600,
+  rowOrder: "bottom-up",
 };
+
+const GPU_PREVIEW_TOP_DOWN: RegionMapping = { ...GPU_PREVIEW, rowOrder: "top-down" };
 
 describe("resolveRegionHost", () => {
   const parent = { id: "parent" } as unknown as HTMLElement;
@@ -67,7 +71,7 @@ describe("isRegionMappingUsable", () => {
 });
 
 describe("GPU viewer semantics (downsampled preview, renderW != fitsW)", () => {
-  it("places 0-based FITS pixel centres at the centre of the rendered pixel box", () => {
+  it("places 0-based FITS pixel centres at the centre of the rendered pixel box, row 0 at the bottom", () => {
     const px = screenPxPerImagePx(GPU_PREVIEW.transform, GPU_PREVIEW.renderW, GPU_PREVIEW.fitsW);
     expect(px).toBe(0.5);
     const expectScreen = (p: { x: number; y: number }, x: number, y: number) => {
@@ -75,18 +79,29 @@ describe("GPU viewer semantics (downsampled preview, renderW != fitsW)", () => {
       expect(s.x).toBeCloseTo(x, 9);
       expect(s.y).toBeCloseTo(y, 9);
     };
-    expectScreen({ x: 0, y: 0 }, 200.25, 50.25);
-    expectScreen({ x: 800, y: 800 }, 600.25, 450.25);
-    expectScreen({ x: 1599, y: 1599 }, 999.75, 849.75);
+    expectScreen({ x: 0, y: 0 }, 200.25, 849.75);
+    expectScreen({ x: 800, y: 800 }, 600.25, 449.75);
+    expectScreen({ x: 1599, y: 1599 }, 999.75, 50.25);
   });
 
   it("maps a container point back to 0-based FITS centre coordinates", () => {
-    const centre = screenToRegionPoint(600.25, 450.25, ORIGIN, GPU_PREVIEW)!;
+    const centre = screenToRegionPoint(600.25, 449.75, ORIGIN, GPU_PREVIEW)!;
     expect(centre.x).toBeCloseTo(800, 9);
     expect(centre.y).toBeCloseTo(800, 9);
-    const origin = screenToRegionPoint(200.25, 50.25, ORIGIN, GPU_PREVIEW)!;
+    const origin = screenToRegionPoint(200.25, 849.75, ORIGIN, GPU_PREVIEW)!;
     expect(origin.x).toBeCloseTo(0, 9);
     expect(origin.y).toBeCloseTo(0, 9);
+  });
+
+  it("keeps the 0.9.x placement for a ROWORDER = 'TOP-DOWN' file, row 0 at the top", () => {
+    const s0 = regionPointToScreen({ x: 0, y: 0 }, GPU_PREVIEW_TOP_DOWN);
+    expect(s0.x).toBeCloseTo(200.25, 9);
+    expect(s0.y).toBeCloseTo(50.25, 9);
+    const s1 = regionPointToScreen({ x: 1599, y: 1599 }, GPU_PREVIEW_TOP_DOWN);
+    expect(s1.y).toBeCloseTo(849.75, 9);
+    const back = screenToRegionPoint(600.25, 450.25, ORIGIN, GPU_PREVIEW_TOP_DOWN)!;
+    expect(back.x).toBeCloseTo(800, 9);
+    expect(back.y).toBeCloseTo(800, 9);
   });
 
   it("returns null in the container margin around the scaled image", () => {
@@ -104,14 +119,14 @@ describe("GPU viewer semantics (downsampled preview, renderW != fitsW)", () => {
 });
 
 describe("CPU viewer semantics (full-size render, zoomed and offset)", () => {
-  it("places 0-based FITS pixel centres through scale and translation", () => {
+  it("places 0-based FITS pixel centres through scale and translation, counting rows up from the bottom", () => {
     const p = regionPointToScreen({ x: 800, y: 800 }, CPU_FULL);
     expect(p.x).toBeCloseTo(800.5 * 0.33 + 326, 9);
-    expect(p.y).toBeCloseTo(800.5 * 0.33 + 12, 9);
+    expect(p.y).toBeCloseTo((1600 - 800.5) * 0.33 + 12, 9);
   });
 
   it("maps a container point back to 0-based FITS centre coordinates", () => {
-    const pt = screenToRegionPoint(800.5 * 0.33 + 326, 800.5 * 0.33 + 12, ORIGIN, CPU_FULL)!;
+    const pt = screenToRegionPoint(800.5 * 0.33 + 326, (1600 - 800.5) * 0.33 + 12, ORIGIN, CPU_FULL)!;
     expect(pt.x).toBeCloseTo(800, 9);
     expect(pt.y).toBeCloseTo(800, 9);
   });
@@ -123,7 +138,7 @@ describe("CPU viewer semantics (full-size render, zoomed and offset)", () => {
 
 describe("cross-viewer agreement", () => {
   it("a point picked in the GPU viewer lands on the same FITS pixels in the CPU viewer", () => {
-    const fromGpu = screenToRegionPoint(600.25, 450.25, ORIGIN, GPU_PREVIEW)!;
+    const fromGpu = screenToRegionPoint(600.25, 449.75, ORIGIN, GPU_PREVIEW)!;
     const onCpu = regionPointToScreen(fromGpu, CPU_FULL);
     const backOnCpu = screenToRegionPoint(onCpu.x, onCpu.y, ORIGIN, CPU_FULL)!;
     expect(backOnCpu.x).toBeCloseTo(fromGpu.x, 9);
@@ -133,10 +148,10 @@ describe("cross-viewer agreement", () => {
   });
 
   it("agrees with the integer pixel probe used by the status bar and the Rust core", () => {
-    for (const m of [GPU_PREVIEW, CPU_FULL]) {
+    for (const m of [GPU_PREVIEW, CPU_FULL, GPU_PREVIEW_TOP_DOWN]) {
       for (const [x, y] of [[0, 0], [5, 7], [799, 1201]] as const) {
         const s = regionPointToScreen({ x, y }, m);
-        expect(screenToImagePixel(s.x, s.y, ORIGIN, m.transform, m.renderW, m.renderH, m.fitsW, m.fitsH)).toEqual({ x, y });
+        expect(screenToImagePixel(s.x, s.y, ORIGIN, m.transform, m.renderW, m.renderH, m.fitsW, m.fitsH, m.rowOrder)).toEqual({ x, y });
       }
     }
   });
@@ -144,12 +159,24 @@ describe("cross-viewer agreement", () => {
 
 describe("round trip screen -> image -> screen", () => {
   const rects = [ORIGIN, { left: 37.5, top: 11.25 }];
-  const mappings: RegionMapping[] = [
+  const shapes: Omit<RegionMapping, "rowOrder">[] = [
     GPU_PREVIEW,
     CPU_FULL,
     { transform: { scale: 4, x: -1200.5, y: -880.25 }, renderW: 1024, renderH: 512, fitsW: 4096, fitsH: 2048 },
     { transform: { scale: 0.125, x: 15, y: -3.5 }, renderW: 2048, renderH: 2048, fitsW: 2048, fitsH: 2048 },
   ];
+  const mappings: RegionMapping[] = shapes.flatMap((m) => [
+    { ...m, rowOrder: "bottom-up" as const },
+    { ...m, rowOrder: "top-down" as const },
+  ]);
+
+  it("a region saved by 0.9.x in image pixels is drawn over the same image pixel in either row order", () => {
+    const saved = { x: 123, y: 45 };
+    for (const m of mappings) {
+      const s = regionPointToScreen(saved, m);
+      expect(screenToImagePixel(s.x, s.y, ORIGIN, m.transform, m.renderW, m.renderH, m.fitsW, m.fitsH, m.rowOrder)).toEqual(saved);
+    }
+  });
 
   it("returns the original screen point for every viewer mapping", () => {
     for (const m of mappings) {

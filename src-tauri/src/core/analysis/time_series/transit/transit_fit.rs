@@ -6,7 +6,7 @@ use crate::core::analysis::transit_model::{
     check_eclipse_shape, check_transit_shape, eclipse_flux, full_transit_duration_days, quadratic_flux, sky_separation,
     transit_duration_days, transit_flux, LimbDarkening, TransitShape, ECLIPSE_MODEL_NAME, MAX_RADIUS_RATIO, TRANSIT_MODEL_NAME,
 };
-use crate::math::gauss_newton::{fit_least_squares, solve_linear};
+use crate::math::gauss_newton::{fit_least_squares, solve_linear, FitResult};
 
 pub const MAX_TRANSIT_FIT_POINTS: usize = 200_000;
 pub const TRANSIT_FIT_MAX_ITERATIONS: usize = 200;
@@ -30,6 +30,8 @@ const T0_STEP_PER_DURATION: f64 = 1e-4;
 const DERIVATIVE_STEP: f64 = 1e-5;
 const FLUX_RATIO_STEP: f64 = 1e-6;
 const TOTAL_OCCULTATION_MARGIN: f64 = 1e-6;
+const IMPACT_RESTART: f64 = 1e-3;
+const MAX_IMPACT_RESTARTS: usize = 2;
 const POOR_REDUCED_CHI2: f64 = 3.0;
 const GEOMETRY_NAMES: [&str; 3] = ["rp", "a_rs", "b"];
 const GEOMETRY_STEPS: [f64; 3] = [1e-6, 1e-5, 1e-6];
@@ -492,11 +494,52 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
         }
         base * shape
     };
-    let first = fit_least_squares(&x, &y, &weights, &p0, &lower, &upper, TRANSIT_FIT_MAX_ITERATIONS, &model)
-        .map_err(anyhow::Error::msg)?;
-    let fit = fit_least_squares(&x, &y, &weights, &first.params, &lower, &upper, TRANSIT_FIT_MAX_ITERATIONS, &model)
-        .map_err(anyhow::Error::msg)?;
-    let iterations = first.iterations + fit.iterations;
+    let two_passes = |from: &[f64]| -> Result<(FitResult, usize)> {
+        let first = fit_least_squares(&x, &y, &weights, from, &lower, &upper, TRANSIT_FIT_MAX_ITERATIONS, &model)
+            .map_err(anyhow::Error::msg)?;
+        let second = fit_least_squares(&x, &y, &weights, &first.params, &lower, &upper, TRANSIT_FIT_MAX_ITERATIONS, &model)
+            .map_err(anyhow::Error::msg)?;
+        let iterations = first.iterations + second.iterations;
+        Ok((second, iterations))
+    };
+    let chi2_at = |params: &[f64]| -> f64 {
+        let mut row = vec![0.0; n_free];
+        (0..n)
+            .map(|i| {
+                let residual = y[i] - model(x[i], params, &mut row);
+                weights[i] * residual * residual
+            })
+            .sum()
+    };
+    let (mut fit, mut iterations) = two_passes(&p0)?;
+    let impact_index = free_slots.iter().position(|&slot| slot == SLOT_B);
+    let mut impact_restarts = 0;
+    let impact_held_at_zero = loop {
+        let Some(index) = impact_index.filter(|&index| fit.held.contains(&index) && fit.params[index] == 0.0) else {
+            break false;
+        };
+        let mut nudged = fit.params.clone();
+        nudged[index] = IMPACT_RESTART;
+        if !(chi2_at(&nudged) < fit.chi2) {
+            break true;
+        }
+        if impact_restarts == MAX_IMPACT_RESTARTS {
+            break false;
+        }
+        let (again, more) = two_passes(&nudged)?;
+        fit = again;
+        iterations += more;
+        impact_restarts += 1;
+    };
+    let no_eclipse = kind == TransitKind::Eclipse && shape_values(&fit.params)[SLOT_FLUX_RATIO] == 0.0;
+    let held_is_understood = !fit.held.is_empty()
+        && fit.held.iter().all(|&index| {
+            index < n_shape && ((impact_held_at_zero && Some(index) == impact_index) || (no_eclipse && free_slots[index] <= SLOT_B))
+        });
+    let kept: Vec<usize> = (0..n_free).filter(|index| !(held_is_understood && fit.held.contains(index))).collect();
+    let n_kept_shape = kept.iter().filter(|&&index| index < n_shape).count();
+    let converged = if held_is_understood { fit.converged_with_held } else { fit.converged };
+    let dof = fit.dof + n_free - kept.len();
 
     let mut normal = vec![vec![0.0; n_free]; n_free];
     let mut row = vec![0.0; n_free];
@@ -514,31 +557,39 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
         }
     }
     let weighted = request.err.is_some();
-    let reduced_chi2 = fit.chi2 / fit.dof as f64;
+    let reduced_chi2 = fit.chi2 / dof as f64;
     let error_scale = if weighted && !request.scale_errors { 1.0 } else { reduced_chi2.sqrt() };
-    let units: Vec<f64> = (0..n_free).map(|index| if index < n_shape { 1.0 } else { scale }).collect();
-    let covariance = scaled_covariance(&normal, error_scale, &units);
-    let error_at = |index: usize| covariance.as_ref().map(|covariance| covariance[index][index].sqrt());
+    let kept_normal: Vec<Vec<f64>> = kept.iter().map(|&row| kept.iter().map(|&col| normal[row][col]).collect()).collect();
+    let units: Vec<f64> = kept.iter().map(|&index| if index < n_shape { 1.0 } else { scale }).collect();
+    let covariance = scaled_covariance(&kept_normal, error_scale, &units);
+    let error_at = |index: usize| {
+        let position = kept.iter().position(|&kept_index| kept_index == index)?;
+        covariance.as_ref().map(|covariance| covariance[position][position].sqrt())
+    };
     let correlation = covariance.as_deref().map(correlation_of);
-    let free_names: Vec<String> = free_slots
+    let free_names: Vec<String> = kept
         .iter()
-        .map(|&slot| names[slot].to_string())
-        .chain((0..n_coefficients).map(|k| format!("c{k}")))
+        .map(|&index| if index < n_shape { names[free_slots[index]].to_string() } else { format!("c{}", index - n_shape) })
         .collect();
 
     let best = shape_values(&fit.params);
     let t0 = if request.t0.free { reference_time + best[SLOT_T0] } else { request.t0.value - epoch * period };
+    let on_a_limit = |index: usize| fit.params[index] == lower[index] || fit.params[index] == upper[index];
     let parameters: Vec<FittedParameter> = (0..typed.len())
         .map(|slot| {
             let position = free_slots.iter().position(|&free_slot| free_slot == slot);
             FittedParameter {
                 name: names[slot].to_string(),
                 value: if slot == SLOT_T0 { t0 } else { best[slot] },
-                err: position.and_then(error_at),
+                err: position.filter(|&index| !on_a_limit(index)).and_then(error_at),
                 free: position.is_some(),
-                at_bound: position.is_some_and(|index| fit.params[index] == lower[index] || fit.params[index] == upper[index]),
+                at_bound: position.is_some_and(on_a_limit),
             }
         })
+        .collect();
+    let stopped: Vec<&FittedParameter> = (0..n_shape)
+        .filter(|&index| on_a_limit(index) && !fit.held.contains(&index))
+        .map(|index| &parameters[free_slots[index]])
         .collect();
     let coefficients: Vec<f64> = fit.params[n_shape..].iter().map(|coefficient| coefficient * scale).collect();
     let rp = best[SLOT_RP];
@@ -620,9 +671,23 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
         }
         .to_string(),
     );
+    if impact_restarts > 0 {
+        notes.push(format!(
+            "b reached 0, where a least-squares step cannot move it (the model is the same for b and -b), and a larger b fits better: the fit was restarted from b = {IMPACT_RESTART}"
+        ));
+    }
+    if held_is_understood && impact_held_at_zero {
+        notes.push("b is held at 0, the edge of its range, where the model does not change with it: the errors of the other parameters are those of a fit with b fixed at 0, and the inclination has no error".to_string());
+    }
+    for parameter in &stopped {
+        notes.push(format!(
+            "{} stopped at its limit {}, where the model still changes with it: it has no error, the errors of the other parameters assume it free, and the derived quantities that depend on it have no error",
+            parameter.name, parameter.value
+        ));
+    }
     if let Some(correlation) = &correlation {
-        for first in 0..n_shape {
-            for second in first + 1..n_shape {
+        for first in 0..n_kept_shape {
+            for second in first + 1..n_kept_shape {
                 let r = correlation[first][second];
                 if r.abs() >= STRONG_CORRELATION {
                     notes.push(format!(
@@ -639,8 +704,18 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
     notes.push("stellar density from a_rs and the period: circular orbit, planet mass neglected".to_string());
 
     let mut warnings = Vec::new();
-    if !fit.converged {
+    if !converged {
         warnings.push(format!("the fit did not converge in {iterations} iterations: the values are the last step, not a minimum"));
+    }
+    if held_is_understood && no_eclipse {
+        let not_fitted: Vec<&str> =
+            fit.held.iter().filter(|&&index| Some(index) != impact_index || !impact_held_at_zero).map(|&index| names[free_slots[index]]).collect();
+        if !not_fitted.is_empty() {
+            warnings.push(format!(
+                "flux_ratio is 0, so the model has no eclipse and nothing constrains {}: not fitted (starting values kept, no error)",
+                not_fitted.join(", ")
+            ));
+        }
     }
     for parameter in parameters.iter().filter(|parameter| parameter.at_bound) {
         warnings.push(format!(
@@ -687,6 +762,23 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
         ));
     }
 
+    let mut derived = derived_quantities(period, rp, best[SLOT_A_RS], best[SLOT_B], &free_names, covariance.as_deref());
+    if held_is_understood && impact_held_at_zero {
+        derived.inclination_err = None;
+    }
+    let stopped_at = |name: &str| stopped.iter().any(|parameter| parameter.name == name);
+    let (radius_stopped, orbit_stopped, impact_stopped) = (stopped_at("rp"), stopped_at("a_rs"), stopped_at("b"));
+    if orbit_stopped || impact_stopped {
+        derived.inclination_err = None;
+    }
+    if radius_stopped || orbit_stopped || impact_stopped {
+        derived.duration_t14_err = None;
+        derived.duration_t23_err = None;
+    }
+    if orbit_stopped {
+        derived.stellar_density_err = None;
+    }
+
     Ok(TransitFit {
         model: match kind {
             TransitKind::Transit => TRANSIT_MODEL_NAME,
@@ -703,7 +795,7 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
             coefficients,
         },
         chi2: fit.chi2,
-        dof: fit.dof,
+        dof,
         reduced_chi2,
         weighted,
         error_scale,
@@ -712,8 +804,8 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
         n_points: n,
         n_in_transit,
         iterations,
-        converged: fit.converged,
-        derived: derived_quantities(period, rp, best[SLOT_A_RS], best[SLOT_B], &free_names, covariance.as_deref()),
+        converged,
+        derived,
         free_names,
         parameters,
         covariance,
@@ -743,7 +835,10 @@ mod tests {
     const NOTE_MODEL: &str =
         "model: Mandel and Agol 2002, quadratic limb darkening, circular orbit; flux = baseline polynomial x transit";
     const NOTE_NOT_MODELLED: &str = "not modelled: orbital eccentricity, the finite exposure time (the model is evaluated at the given mid-exposure times), limb darkening from stellar models, instrument systematics and correlated noise beyond the baseline polynomial; no MCMC, the errors are the linear estimate of least squares";
-    const WARNING_NO_COVARIANCE: &str = "the covariance could not be computed: the errors are missing";
+    const WARNING_B_ON_ITS_LIMIT: &str = "b ended at its limit 0: it is not a free fit and its error is not meaningful";
+    const NOTE_B_HELD_ON_ITS_LIMIT: &str = "b is held at 0, the edge of its range, where the model does not change with it: the errors of the other parameters are those of a fit with b fixed at 0, and the inclination has no error";
+    const NOTE_B_RESTARTED: &str = "b reached 0, where a least-squares step cannot move it (the model is the same for b and -b), and a larger b fits better: the fit was restarted from b = 0.001";
+    const WARNING_NO_ECLIPSE_IN_THE_MODEL: &str = "flux_ratio is 0, so the model has no eclipse and nothing constrains t0, rp: not fitted (starting values kept, no error)";
     const NOTE_A_RS_WITH_B: &str = "a_rs and b are strongly correlated (r = -0.996): their errors are not independent";
     const NOTE_WHITE_RESIDUALS: &str = "time-averaging test: binned residuals reach 1.00 times the white-noise expectation (beta); the errors are not enlarged by it";
     const NOTE_DENSITY: &str = "stellar density from a_rs and the period: circular orbit, planet mass neglected";
@@ -754,6 +849,11 @@ mod tests {
     const NOTE_ECLIPSE_NOT_MODELLED: &str = "not modelled: orbital eccentricity (it shifts and stretches the eclipse), the finite exposure time (the model is evaluated at the given mid-exposure times), the phase curve of the planet, limb darkening of the planet, instrument systematics and correlated noise beyond the baseline polynomial; no MCMC, the errors are the linear estimate of least squares";
     const REFUSAL_OF_A_FLUX_RATIO_BELOW_ITS_RANGE: &str = "flux_ratio -0.6 must be above -0.5 and at most 10 (planet flux over star flux)";
     const WARNING_NEGATIVE_FLUX_RATIO: &str = "the fitted flux ratio is negative: no eclipse is detected at this depth";
+    const NOTE_STOPPED_ON_A_LIMIT: &str = "where the model still changes with it: it has no error, the errors of the other parameters assume it free, and the derived quantities that depend on it have no error";
+
+    fn stopped_on_a_limit(name: &str, limit: &str) -> String {
+        format!("{name} stopped at its limit {limit}, {NOTE_STOPPED_ON_A_LIMIT}")
+    }
 
     fn assert_close(got: f64, want: f64, tolerance: f64, what: &str) {
         assert!((got - want).abs() <= tolerance, "{what}: got {got:?}, want {want:?}, off by {:e}", (got - want).abs());
@@ -832,6 +932,11 @@ mod tests {
     fn fixture() -> Value {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/transit/fit_series_a.json");
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn central_fixture() -> Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/transit/fit_series_central.json");
+        serde_json::from_str(&read_text(&path)).unwrap()
     }
 
     fn numbers(value: &Value) -> Vec<f64> {
@@ -1424,20 +1529,358 @@ mod tests {
         };
         let fit = fit_transit(&request).unwrap();
         assert_eq!(*param(&fit, "b"), FittedParameter { name: "b".to_string(), value: 0.0, err: None, free: true, at_bound: true });
-        assert!(!fit.converged);
-        assert!(fit.covariance.is_none());
+        assert!(fit.converged, "{:?}", fit.warnings);
+        assert_eq!(fit.covariance.as_ref().map(Vec::len), Some(1));
         assert_close(fit.baseline.coefficients[0], 500.0, 1e-9, "c0");
-        assert_eq!(fit.baseline.errors, [None]);
+        let level_error = fit.baseline.errors[0].expect("the error of c0");
+        assert!(level_error < 1e-9, "error of c0 on a noiseless series: {level_error:e}");
         assert_eq!(fit.depth_err, None);
-        assert_eq!(fit.free_names, ["b", "c0"]);
+        assert_eq!(fit.free_names, ["c0"]);
+        assert_eq!(fit.dof, 239);
+        assert_eq!(fit.warnings, [WARNING_B_ON_ITS_LIMIT]);
+        assert_holds(&fit.notes, NOTE_B_HELD_ON_ITS_LIMIT);
+        assert!(!fit.notes.iter().any(|note| note.contains("restarted")), "{:#?}", fit.notes);
+    }
+
+    #[test]
+    fn a_free_impact_parameter_started_at_zero_is_fitted() {
+        let shape = TransitShape { t0: 10.5, period: 3.0, rp: 0.1, a_rs: 9.0, b: 0.3 };
+        let limb = LimbDarkening { u1: 0.4, u2: 0.25 };
+        let time = noiseless_times();
+        let flux: Vec<f64> = time.iter().map(|&t| 500.0 * transit_flux(t, &shape, &limb)).collect();
+        let request = TransitFitRequest {
+            err: Some(flux.iter().map(|flux| 300e-6 * flux).collect()),
+            time,
+            flux,
+            period: 3.0,
+            t0: free(10.502),
+            rp: free(0.08),
+            a_rs: free(7.0),
+            b: free(0.0),
+            u1: fixed(0.4),
+            u2: fixed(0.25),
+            ..Default::default()
+        };
+        let fit = fit_transit(&request).unwrap();
+        let impact = param(&fit, "b");
+        assert_close(impact.value, 0.3, 1e-6, "b");
+        assert_close(param(&fit, "rp").value, 0.1, 1e-8, "rp");
+        assert_close(param(&fit, "a_rs").value, 9.0, 1e-5, "a_rs");
+        assert_close(param(&fit, "t0").value, 10.5, 1e-8, "t0");
+        assert!(fit.converged, "{:?}", fit.warnings);
+        assert!(!impact.at_bound && impact.err.is_some(), "{impact:?}");
+        assert_eq!(fit.free_names, ["t0", "rp", "a_rs", "b", "c0"]);
+        assert_eq!(fit.dof, 235);
+        assert_holds(&fit.notes, NOTE_B_RESTARTED);
+        assert!(!fit.notes.iter().any(|note| note == NOTE_B_HELD_ON_ITS_LIMIT), "{:#?}", fit.notes);
+        assert!(!fit.warnings.iter().any(|warning| warning.contains("limit") || warning.contains("converge")), "{:?}", fit.warnings);
+    }
+
+    #[test]
+    fn a_central_transit_that_ends_at_b_zero_keeps_the_other_errors() {
+        let fixture = central_fixture();
         assert_eq!(
-            fit.warnings,
-            [
-                format!("the fit did not converge in {} iterations: the values are the last step, not a minimum", fit.iterations).as_str(),
-                "b ended at its limit 0: it is not a free fit and its error is not meaningful",
-                WARNING_NO_COVARIANCE,
-            ]
+            fixture["produced_by"],
+            "python -I scripts/oracle/transit_fit_bound_oracle.py <output file> (scipy 1.18.1, numpy 2.5.4)"
         );
+        let oracle = &fixture["fits"]["b_fixed_at_zero"];
+        let oracle_chi2 = oracle["chi2"].as_f64().unwrap();
+        let profile = numbers(&fixture["profile"]["chi2"]);
+        assert!(profile.iter().all(|&chi2| chi2 > oracle_chi2), "the oracle has its lowest chi2 at b = 0: {profile:?} against {oracle_chi2}");
+        let typed = |name: &str| fixture["start"][name].as_f64().unwrap();
+        for start_b in [typed("b"), 0.0] {
+            let request = TransitFitRequest {
+                time: numbers(&fixture["time"]),
+                flux: numbers(&fixture["flux"]),
+                err: Some(numbers(&fixture["err"])),
+                period: fixture["period"].as_f64().unwrap(),
+                t0: free(typed("t0")),
+                rp: free(typed("rp")),
+                a_rs: free(typed("a_rs")),
+                b: free(start_b),
+                u1: fixed(typed("u1")),
+                u2: fixed(typed("u2")),
+                baseline_order: 1,
+                ..Default::default()
+            };
+            let fit = fit_transit(&request).unwrap();
+            let what = format!("started at b = {start_b}");
+            assert_eq!(
+                *param(&fit, "b"),
+                FittedParameter { name: "b".to_string(), value: 0.0, err: None, free: true, at_bound: true },
+                "{what}"
+            );
+            assert!(fit.converged, "{what}: {:?}", fit.warnings);
+            for (parameter, value, err, oracle_value, oracle_err) in oracle_pairs(&fit, oracle) {
+                let err = err.unwrap_or_else(|| panic!("{what}, {parameter}: no error"));
+                let sigma = (value - oracle_value).abs() / oracle_err;
+                assert!(
+                    sigma <= 1e-3,
+                    "{what}, {parameter}: got {value:?}, the oracle with b fixed at 0 has {oracle_value:?} +- {oracle_err:?}, {sigma:e} sigma apart"
+                );
+                assert_relative(err, oracle_err, 1e-3, &format!("{what}, error of {parameter}"));
+            }
+            assert_relative(fit.chi2, oracle_chi2, 1e-6, &format!("{what}, chi2"));
+            assert_eq!(fit.dof as u64, oracle["dof"].as_u64().unwrap(), "{what}, dof");
+            assert_eq!(fit.dof, 235);
+            assert_close(fit.depth, oracle["depth"].as_f64().unwrap(), 1e-3 * oracle["depth_err"].as_f64().unwrap(), "depth");
+            assert_relative(fit.depth_err.unwrap(), oracle["depth_err"].as_f64().unwrap(), 1e-3, &format!("{what}, depth error"));
+            assert_eq!(fit.free_names, ["t0", "rp", "a_rs", "c0", "c1"], "{what}");
+            assert_eq!(fit.correlation.as_ref().map(Vec::len), Some(5), "{what}");
+            assert_eq!((fit.derived.inclination_deg, fit.derived.inclination_err), (Some(90.0), None), "{what}");
+            for (key, value, err) in derived_pairs(&fit.derived).into_iter().skip(1) {
+                let pair = numbers(&oracle["derived"][key]);
+                assert_derived(value, err, pair[0], pair[1], &format!("{what}, {key}"));
+            }
+            assert_eq!(fit.warnings, [WARNING_B_ON_ITS_LIMIT], "{what}");
+            assert_holds(&fit.notes, NOTE_B_HELD_ON_ITS_LIMIT);
+            assert!(!fit.notes.iter().any(|note| note.contains("restarted")), "{what}: {:#?}", fit.notes);
+        }
+    }
+
+    #[test]
+    fn an_eclipse_started_at_a_zero_flux_ratio_is_fitted() {
+        let fixture = eclipse_fixture();
+        let oracle = &fixture["fits"]["time_and_ratio"];
+        let request = TransitFitRequest { flux_ratio: Some(free(0.0)), ..eclipse_request_of(&fixture, "time_and_ratio") };
+        let fit = fit_transit(&request).unwrap();
+        for (parameter, value, err, oracle_value, oracle_err) in oracle_pairs(&fit, oracle) {
+            let err = err.unwrap_or_else(|| panic!("{parameter}: no error"));
+            let sigma = (value - oracle_value).abs() / oracle_err;
+            assert!(sigma <= 1e-3, "{parameter}: got {value:?}, the oracle has {oracle_value:?} +- {oracle_err:?}, {sigma:e} sigma apart");
+            assert_relative(err, oracle_err, 1e-3, &format!("error of {parameter}"));
+        }
+        assert_relative(fit.chi2, oracle["chi2"].as_f64().unwrap(), 1e-6, "chi2");
+        assert_eq!(fit.dof, 236);
+        assert!(fit.converged, "{:?}", fit.warnings);
+        assert!(fit.warnings.is_empty(), "{:?}", fit.warnings);
+    }
+
+    #[test]
+    fn an_eclipse_with_a_zero_flux_ratio_reports_the_geometry_as_not_fitted() {
+        let fixture = eclipse_fixture();
+        let base = eclipse_request_of(&fixture, "time_and_ratio");
+        let request = TransitFitRequest { rp: free(0.1), flux_ratio: Some(fixed(0.0)), ..base };
+        let reference = 0.5 * (request.time[0] + request.time[239]);
+        let (mut s, mut sx, mut sxx, mut sy, mut sxy) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        for ((time, flux), sigma) in request.time.iter().zip(&request.flux).zip(request.err.as_ref().unwrap()) {
+            let (x, weight) = (time - reference, 1.0 / (sigma * sigma));
+            s += weight;
+            sx += weight * x;
+            sxx += weight * x * x;
+            sy += weight * flux;
+            sxy += weight * x * flux;
+        }
+        let determinant = s * sxx - sx * sx;
+        let line = [(sxx * sy - sx * sxy) / determinant, (s * sxy - sx * sy) / determinant];
+        let line_errors = [(sxx / determinant).sqrt(), (s / determinant).sqrt()];
+
+        let fit = fit_transit(&request).unwrap();
+        assert!(fit.converged, "{:?}", fit.warnings);
+        for k in 0..2 {
+            let error = fit.baseline.errors[k].unwrap_or_else(|| panic!("c{k}: no error"));
+            assert_close(fit.baseline.coefficients[k], line[k], 1e-3 * line_errors[k], &format!("c{k} against the weighted straight line"));
+            assert_relative(error, line_errors[k], 1e-6, &format!("error of c{k} against the weighted straight line"));
+        }
+        let mid_eclipse = param(&fit, "t0");
+        assert_close(mid_eclipse.value, 2460312.503, 1e-9, "t0 stays where it started");
+        assert_eq!((mid_eclipse.err, mid_eclipse.free, mid_eclipse.at_bound), (None, true, false));
+        assert_eq!(*param(&fit, "rp"), FittedParameter { name: "rp".to_string(), value: 0.1, err: None, free: true, at_bound: false });
+        assert_eq!(*param(&fit, "flux_ratio"), fixed_parameter("flux_ratio", 0.0));
+        assert_eq!((fit.depth, fit.depth_err), (0.0, None));
+        assert_eq!(fit.free_names, ["c0", "c1"]);
+        assert_eq!(fit.dof, 238);
+        assert_holds(&fit.warnings, WARNING_NO_ECLIPSE_IN_THE_MODEL);
+        assert!(
+            !fit.warnings.iter().any(|warning| warning.contains("converge") || warning.contains("covariance") || warning.contains("limit")),
+            "{:?}",
+            fit.warnings
+        );
+        for (key, _, err) in derived_pairs(&fit.derived) {
+            assert_eq!(err, None, "error of {key}");
+        }
+    }
+
+    #[test]
+    fn a_central_eclipse_that_ends_at_b_zero_keeps_the_other_errors() {
+        let fixture = central_fixture();
+        assert_eq!(
+            fixture["produced_by"],
+            "python -I scripts/oracle/transit_fit_bound_oracle.py <output file> (scipy 1.18.1, numpy 2.5.4)"
+        );
+        let series = &fixture["eclipse"];
+        assert_eq!(
+            series["source"],
+            "scripts/oracle/transit_fit_bound_oracle.py: series F (central eclipse, b = 0) built with the numerical integration of transit_eclipse_oracle.py; fits by scipy.optimize.least_squares on the same integration with b fixed"
+        );
+        let oracle = &series["fits"]["b_fixed_at_zero"];
+        let oracle_chi2 = oracle["chi2"].as_f64().unwrap();
+        let profile = numbers(&series["profile"]["chi2"]);
+        assert_eq!(profile.len(), 7);
+        assert!(profile.iter().all(|&chi2| chi2 > oracle_chi2), "the oracle has its lowest chi2 at b = 0: {profile:?} against {oracle_chi2}");
+        let typed = |name: &str| series["start"][name].as_f64().unwrap();
+        for start_b in [typed("b"), 0.0] {
+            let request = TransitFitRequest {
+                time: numbers(&series["time"]),
+                flux: numbers(&series["flux"]),
+                err: Some(numbers(&series["err"])),
+                period: series["period"].as_f64().unwrap(),
+                t0: free(typed("t0")),
+                rp: fixed(typed("rp")),
+                a_rs: fixed(typed("a_rs")),
+                b: free(start_b),
+                baseline_order: 1,
+                kind: TransitKind::Eclipse,
+                flux_ratio: Some(free(typed("flux_ratio"))),
+                ..Default::default()
+            };
+            let fit = fit_transit(&request).unwrap();
+            let what = format!("eclipse started at b = {start_b}");
+            assert_eq!(
+                *param(&fit, "b"),
+                FittedParameter { name: "b".to_string(), value: 0.0, err: None, free: true, at_bound: true },
+                "{what}"
+            );
+            assert!(fit.converged, "{what}: {:?}", fit.warnings);
+            for (parameter, value, err, oracle_value, oracle_err) in oracle_pairs(&fit, oracle) {
+                let err = err.unwrap_or_else(|| panic!("{what}, {parameter}: no error"));
+                let sigma = (value - oracle_value).abs() / oracle_err;
+                assert!(
+                    sigma <= 1e-3,
+                    "{what}, {parameter}: got {value:?}, the oracle with b fixed at 0 has {oracle_value:?} +- {oracle_err:?}, {sigma:e} sigma apart"
+                );
+                assert_relative(err, oracle_err, 1e-3, &format!("{what}, error of {parameter}"));
+            }
+            assert_relative(fit.chi2, oracle_chi2, 1e-6, &format!("{what}, chi2"));
+            assert_eq!(fit.dof as u64, oracle["dof"].as_u64().unwrap(), "{what}, dof");
+            assert_eq!(fit.dof, 236);
+            assert_close(fit.depth, oracle["depth"].as_f64().unwrap(), 1e-3 * oracle["depth_err"].as_f64().unwrap(), "depth");
+            assert_relative(fit.depth_err.unwrap(), oracle["depth_err"].as_f64().unwrap(), 1e-3, &format!("{what}, depth error"));
+            assert_eq!(fit.free_names, ["t0", "flux_ratio", "c0", "c1"], "{what}");
+            assert_eq!(fit.correlation.as_ref().map(Vec::len), Some(4), "{what}");
+            assert_eq!((fit.derived.inclination_deg, fit.derived.inclination_err), (Some(90.0), None), "{what}");
+            assert_eq!(fit.warnings, [WARNING_B_ON_ITS_LIMIT], "{what}");
+            assert_holds(&fit.notes, NOTE_B_HELD_ON_ITS_LIMIT);
+            assert!(!fit.notes.iter().any(|note| note.contains("restarted") || note.contains("stopped at its limit")), "{what}: {:#?}", fit.notes);
+        }
+    }
+
+    #[test]
+    fn a_flux_ratio_stopped_at_its_upper_limit_has_no_error() {
+        let time = numbers(&eclipse_fixture()["time"]);
+        let shape = TransitShape { t0: 2460312.5, period: 3.0, rp: 0.1, a_rs: 9.0, b: 0.3 };
+        let request = TransitFitRequest {
+            flux: time.iter().map(|&t| 1000.0 * eclipse_flux(t, &shape, 12.0)).collect(),
+            time,
+            period: 3.0,
+            t0: fixed(2460312.5),
+            rp: fixed(0.1),
+            a_rs: fixed(9.0),
+            b: fixed(0.3),
+            kind: TransitKind::Eclipse,
+            flux_ratio: Some(free(5.0)),
+            ..Default::default()
+        };
+        let fit = fit_transit(&request).unwrap();
+        assert_eq!(
+            *param(&fit, "flux_ratio"),
+            FittedParameter { name: "flux_ratio".to_string(), value: 10.0, err: None, free: true, at_bound: true }
+        );
+        assert_eq!((fit.depth, fit.depth_err), (10.0 / 11.0, None));
+        assert!(fit.baseline.errors[0].is_some(), "the error of c0 stays: {:?}", fit.baseline.errors);
+        assert_eq!(fit.free_names, ["flux_ratio", "c0"]);
+        assert_holds(&fit.warnings, "flux_ratio ended at its limit 10: it is not a free fit and its error is not meaningful");
+        assert_holds(&fit.notes, &stopped_on_a_limit("flux_ratio", "10"));
+    }
+
+    #[test]
+    fn a_limb_darkening_coefficient_stopped_at_its_limit_has_no_error() {
+        let shape = TransitShape { t0: 10.5, period: 3.0, rp: 0.1, a_rs: 9.0, b: 0.3 };
+        let brighter_limb = LimbDarkening { u1: -0.2, u2: 0.3 };
+        let time = noiseless_times();
+        let flux: Vec<f64> = time.iter().map(|&t| 500.0 * transit_flux(t, &shape, &brighter_limb)).collect();
+        let request = TransitFitRequest {
+            err: Some(flux.iter().map(|flux| 300e-6 * flux).collect()),
+            time,
+            flux,
+            period: 3.0,
+            t0: fixed(10.5),
+            rp: free(0.09),
+            a_rs: fixed(9.0),
+            b: fixed(0.3),
+            u1: free(0.4),
+            u2: fixed(0.3),
+            ..Default::default()
+        };
+        let fit = fit_transit(&request).unwrap();
+        assert_eq!(*param(&fit, "u1"), FittedParameter { name: "u1".to_string(), value: 0.0, err: None, free: true, at_bound: true });
+        let radius = param(&fit, "rp");
+        assert!(!radius.at_bound && radius.err.is_some(), "{radius:?}");
+        assert!(fit.depth_err.is_some());
+        assert!(fit.derived.duration_t14_err.is_some() && fit.derived.duration_t23_err.is_some(), "{:?}", fit.derived);
+        assert_eq!(fit.free_names, ["rp", "u1", "c0"]);
+        assert_holds(&fit.warnings, "u1 ended at its limit 0: it is not a free fit and its error is not meaningful");
+        assert_holds(&fit.notes, &stopped_on_a_limit("u1", "0"));
+    }
+
+    #[test]
+    fn a_mid_transit_time_stopped_at_the_edge_of_its_range_has_no_error() {
+        let later_than_the_range = TransitShape { t0: 10.9, period: 30.0, rp: 0.1, a_rs: 9.0, b: 0.3 };
+        let limb = LimbDarkening { u1: 0.4, u2: 0.25 };
+        let time = noiseless_times();
+        let (first, last) = (time[0], time[239]);
+        let flux: Vec<f64> = time.iter().map(|&t| 500.0 * transit_flux(t, &later_than_the_range, &limb)).collect();
+        let request = TransitFitRequest {
+            err: Some(flux.iter().map(|flux| 300e-6 * flux).collect()),
+            time,
+            flux,
+            period: 30.0,
+            t0: free(10.6),
+            rp: fixed(0.1),
+            a_rs: fixed(9.0),
+            b: fixed(0.3),
+            u1: fixed(0.4),
+            u2: fixed(0.25),
+            ..Default::default()
+        };
+        let fit = fit_transit(&request).unwrap();
+        let mid_transit = param(&fit, "t0");
+        assert_close(mid_transit.value, last + 0.5 * (last - first), 1e-9, "t0 on the late edge of its range");
+        assert!(mid_transit.at_bound, "{mid_transit:?}");
+        assert_eq!(mid_transit.err, None);
+        assert!(fit.baseline.errors[0].is_some(), "the error of c0 stays: {:?}", fit.baseline.errors);
+        assert_eq!(fit.free_names, ["t0", "c0"]);
+        assert!(
+            fit.notes.iter().any(|note| note.starts_with("t0 stopped at its limit 10.7385") && note.ends_with(NOTE_STOPPED_ON_A_LIMIT)),
+            "{:#?}",
+            fit.notes
+        );
+    }
+
+    #[test]
+    fn a_radius_ratio_stopped_at_its_lower_limit_takes_the_errors_derived_from_it() {
+        let request = TransitFitRequest {
+            time: noiseless_times(),
+            flux: vec![500.0; 240],
+            err: Some(vec![0.15; 240]),
+            period: 3.0,
+            t0: fixed(10.5),
+            rp: free(0.1),
+            a_rs: fixed(9.0),
+            b: fixed(0.3),
+            u1: fixed(0.4),
+            u2: fixed(0.25),
+            ..Default::default()
+        };
+        let fit = fit_transit(&request).unwrap();
+        assert_eq!(*param(&fit, "rp"), FittedParameter { name: "rp".to_string(), value: 1e-5, err: None, free: true, at_bound: true });
+        assert_eq!(fit.depth_err, None);
+        assert!(fit.derived.duration_t14_days.is_some() && fit.derived.duration_t23_days.is_some(), "{:?}", fit.derived);
+        assert_eq!((fit.derived.duration_t14_err, fit.derived.duration_t23_err), (None, None));
+        assert_close(fit.baseline.coefficients[0], 500.0, 1e-6, "c0");
+        assert!(fit.baseline.errors[0].is_some(), "the error of c0 stays: {:?}", fit.baseline.errors);
+        assert_holds(&fit.warnings, "rp ended at its limit 0.00001: it is not a free fit and its error is not meaningful");
+        assert_holds(&fit.notes, &stopped_on_a_limit("rp", "0.00001"));
     }
 
     #[test]
@@ -1661,8 +2104,9 @@ mod tests {
             ..Default::default()
         };
         let fit = fit_transit(&on_its_limit).unwrap();
-        assert!(fit.covariance.is_none());
-        assert_eq!(fit.correlation, None);
+        assert_eq!(fit.free_names, ["c0"]);
+        assert_eq!(fit.covariance.as_ref().map(Vec::len), Some(1));
+        assert_eq!(fit.correlation.as_ref().map(Vec::len), Some(1));
         for (key, value, err) in derived_pairs(&fit.derived) {
             assert!(value.is_some(), "{key}");
             assert_eq!(err, None, "error of {key}");

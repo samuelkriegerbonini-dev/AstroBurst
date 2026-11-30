@@ -12,11 +12,13 @@ import {
   type WheelZoomMode,
 } from "../../utils/viewerZoom";
 import { viewScaleAttributes } from "../../utils/starOverlay";
+import { DEFAULT_ROW_ORDER, rasterFlip, type RowOrder } from "../../utils/pixelMapping";
 
 interface ZoomPanViewProps {
   src: string;
   alt?: string;
   className?: string;
+  rowOrder?: RowOrder;
   overlayCanvasRef?: React.RefObject<HTMLCanvasElement | null>;
   preserveView?: boolean;
   wheelZoom?: WheelZoomMode;
@@ -36,6 +38,7 @@ function ZoomPanView({
   src,
   alt = "",
   className = "",
+  rowOrder = DEFAULT_ROW_ORDER,
   overlayCanvasRef,
   preserveView = false,
   wheelZoom = "always",
@@ -260,7 +263,7 @@ function ZoomPanView({
           draggable={false}
           onLoad={handleImgLoad}
           onError={handleImgError}
-          style={{ imageRendering: imageRenderingFor(scale, screenPixelRatio()) }}
+          style={{ imageRendering: imageRenderingFor(scale, screenPixelRatio()), transform: rasterFlip(rowOrder) }}
         />
         {overlayCanvasRef && (
           <canvas

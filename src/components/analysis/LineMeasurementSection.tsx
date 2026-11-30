@@ -3,6 +3,7 @@ import { Activity, Copy } from "lucide-react";
 import type { LineMeasurement, LineModel } from "../../shared/types/spectral";
 import { LINE_MODEL_LABELS, LINE_MODELS } from "../../shared/types/spectral";
 import { APP_VERSION } from "../../utils/constants";
+import { RESOLVING_POWER_HINT } from "../../utils/lineFit";
 import { formatRedshift } from "../../utils/lineList";
 import { lineMeasurementCsv, lineMeasurementRows, spectrumSourceLabel, type AxisDisplayUnit } from "../../utils/lineMeasure";
 import { dqHandlingOf, fileNameOf } from "../../utils/measurementLog";
@@ -31,12 +32,16 @@ interface LineMeasurementSectionProps {
   axisDisplayUnit?: AxisDisplayUnit;
   measuredSeriesNote?: string | null;
   filePath?: string | null;
+  resolvingPowerText?: string;
+  onResolvingPowerText?: ((text: string) => void) | null;
 }
 
 const ACCENT = "var(--ab-violet)";
 const SELECT_CLASS =
   "bg-zinc-900 border border-zinc-700/50 rounded px-1.5 py-0.5 text-[10px] text-zinc-200 focus:border-violet-500/50 disabled:opacity-40";
 const LABEL_CLASS = "text-[9px] text-zinc-500 uppercase";
+const INPUT_CLASS =
+  "bg-zinc-900 border border-zinc-700/50 rounded px-1.5 py-0.5 text-[10px] font-mono text-zinc-200 focus:border-violet-500/50 w-14 disabled:opacity-40";
 
 function MeasureBtn({
   label,
@@ -84,8 +89,11 @@ function LineMeasurementSection({
   axisDisplayUnit,
   measuredSeriesNote = null,
   filePath = null,
+  resolvingPowerText = "",
+  onResolvingPowerText = null,
 }: LineMeasurementSectionProps) {
   const modelId = useId();
+  const resolvingPowerId = useId();
   const fileName = fileNameOf(filePath);
   const dqRequested = errControls ? errControls.useDq : true;
 
@@ -131,6 +139,25 @@ function LineMeasurementSection({
             </option>
           ))}
         </select>
+        {onResolvingPowerText && (
+          <>
+            <label htmlFor={resolvingPowerId} className={LABEL_CLASS} title={RESOLVING_POWER_HINT}>
+              R
+            </label>
+            <input
+              id={resolvingPowerId}
+              type="text"
+              inputMode="decimal"
+              aria-label="Resolving power R"
+              title={RESOLVING_POWER_HINT}
+              placeholder="none"
+              value={resolvingPowerText}
+              onChange={(e) => onResolvingPowerText(e.target.value)}
+              className={INPUT_CLASS}
+              disabled={loading}
+            />
+          </>
+        )}
         <MeasureBtn label="Measure line" loading={loading} disabled={disabled} onClick={onMeasure} />
         {errControls && (
           <>

@@ -4,12 +4,14 @@ use rayon::prelude::*;
 
 use crate::core::stacking::cfa_guard::{refuse_cfa_frames, CfaStep};
 use crate::core::stacking::combine::{
-    reject_and_combine_with, stack_images_staged, validate_frame_weights, validate_minmax_counts,
+    reject_and_combine_with, stack_images_with_planes, validate_frame_weights, validate_minmax_counts,
     KernelScratch, Sample,
 };
 use crate::core::imaging::calibration_pipeline::CalibrationMasters;
+use crate::core::stacking::companions::{issue_warnings, load_frame_planes, CompanionIssue};
 use crate::core::stacking::consistency::{channel_prefix, file_label, format_sig4};
-use crate::core::stacking::drizzle::drizzle_stack_staged;
+use crate::core::stacking::drizzle::drizzle_stack_with_planes;
+use crate::core::stacking::planes::FramePlanes;
 use crate::core::stacking::frame_cards::{exposure_seconds, read_frame_cards, read_merged_header, FrameCards};
 use crate::core::stacking::masters::{
     assign_dark_groups, build_masters_from_frames, check_channel_lights, read_master_frames, MasterRequest,
@@ -531,14 +533,26 @@ pub fn calibrate_from_paths(
     Ok(CalibratedFrame { image: calibrate_image(&science, &config)?, dark_scale, warnings })
 }
 
-fn load_frames_staged(paths: &[String], cancelled: CancelCheck, on_stage: StageCallback) -> Result<Vec<Array2<f32>>> {
+struct LoadedFrames {
+    images: Vec<Array2<f32>>,
+    planes: Vec<FramePlanes>,
+    warnings: Vec<String>,
+}
+
+fn load_frames_staged(paths: &[String], cancelled: CancelCheck, on_stage: StageCallback) -> Result<LoadedFrames> {
     let mut images: Vec<Array2<f32>> = Vec::with_capacity(paths.len());
+    let mut planes: Vec<FramePlanes> = Vec::with_capacity(paths.len());
+    let mut issues: Vec<Vec<CompanionIssue>> = Vec::with_capacity(paths.len());
     for path in paths {
         stop_if_cancelled(cancelled)?;
-        images.push(load_fits_image(path)?);
+        let image = load_fits_image(path)?;
+        let companions = load_frame_planes(path, image.dim());
+        images.push(image);
+        planes.push(companions.planes);
+        issues.push(companions.issues);
         on_stage(STAGE_LOAD_FRAME);
     }
-    Ok(images)
+    Ok(LoadedFrames { images, planes, warnings: issue_warnings(&issues) })
 }
 
 pub fn stack_frames_staged(
@@ -547,8 +561,10 @@ pub fn stack_frames_staged(
     cancelled: CancelCheck,
     on_stage: StageCallback,
 ) -> Result<StackResult> {
-    let images = load_frames_staged(paths, cancelled, on_stage)?;
-    stack_images_staged(&images, config, cancelled, on_stage)
+    let loaded = load_frames_staged(paths, cancelled, on_stage)?;
+    let mut result = stack_images_with_planes(&loaded.images, &loaded.planes, config, cancelled, on_stage)?;
+    result.warnings.extend(loaded.warnings);
+    Ok(result)
 }
 
 pub fn drizzle_frames_staged(
@@ -557,22 +573,24 @@ pub fn drizzle_frames_staged(
     cancelled: CancelCheck,
     on_stage: StageCallback,
 ) -> Result<DrizzleResult> {
-    let images = load_frames_staged(paths, cancelled, on_stage)?;
-    drizzle_stack_staged(&images, config, cancelled, on_stage)
+    let loaded = load_frames_staged(paths, cancelled, on_stage)?;
+    let mut result = drizzle_stack_with_planes(&loaded.images, &loaded.planes, config, cancelled, on_stage)?;
+    result.warnings.extend(loaded.warnings);
+    Ok(result)
 }
 
-fn staged_run<T>(
+fn with_progress<T>(
     progress: Option<&ProgressHandle>,
-    low_memory: bool,
     run: impl FnOnce(CancelCheck, StageCallback) -> Result<T>,
 ) -> Result<T> {
-    if let Some(p) = progress.filter(|_| low_memory) {
-        p.emit_stage(STAGE_LOW_MEMORY);
-    }
     let cancelled = || progress.is_some_and(|p| p.is_cancelled());
     let on_stage = |stage: &str| {
         if let Some(p) = progress {
-            p.tick_with_stage(stage);
+            if stage == STAGE_LOW_MEMORY {
+                p.emit_stage(stage);
+            } else {
+                p.tick_with_stage(stage);
+            }
         }
     };
     run(&cancelled, &on_stage)
@@ -588,6 +606,16 @@ pub fn stack_from_paths_with_memory(
     progress: Option<&ProgressHandle>,
     info: Option<MemoryInfo>,
 ) -> Result<StackResult> {
+    with_progress(progress, |cancelled, on_stage| stack_from_paths_cancellable(paths, config, info, cancelled, on_stage))
+}
+
+pub fn stack_from_paths_cancellable(
+    paths: &[String],
+    config: &StackConfig,
+    info: Option<MemoryInfo>,
+    cancelled: CancelCheck,
+    on_stage: StageCallback,
+) -> Result<StackResult> {
     if paths.is_empty() {
         bail!("No image paths provided");
     }
@@ -597,9 +625,10 @@ pub fn stack_from_paths_with_memory(
         refuse_cfa_frames(paths, CfaStep::Align)?;
     }
     let warning = stack_memory_check(paths, config, info)?;
-    let mut result = staged_run(progress, warning.is_some(), |cancelled, on_stage| {
-        stack_frames_staged(paths, config, cancelled, on_stage)
-    })?;
+    if warning.is_some() {
+        on_stage(STAGE_LOW_MEMORY);
+    }
+    let mut result = stack_frames_staged(paths, config, cancelled, on_stage)?;
     result.warnings.extend(warning);
     Ok(result)
 }
@@ -618,14 +647,25 @@ pub fn drizzle_from_paths_with_memory(
     progress: Option<&ProgressHandle>,
     info: Option<MemoryInfo>,
 ) -> Result<DrizzleResult> {
+    with_progress(progress, |cancelled, on_stage| drizzle_from_paths_cancellable(paths, config, info, cancelled, on_stage))
+}
+
+pub fn drizzle_from_paths_cancellable(
+    paths: &[String],
+    config: &DrizzleConfig,
+    info: Option<MemoryInfo>,
+    cancelled: CancelCheck,
+    on_stage: StageCallback,
+) -> Result<DrizzleResult> {
     if paths.is_empty() {
         bail!("No image paths provided");
     }
     refuse_cfa_frames(paths, CfaStep::Drizzle)?;
     let warning = drizzle_memory_check(paths, config, info)?;
-    let mut result = staged_run(progress, warning.is_some(), |cancelled, on_stage| {
-        drizzle_frames_staged(paths, config, cancelled, on_stage)
-    })?;
+    if warning.is_some() {
+        on_stage(STAGE_LOW_MEMORY);
+    }
+    let mut result = drizzle_frames_staged(paths, config, cancelled, on_stage)?;
     result.warnings.extend(warning);
     Ok(result)
 }

@@ -25,6 +25,10 @@ function generateParticles(): Particle[] {
   }));
 }
 
+function reducedMotion(): boolean {
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+}
+
 interface ConfettiProps {
   show: boolean;
 }
@@ -34,7 +38,7 @@ function Confetti({ show }: ConfettiProps) {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    if (show) {
+    if (show && !reducedMotion()) {
       setParticles(generateParticles());
       timerRef.current = setTimeout(() => setParticles([]), 3000);
       return () => { if (timerRef.current) clearTimeout(timerRef.current); };

@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useId, useMemo } from "react";
 import { Loader2, BarChart3, Check, X } from "lucide-react";
 import type { WizardState } from "../wizard";
-import { effectiveBinFiles, wizardStackName } from "../../../utils/wizard";
+import { effectiveBinFiles, staleStackBins, wizardStackName } from "../../../utils/wizard";
 import { stackAllNext, stackRunFinish, type StackBinOutcome, type StackRunStart } from "../../../utils/stackRun";
 import { stackFrames, drizzleFrames } from "../../../services/stacking";
 import { analyzeSubframes } from "../../../services/analysis";
@@ -15,6 +15,7 @@ import {
   COMBINE_OPTIONS,
   DEFAULT_STACK_SETTINGS,
   NORMALIZATION_OPTIONS,
+  REJECTION_OPTIONS,
   rejectionUsesSigma,
   stackProgressText,
   type RejectionSettings,
@@ -37,6 +38,9 @@ import {
   DRIZZLE_KERNELS,
   DRIZZLE_PIXFRAC,
   DRIZZLE_SCALE,
+  drizzleKernelUsesPixfrac,
+  drizzlePixfracFor,
+  LANCZOS3_PIXFRAC_NOTE,
   type DrizzleKernel,
 } from "../../../utils/drizzleParams";
 import { isCancelledRun } from "../../../utils/cancelledRun";
@@ -65,6 +69,13 @@ interface StackDisplayResult {
   rejected_pixels?: number;
   elapsed_ms?: number;
   warnings?: string[];
+  method?: string;
+  settingsKey?: string;
+}
+
+function builtFromLine(builtFrom: number, selected: number): string {
+  if (builtFrom === selected) return "Stack built from another frame selection: Re-stack";
+  return `Stack built from ${builtFrom === 1 ? "1 frame" : `${builtFrom} frames`}, ${selected} selected: Re-stack`;
 }
 
 export default function StackStep({ state, dispatch, onStacked }: StackStepProps) {
@@ -110,6 +121,25 @@ export default function StackStep({ state, dispatch, onStacked }: StackStepProps
   const [rejectionSettings, setRejectionSettings] = useState<RejectionSettings>(COMPOSE_REJECTION_DEFAULTS);
   const [combine, setCombine] = useState<CombineMethod>("mean");
   const [normalization, setNormalization] = useState<NormalizationMethod>(DEFAULT_STACK_SETTINGS.normalization);
+  const [cancellingToken, setCancellingToken] = useState<number | null>(null);
+  const cancelling = !!stackRun && cancellingToken === stackRun.token;
+  const staleStackIds = useMemo(() => new Set(staleStackBins(state).map((b) => b.id)), [state]);
+
+  const { settingsKey, methodLabel } = useMemo(() => {
+    const { rejection, sigmaLow, sigmaHigh } = rejectionSettings;
+    const rejectionLabel = REJECTION_OPTIONS.find((o) => o.value === rejection)?.label ?? rejection;
+    if (useDrizzle) {
+      const sigmas = rejectionUsesSigma(rejection) ? [sigmaLow, sigmaHigh] : [];
+      return {
+        settingsKey: JSON.stringify(["drizzle", drizzleScale, drizzlePixfracFor(drizzleKernel, drizzlePixfrac), drizzleKernel, rejection, sigmas]),
+        methodLabel: `drizzle ${drizzleScale.toFixed(1)}x, ${rejectionLabel}`,
+      };
+    }
+    return {
+      settingsKey: JSON.stringify(["stack", rejectionSettings, combine, normalization]),
+      methodLabel: `${rejectionLabel}, ${combine}`,
+    };
+  }, [useDrizzle, drizzleScale, drizzlePixfrac, drizzleKernel, rejectionSettings, combine, normalization]);
 
   const stackableBins = useMemo(
     () => state.bins.filter((b) => b.files.length > 1),
@@ -207,7 +237,7 @@ export default function StackStep({ state, dispatch, onStacked }: StackStepProps
       const result = useDrizzle
         ? await drizzleFrames(files, await getOutputDir(), {
             scale: drizzleScale,
-            pixfrac: drizzlePixfrac,
+            pixfrac: drizzlePixfracFor(drizzleKernel, drizzlePixfrac),
             kernel: drizzleKernel,
             align: true,
             name,
@@ -223,7 +253,7 @@ export default function StackStep({ state, dispatch, onStacked }: StackStepProps
             normalization,
           });
       if (discarded()) return "discarded";
-      setResults((prev) => ({ ...prev, [binId]: result }));
+      setResults((prev) => ({ ...prev, [binId]: { ...result, method: methodLabel, settingsKey } }));
       if (result.fits_path) {
         onStacked(binId, result.fits_path, binFiles);
       }
@@ -244,7 +274,7 @@ export default function StackStep({ state, dispatch, onStacked }: StackStepProps
       resetProgress();
       releaseStackProgress("compose");
     }
-  }, [onStacked, useDrizzle, drizzleScale, drizzlePixfrac, drizzleKernel, rejectionSettings, combine, normalization, resetProgress, setStackRun, finishStackRun, getStackGeneration, getState, recordStackOutcome]);
+  }, [onStacked, useDrizzle, drizzleScale, drizzlePixfrac, drizzleKernel, rejectionSettings, combine, normalization, methodLabel, settingsKey, resetProgress, setStackRun, finishStackRun, getStackGeneration, getState, recordStackOutcome]);
 
   const handleStackAll = useCallback(async () => {
     const bins = stackableBins.slice();
@@ -310,12 +340,18 @@ export default function StackStep({ state, dispatch, onStacked }: StackStepProps
             <span className="flex items-center gap-2">
               <span className="font-mono">{elapsed}</span>
               <button
-                onClick={() => { cancelProgress(STACK_PROGRESS_EVENT).catch(() => {}); }}
+                type="button"
+                onClick={() => {
+                  if (!stackRun) return;
+                  setCancellingToken(stackRun.token);
+                  cancelProgress(STACK_PROGRESS_EVENT).catch(() => {});
+                }}
+                disabled={cancelling}
                 title="Cancel stacking"
                 aria-label="Cancel stacking"
-                className="text-zinc-500 hover:text-red-400 transition-colors"
+                className="px-1.5 py-0.5 rounded text-[9px] text-zinc-400 hover:text-red-400 hover:bg-red-500/10 transition-colors disabled:opacity-60 disabled:hover:text-zinc-400 disabled:hover:bg-transparent"
               >
-                <X size={11} />
+                {cancelling ? "Cancelling..." : "Cancel"}
               </button>
             </span>
           </div>
@@ -335,8 +371,10 @@ export default function StackStep({ state, dispatch, onStacked }: StackStepProps
       {useDrizzle && (
         <div className="flex items-center gap-3">
           <div className="flex-1">
-            <Slider label="Pixfrac" value={drizzlePixfrac} min={DRIZZLE_PIXFRAC.min} max={DRIZZLE_PIXFRAC.max} step={DRIZZLE_PIXFRAC.step} accent="blue"
-                    format={(v) => v.toFixed(2)} onChange={setDrizzlePixfrac} />
+            <Slider label="Pixfrac" value={drizzlePixfracFor(drizzleKernel, drizzlePixfrac)} min={DRIZZLE_PIXFRAC.min} max={DRIZZLE_PIXFRAC.max} step={DRIZZLE_PIXFRAC.step} accent="blue"
+                    format={(v) => v.toFixed(2)} onChange={setDrizzlePixfrac}
+                    disabled={!drizzleKernelUsesPixfrac(drizzleKernel)}
+                    hint={drizzleKernelUsesPixfrac(drizzleKernel) ? undefined : LANCZOS3_PIXFRAC_NOTE} />
           </div>
           <label htmlFor={kernelId} className="text-[10px] text-zinc-400 shrink-0">Kernel</label>
           <select id={kernelId} data-testid="stack-drizzle-kernel" value={drizzleKernel} onChange={(e) => setDrizzleKernel(e.target.value as DrizzleKernel)} className="ab-select">
@@ -415,6 +453,9 @@ export default function StackStep({ state, dispatch, onStacked }: StackStepProps
         const binOv = overrides[bin.id] ?? {};
         const excluded = state.excludedFiles[bin.id] ?? [];
         const effectiveCount = effectiveBinFiles(state, bin).length;
+        const builtFrom = staleStackIds.has(bin.id) ? state.stackedFrom[bin.id] : undefined;
+        const resultSettingsChanged = !!result && result.settingsKey !== settingsKey;
+        const resultOutOfDate = resultSettingsChanged || builtFrom !== undefined;
 
         return (
           <div key={bin.id} className="flex flex-col gap-1.5 p-2 rounded-lg border"
@@ -426,12 +467,17 @@ export default function StackStep({ state, dispatch, onStacked }: StackStepProps
               <div className="flex items-center gap-1.5">
                 <span className="w-2 h-2 rounded-full" style={{ background: bin.color }} />
                 <span className="text-[10px] font-medium text-zinc-300">{bin.shortLabel}</span>
-                <span className="text-[9px] text-zinc-600">{effectiveCount}/{bin.files.length} frames</span>
+                {builtFrom ? (
+                  <span className="text-[9px] text-amber-400">{builtFromLine(builtFrom.length, effectiveCount)}</span>
+                ) : (
+                  <span className="text-[9px] text-zinc-600">{effectiveCount}/{bin.files.length} frames</span>
+                )}
               </div>
               <div className="flex items-center gap-1">
                 <button
                   onClick={() => handleAnalyze(bin.id, bin.files)}
-                  disabled={isAnalyzing}
+                  disabled={!!isAnalyzing || isLoading}
+                  title={isLoading ? "Analyze is available again when this channel's stack ends" : undefined}
                   className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] bg-teal-600/20 text-teal-400 hover:bg-teal-600/30 disabled:opacity-40 transition-all"
                 >
                   {isAnalyzing ? <Loader2 size={9} className="animate-spin" /> : <BarChart3 size={9} />}
@@ -515,8 +561,11 @@ export default function StackStep({ state, dispatch, onStacked }: StackStepProps
             )}
 
             {result && (
-              <div className="text-[9px] text-zinc-500">
-                {result.frame_count} frames, {formatCount(result.rejected_pixels ?? 0)} rejected px, {result.elapsed_ms ?? "?"}ms
+              <div className={`flex flex-col gap-0.5 text-[9px] text-zinc-500 transition-opacity ${resultOutOfDate ? "opacity-60" : ""}`}>
+                <span>
+                  Last stack ({result.method}): {result.frame_count} frames, {formatCount(result.rejected_pixels ?? 0)} rejected px, {result.elapsed_ms ?? "?"}ms
+                </span>
+                {resultSettingsChanged && <span className="text-amber-400">Settings changed since this stack.</span>}
               </div>
             )}
             {result && <WarningList warnings={result.warnings} />}

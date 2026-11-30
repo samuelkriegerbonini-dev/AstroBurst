@@ -31,7 +31,7 @@ function resolveChannelPath(state: WizardState, binId: string): string | null {
 }
 
 export default function BackgroundStep({ state, onBackground }: BackgroundStepProps) {
-  const { begin } = useWizardRunGuard();
+  const { begin, trackRun } = useWizardRunGuard();
   const [gridSize, setGridSize] = useState<number>(BACKGROUND_DEFAULTS.gridSize);
   const [polyDegree, setPolyDegree] = useState<number>(BACKGROUND_DEFAULTS.polyDegree);
   const [sigmaClip, setSigmaClip] = useState<number>(BACKGROUND_DEFAULTS.sigmaClip);
@@ -209,7 +209,7 @@ export default function BackgroundStep({ state, onBackground }: BackgroundStepPr
           runningLabel="Extracting..."
           running={Object.values(loading).some(Boolean)}
           accent="emerald"
-          onClick={handleExtractAll}
+          onClick={() => trackRun(handleExtractAll())}
           small
         />
       </div>
@@ -246,7 +246,7 @@ export default function BackgroundStep({ state, onBackground }: BackgroundStepPr
                 )}
               </div>
               <button
-                onClick={() => handleExtract(bin.id)}
+                onClick={() => trackRun(handleExtract(bin.id))}
                 disabled={isLoading || !path || mode !== "independent"}
                 title={mode !== "independent" ? "Use Extract All for shared modes" : undefined}
                 className="flex items-center gap-1 px-2 py-0.5 rounded text-[9px] bg-emerald-600/20 text-emerald-400 hover:bg-emerald-600/30 disabled:opacity-40 transition-all"

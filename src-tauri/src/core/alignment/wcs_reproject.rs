@@ -13,6 +13,7 @@ use crate::types::header::HduHeader;
 
 pub const MAP_STEP_PX: usize = 8;
 pub const MAP_TOLERANCE_PX: f64 = 1e-3;
+const SLIVER_WEIGHT: f64 = 1e-6;
 pub const REF_TIE_TOLERANCE: f64 = 0.005;
 pub const PREFILTER_MIN_RATIO: f64 = 1.5;
 const RESIDUAL_MIN_STARS: usize = 4;
@@ -576,8 +577,14 @@ pub(crate) fn reproject_interpolated_companions(
         let mut variance = 0.0;
         let mut dq = 0;
         for (index, weight) in sampled.weights() {
-            variance += weight * weight * input.variance_at(index, cols);
-            dq |= input.dq_at(index, cols);
+            let overlaps = weight.abs() > SLIVER_WEIGHT;
+            let pixel_variance = input.variance_at(index, cols);
+            if overlaps || pixel_variance.is_finite() {
+                variance += weight * weight * pixel_variance;
+            }
+            if overlaps {
+                dq |= input.dq_at(index, cols);
+            }
         }
         if sampled.value.is_finite() { (variance, dq) } else { (f64::NAN, dq | input.no_data_dq) }
     });
@@ -611,10 +618,18 @@ pub(crate) fn reproject_exact_companions(
     };
     let (variance, dq) = companion_maps(dims, input, |y, x| {
         let (mut variance, mut weight, mut dq) = (0.0, 0.0, 0);
-        let value = overlap_mean_with(slice, rows, cols, &quad_at(y, x), |index, area| {
-            variance += area * area * input.variance_at(index, cols);
+        let quad = quad_at(y, x);
+        let sliver = MAP_TOLERANCE_PX * longest_edge(&quad);
+        let value = overlap_mean_with(slice, rows, cols, &quad, |index, area| {
+            let overlaps = area > sliver;
+            let pixel_variance = input.variance_at(index, cols);
+            if overlaps || pixel_variance.is_finite() {
+                variance += area * area * pixel_variance;
+            }
             weight += area;
-            dq |= input.dq_at(index, cols);
+            if overlaps {
+                dq |= input.dq_at(index, cols);
+            }
         });
         if value.is_some_and(|(value, _)| value.is_finite()) {
             (variance / (weight * weight), dq)
@@ -957,6 +972,59 @@ mod tests {
             for ((y, x), value) in image.indexed_iter().filter(|(index, _)| *index != owner) {
                 assert_eq!(maps.dq[[y, x]], 0, "NaN input {hole:?}: ({x}, {y}) shares at most a roundoff sliver with it");
                 assert!((value - 7.0).abs() < 1e-5 && footprint[[y, x]] > 0.999_999, "NaN input {hole:?}: ({x}, {y}) = {value} at {}", footprint[[y, x]]);
+            }
+        }
+    }
+
+    fn planes_with_one_flagged_pixel(side: usize, flagged: (usize, usize)) -> (Array2<f64>, Array2<u32>) {
+        (
+            Array2::from_shape_fn((side, side), |index| if index == flagged { f64::NAN } else { 4.0 }),
+            Array2::from_shape_fn((side, side), |index| if index == flagged { 8 } else { 0 }),
+        )
+    }
+
+    fn assert_only_the_owner_is_marked(maps: &CompanionMaps, owner: Option<(usize, usize)>, clean_variance: f64, context: &str) {
+        let expected: Vec<(usize, usize)> = owner.into_iter().collect();
+        let flagged: Vec<(usize, usize)> = maps.dq.indexed_iter().filter(|(_, bits)| **bits != 0).map(|(index, _)| index).collect();
+        assert_eq!(flagged, expected, "{context}: outputs carrying a DQ flag");
+        let variance = maps.variance.as_ref().unwrap();
+        let unknown: Vec<(usize, usize)> = variance.indexed_iter().filter(|(_, value)| value.is_nan()).map(|(index, _)| index).collect();
+        assert_eq!(unknown, expected, "{context}: outputs with an unknown variance");
+        for (index, value) in variance.indexed_iter().filter(|(index, _)| Some(*index) != owner) {
+            assert!((value - clean_variance).abs() < 1e-6, "{context}: variance {value} at {index:?}");
+        }
+    }
+
+    #[test]
+    fn the_flag_of_a_finite_pixel_stays_in_its_owner_output_on_an_aligned_exact_downsample() {
+        let reference = tan_header((8, 8), (4.5 + 20000.0, 4.5 - 15000.0), (359.9, 2.0), rotated_cd(0.002, 0.0));
+        let target = tan_header((16, 16), (8.5 + 40000.0, 8.5 - 30000.0), (359.9, 2.0), rotated_cd(0.001, 0.0));
+        let (ref_wcs, tgt_wcs) = (wcs(&reference), wcs(&target));
+        let science = Array2::from_elem((16, 16), 7.0f32);
+        for flagged in (0..16).flat_map(|y| (0..16).map(move |x| (y, x))) {
+            let (variance, dq) = planes_with_one_flagged_pixel(16, flagged);
+            let input = CompanionInput { variance: Some(&variance), dq: Some(&dq), no_data_dq: 513 };
+            let maps = reproject_exact_companions(&science, input, &tgt_wcs, &ref_wcs, (8, 8), 0);
+            let owner = (flagged.0 / 2, flagged.1 / 2);
+            assert_eq!(maps.dq[owner], 8, "{flagged:?}: a finite flagged pixel gives its flag and no no-data bit");
+            assert_only_the_owner_is_marked(&maps, Some(owner), 1.0, &format!("exact, input {flagged:?}: four whole pixels of variance 4 average to variance 4 * 4 / 16 = 1"));
+        }
+    }
+
+    #[test]
+    fn the_flag_of_a_finite_pixel_stays_in_its_owner_output_on_an_interpolated_integer_shift() {
+        let reference = tan_header((8, 8), (4.5 + 20000.0, 4.5 - 15000.0), (359.9, 2.0), rotated_cd(0.002, 0.0));
+        let target = tan_header((12, 12), (6.5 + 20000.0, 6.5 - 15000.0), (359.9, 2.0), rotated_cd(0.002, 0.0));
+        let (ref_wcs, tgt_wcs) = (wcs(&reference), wcs(&target));
+        let science = Array2::from_elem((12, 12), 7.0f32);
+        for interpolation in [Interpolation::Bilinear, Interpolation::Bicubic] {
+            for flagged in (0..12).flat_map(|y| (0..12).map(move |x| (y, x))) {
+                let (variance, dq) = planes_with_one_flagged_pixel(12, flagged);
+                let input = CompanionInput { variance: Some(&variance), dq: Some(&dq), no_data_dq: 513 };
+                let maps = reproject_interpolated_companions(&science, input, &tgt_wcs, &ref_wcs, (8, 8), interpolation, 0);
+                let inside = (2..10).contains(&flagged.0) && (2..10).contains(&flagged.1);
+                let owner = inside.then(|| (flagged.0 - 2, flagged.1 - 2));
+                assert_only_the_owner_is_marked(&maps, owner, 4.0, &format!("{interpolation:?}, input {flagged:?}: output (x, y) is input (x + 2, y + 2) with weight 1"));
             }
         }
     }

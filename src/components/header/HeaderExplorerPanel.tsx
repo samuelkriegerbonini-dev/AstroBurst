@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useMemo, useRef } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef, type CSSProperties } from "react";
 import { useTimedFlag, useTimedNotice } from "../../hooks/useTimedNotice";
 import type { LucideIcon } from "lucide-react";
 import {
@@ -9,6 +9,8 @@ import {
 import type { ProcessedFile, HeaderData } from "../../shared/types";
 import { assignableChannel } from "../../utils/channelMapping";
 import { groupHeaderCards, headerCardLine, isCommentaryKey } from "../../utils/headerCards";
+import { CHANNEL_TONES, CONFIDENCE_TONES, FAILURE_TEXT, tint } from "./hduPalette";
+import "./header-panels.css";
 
 const COPIED_FEEDBACK_MS = 1500;
 const COPIED_ALL_FEEDBACK_MS = 2000;
@@ -21,28 +23,16 @@ interface CategoryMeta {
 }
 
 const CATEGORY_META: Record<string, CategoryMeta> = {
-  observation: { label: "Observation", icon: Telescope, color: "var(--ab-amber)", glow: "rgba(245,158,11,0.08)" },
-  instrument: { label: "Instrument", icon: Camera, color: "var(--ab-cyan)", glow: "rgba(34,211,238,0.08)" },
-  image: { label: "Image", icon: Image, color: "var(--ab-rose)", glow: "rgba(244,63,94,0.08)" },
-  wcs: { label: "WCS / Astrometry", icon: Globe, color: "var(--ab-emerald)", glow: "rgba(16,185,129,0.08)" },
-  processing: { label: "Processing", icon: Cpu, color: "var(--ab-violet)", glow: "rgba(139,92,246,0.08)" },
-  other: { label: "Other", icon: MoreHorizontal, color: "var(--ab-sky)", glow: "rgba(14,165,233,0.06)" },
+  observation: { label: "Observation", icon: Telescope, color: "var(--ab-amber)", glow: tint("--ab-amber", 8) },
+  instrument: { label: "Instrument", icon: Camera, color: "var(--ab-cyan)", glow: tint("--ab-cyan", 8) },
+  image: { label: "Image", icon: Image, color: "var(--ab-rose)", glow: tint("--ab-rose", 8) },
+  wcs: { label: "WCS / Astrometry", icon: Globe, color: "var(--ab-emerald)", glow: tint("--ab-emerald", 8) },
+  processing: { label: "Processing", icon: Cpu, color: "var(--ab-violet)", glow: tint("--ab-violet", 8) },
+  other: { label: "Other", icon: MoreHorizontal, color: "var(--ab-sky)", glow: tint("--ab-sky", 6) },
 };
 
 const CATEGORY_ORDER = Object.keys(CATEGORY_META);
 const COPY_ALL_KEY_WIDTH = 8;
-
-const CHANNEL_STYLES: Record<string, { bg: string; border: string; text: string; glow: string }> = {
-  R: { bg: "rgba(239,68,68,0.08)", border: "rgba(239,68,68,0.25)", text: "#fca5a5", glow: "rgba(239,68,68,0.12)" },
-  G: { bg: "rgba(34,197,94,0.08)", border: "rgba(34,197,94,0.25)", text: "#86efac", glow: "rgba(34,197,94,0.12)" },
-  B: { bg: "rgba(59,130,246,0.08)", border: "rgba(59,130,246,0.25)", text: "#93c5fd", glow: "rgba(59,130,246,0.12)" },
-};
-
-const CONFIDENCE_STYLES: Record<string, { bg: string; text: string }> = {
-  High: { bg: "rgba(16,185,129,0.15)", text: "#6ee7b7" },
-  Medium: { bg: "rgba(245,158,11,0.15)", text: "#fcd34d" },
-  Low: { bg: "rgba(113,113,122,0.15)", text: "#a1a1aa" },
-};
 
 const IMPORTANT_KEYS = new Set([
   "FILTER", "EXPTIME", "DATE-OBS", "OBJECT", "TARGNAME",
@@ -194,9 +184,9 @@ export default function HeaderExplorerPanel({
         <div className="px-4 py-6 flex flex-col items-center gap-3">
           <div
             className="w-8 h-8 rounded-lg flex items-center justify-center"
-            style={{ background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.15)" }}
+            style={{ background: tint("--ab-rose", 8), border: `1px solid ${tint("--ab-rose", 15)}` }}
           >
-            <X size={14} style={{ color: "#f87171" }} />
+            <X size={14} style={{ color: FAILURE_TEXT }} />
           </div>
           <p className="text-[11px] text-zinc-400">Failed to read header</p>
           <button
@@ -273,7 +263,7 @@ export default function HeaderExplorerPanel({
             {search && (
               <div className="text-[10px] text-zinc-500 px-1">
                 {totalVisible === 0
-                  ? <span style={{ color: "#f87171" }}>No matches</span>
+                  ? <span style={{ color: FAILURE_TEXT }}>No matches</span>
                   : <>{totalVisible} {totalVisible === 1 ? "match" : "matches"} found</>}
               </div>
             )}
@@ -317,10 +307,8 @@ export default function HeaderExplorerPanel({
                         return (
                           <div
                             key={index}
-                            className="group flex items-center gap-2 mx-1 px-2 py-[3px] rounded transition-colors"
-                            style={{ background: isHighlight ? "rgba(245,158,11,0.04)" : undefined }}
-                            onMouseOver={(e) => (e.currentTarget.style.background = "rgba(63,63,70,0.2)")}
-                            onMouseOut={(e) => (e.currentTarget.style.background = isHighlight ? "rgba(245,158,11,0.04)" : "")}
+                            className="ab-header-card-row group flex items-center gap-2 mx-1 px-2 py-[3px] rounded transition-colors"
+                            data-important={isHighlight || undefined}
                           >
                             <span
                               className="text-[10px] font-mono w-[88px] shrink-0 truncate"
@@ -334,7 +322,7 @@ export default function HeaderExplorerPanel({
                             </span>
                             <span
                               className="text-[10px] font-mono flex-1 truncate select-text"
-                              style={{ color: "#d4d4d8" }}
+                              style={{ color: "var(--ab-text-1)" }}
                               title={displayValue}
                             >
                               {displayValue}
@@ -377,8 +365,8 @@ function FilterDetectionBadge({
   onAssign?: (channel: string) => void;
 }) {
   const ch = assignableChannel(detection.hubble_channel);
-  const style = CHANNEL_STYLES[ch ?? "B"];
-  const conf = CONFIDENCE_STYLES[detection.confidence] || CONFIDENCE_STYLES.Low;
+  const style = CHANNEL_TONES[ch ?? "B"];
+  const conf = CONFIDENCE_TONES[detection.confidence] || CONFIDENCE_TONES.Low;
 
   return (
     <div
@@ -403,14 +391,14 @@ function FilterDetectionBadge({
       {onAssign && ch && (
         <button
           onClick={() => onAssign(ch)}
-          className="text-[10px] font-medium px-3 py-1 rounded-md shrink-0 transition-all"
+          className="ab-header-assign text-[10px] font-medium px-3 py-1 rounded-md shrink-0 transition-all"
           style={{
-            background: `${style.border}`,
+            "--ab-chip-edge": style.border,
+            "--ab-chip-bg": style.bg,
+            "--ab-chip-glow": style.glow,
             color: style.text,
             border: `1px solid ${style.border}`,
-          }}
-          onMouseOver={(e) => { e.currentTarget.style.background = style.bg; e.currentTarget.style.boxShadow = `0 0 12px ${style.glow}`; }}
-          onMouseOut={(e) => { e.currentTarget.style.background = style.border; e.currentTarget.style.boxShadow = "none"; }}
+          } as CSSProperties}
         >
           Assign {ch}
         </button>

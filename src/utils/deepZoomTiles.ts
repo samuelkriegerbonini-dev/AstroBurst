@@ -3,6 +3,7 @@ export interface TilePyramidInfo {
   width: number;
   height: number;
   levelCount: number | null;
+  overlap: number;
 }
 
 function positiveInt(value: unknown): number | null {
@@ -22,6 +23,7 @@ export function readTilePyramid(
     width: positiveInt(r.original_width) ?? fallbackWidth,
     height: positiveInt(r.original_height) ?? fallbackHeight,
     levelCount: Array.isArray(r.levels) && r.levels.length > 0 ? r.levels.length : null,
+    overlap: positiveInt(r.tile_overlap) ?? 0,
   };
 }
 

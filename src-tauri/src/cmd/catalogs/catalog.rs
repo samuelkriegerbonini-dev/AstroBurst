@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::cmd::analysis::area::AreaWeights;
-use crate::cmd::analysis::{photometry_planes, HEADER_PROCESSING_PROVENANCE};
+use crate::cmd::analysis::{photometry_planes, processed_data_note, HEADER_PROCESSING_PROVENANCE};
 use crate::cmd::common::{blocking_cmd, load_cached_full, HEADER_DISPLAY_REFERRED};
 use crate::cmd::pixelmath::DEFAULT_PIXELMATH_SUFFIX;
 use crate::cmd::processing::{ABPROC_HDRMT, ABPROC_LHE};
@@ -433,7 +433,7 @@ pub(crate) fn uncalibrated_reason(header: &HduHeader) -> Option<String> {
 
 fn trusted_photcal(header: &HduHeader, wcs: &WcsTransform, warnings: &mut Vec<String>) -> Option<PhotCal> {
     if let Some(provenance) = header_text(header, HEADER_PROCESSING_PROVENANCE) {
-        warnings.push(format!("photometry on processed data ({})", provenance));
+        warnings.push(processed_data_note(&provenance, header));
     }
     let photcal = PhotCal::from_header(header, Some(wcs))?;
     match uncalibrated_reason(header) {

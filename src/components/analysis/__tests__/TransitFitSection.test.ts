@@ -663,6 +663,20 @@ describe("TransitFitSection", () => {
     expect(relativeRows.map((r) => r[2]).slice(11)).toEqual(["", "1 / d"]);
   });
 
+  it("a parameter that ended on a bound reads on bound in the fit column, with its value and no error", () => {
+    const m = model();
+    const central: TransitFitResult = {
+      ...RES,
+      parameters: RES.parameters.map((p) => (p.name === "b" ? { ...p, value: 0, err: null, free: true, at_bound: true } : p)),
+    };
+    stored(m, central);
+    const shown = bodyRows(marked(render(m), "data-fit-results")[0]);
+    expect(shown[3]).toEqual(["Impact parameter b", "0", "", "on bound"]);
+    expect(shown.map((r) => r[3]).filter((state) => state === "on bound")).toHaveLength(1);
+    expect(shown[0][3]).toBe("free");
+    expect(shown[2][3]).toBe("fixed");
+  });
+
   it("the time-averaging table gives bin lengths, both scatters and their ratio", () => {
     const m = model();
     stored(m);

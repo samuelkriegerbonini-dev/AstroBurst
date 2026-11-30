@@ -53,7 +53,7 @@ export function romanLock(token: TokenView): RomanLock {
 }
 
 function notDeployedReason(m: MastMission): string {
-  return `not deployed by MAST (HTTP 404, checked ${m.checkedOn})`;
+  return m.note?.trim() || `not deployed by MAST (HTTP 404, checked ${m.checkedOn})`;
 }
 
 function listText(parts: readonly string[]): string {

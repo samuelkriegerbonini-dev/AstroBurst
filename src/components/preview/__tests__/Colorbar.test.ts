@@ -117,3 +117,55 @@ describe("Colorbar readback", () => {
     expect(html).not.toContain("null");
   });
 });
+
+interface CanvasStub {
+  width: number;
+  height: number;
+  getContext: () => unknown;
+}
+
+interface ImageDataStub {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray;
+}
+
+function stripAtPixelRatio(dpr: number, cssWidth: number): { canvas: CanvasStub; drawn: ImageDataStub[] } {
+  vi.stubGlobal("window", { devicePixelRatio: dpr });
+  const drawn: ImageDataStub[] = [];
+  const ctx = {
+    setTransform: () => {},
+    createImageData: (width: number, height: number): ImageDataStub => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }),
+    putImageData: (image: ImageDataStub) => drawn.push(image),
+  };
+  const canvas: CanvasStub = { width: 0, height: 0, getContext: () => ctx };
+  const strip = findData(draw(null), "data-colorbar-strip") as (StripProps & { ref?: { current: unknown } }) | null;
+  if (!strip?.ref) throw new Error("colorbar strip has no ref");
+  strip.ref.current = canvas;
+  const widthCell = hooks.run.cells.find((cell) => cell.set !== undefined && cell.value === 0);
+  if (!widthCell?.set) throw new Error("colorbar width state not found");
+  widthCell.set(cssWidth);
+  draw(null);
+  return { canvas, drawn };
+}
+
+describe("Colorbar strip resolution", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("fills one canvas pixel per device pixel at 150 percent scaling, so the strip is not resampled", () => {
+    const { canvas, drawn } = stripAtPixelRatio(1.5, 200);
+    expect(canvas.width).toBe(300);
+    expect(canvas.height).toBe(Math.round(COLORBAR_HEIGHT_PX * 1.5));
+    expect(drawn.at(-1)?.width).toBe(300);
+    expect(drawn.at(-1)?.height).toBe(Math.round(COLORBAR_HEIGHT_PX * 1.5));
+  });
+
+  it("keeps one canvas pixel per CSS pixel at 100 percent", () => {
+    const { canvas, drawn } = stripAtPixelRatio(1, 200);
+    expect(canvas.width).toBe(200);
+    expect(canvas.height).toBe(COLORBAR_HEIGHT_PX);
+    expect(drawn.at(-1)?.width).toBe(200);
+  });
+});

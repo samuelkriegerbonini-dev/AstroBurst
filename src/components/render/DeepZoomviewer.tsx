@@ -4,6 +4,7 @@ import { ZoomIn, ZoomOut, Home, Loader2, Maximize2, Grid3X3, AlertCircle } from 
 import { generateTiles, generateTilesRgb } from "../../services/tiles";
 import { getOutputDirTiles, getPreviewUrl } from "../../infrastructure/tauri";
 import { computeMaxLevel, createTileSlotPool, readTilePyramid, tileSlotDir, tileUrl } from "../../utils/deepZoomTiles";
+import { DEFAULT_ROW_ORDER, type RowOrder } from "../../utils/pixelMapping";
 
 export const DEEP_ZOOM_UNAVAILABLE = "Deep Zoom is unavailable in this build";
 export const DEEP_ZOOM_OVERLAYS_NOTICE =
@@ -15,6 +16,7 @@ interface DeepZoomViewerProps {
   rgbPath?: string | null;
   imageWidth: number;
   imageHeight: number;
+  rowOrder?: RowOrder;
   tileSize?: number;
   sourceLabel?: string | null;
   className?: string;
@@ -25,7 +27,15 @@ interface TileSet {
   width: number;
   height: number;
   maxLevel: number;
+  overlap: number;
   version: number;
+}
+
+const SMOOTH_MOTION = { animationTime: 0.3, blendTime: 0.15, springStiffness: 12 };
+const STILL_MOTION = { animationTime: 0, blendTime: 0, springStiffness: 100 };
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 }
 
 let tileGeneration = Date.now();
@@ -37,6 +47,7 @@ function DeepZoomViewer({
                           rgbPath = null,
                           imageWidth,
                           imageHeight,
+                          rowOrder = DEFAULT_ROW_ORDER,
                           tileSize = 256,
                           sourceLabel = null,
                           className = "",
@@ -87,6 +98,7 @@ function DeepZoomViewer({
           width: info.width,
           height: info.height,
           maxLevel: info.levelCount !== null ? info.levelCount - 1 : computeMaxLevel(info.width, info.height, tileSize),
+          overlap: info.overlap,
           version: tileGeneration,
         });
       } catch (e) {
@@ -128,7 +140,7 @@ function DeepZoomViewer({
           width: tiles.width,
           height: tiles.height,
           tileSize,
-          tileOverlap: 0,
+          tileOverlap: tiles.overlap,
           minLevel: 0,
           maxLevel: tiles.maxLevel,
           getTileUrl(level: number, x: number, y: number): string {
@@ -141,9 +153,9 @@ function DeepZoomViewer({
         showHomeControl: false,
         showFullPageControl: false,
         showSequenceControl: false,
-        animationTime: 0.3,
-        blendTime: 0.15,
-        springStiffness: 12,
+        degrees: rowOrder === "top-down" ? 0 : 180,
+        flipped: rowOrder !== "top-down",
+        ...(prefersReducedMotion() ? STILL_MOTION : SMOOTH_MOTION),
         visibilityRatio: 0.8,
         constrainDuringPan: true,
         minZoomLevel: 0.5,
@@ -174,7 +186,7 @@ function DeepZoomViewer({
       destroyed = true;
       destroyViewer();
     };
-  }, [tiles, tileSize, destroyViewer]);
+  }, [tiles, tileSize, rowOrder, destroyViewer]);
 
   useEffect(() => {
     return () => {

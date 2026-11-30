@@ -80,6 +80,20 @@ describe("regionStats", () => {
     });
   });
 
+  it("sends the zero rule when one is chosen", async () => {
+    const shape = { shape: "circle" as const, x: 1, y: 2, r: 3 };
+    await regionStats("/a.fits", [{ id: "r1", shape }], { zeroRule: "padding" });
+    expect(typedInvokeMock).toHaveBeenCalledWith("region_stats_cmd", {
+      path: "/a.fits",
+      regions: [{ id: "r1", shape, background: null }],
+      excludeDq: false,
+      sigma: null,
+      maxiters: null,
+      exclude: [],
+      zeroRule: "padding",
+    });
+  });
+
   it("sends the exclude shapes so their pixels are left out of every region", async () => {
     const shape = { shape: "circle" as const, x: 32, y: 32, r: 20 };
     const hole = { shape: "circle" as const, x: 30, y: 30, r: 5 };

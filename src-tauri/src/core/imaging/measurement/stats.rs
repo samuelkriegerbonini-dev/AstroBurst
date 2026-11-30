@@ -17,6 +17,66 @@ pub fn is_valid_pixel(v: f32) -> bool {
     !is_padding(v)
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZeroRule {
+    #[default]
+    Auto,
+    Data,
+    Padding,
+}
+
+impl ZeroRule {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Data => "data",
+            Self::Padding => "padding",
+        }
+    }
+
+    pub fn leaves_out(self, v: f32) -> bool {
+        self == Self::Padding && v == 0.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct ZeroOutcome {
+    pub requested: ZeroRule,
+    pub applied: ZeroRule,
+    pub zeros_left_out: u64,
+    pub nonfinite_left_out: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZeroDecision {
+    pub requested: ZeroRule,
+    pub applied: ZeroRule,
+}
+
+impl ZeroDecision {
+    pub fn forced(rule: ZeroRule) -> Self {
+        Self { requested: rule, applied: rule }
+    }
+
+    pub fn outcome(self, zeros_left_out: u64, nonfinite_left_out: u64) -> ZeroOutcome {
+        ZeroOutcome { requested: self.requested, applied: self.applied, zeros_left_out, nonfinite_left_out }
+    }
+}
+
+pub fn finite_values_are_integers<I: IntoIterator<Item = f32>>(values: I) -> bool {
+    values.into_iter().all(|v| !v.is_finite() || v.fract() == 0.0)
+}
+
+pub fn zero_decision_for_plane<I: IntoIterator<Item = f32>>(requested: ZeroRule, plane: I) -> ZeroDecision {
+    let applied = match requested {
+        ZeroRule::Auto if finite_values_are_integers(plane) => ZeroRule::Data,
+        ZeroRule::Auto => ZeroRule::Padding,
+        forced => forced,
+    };
+    ZeroDecision { requested, applied }
+}
+
 #[inline]
 pub fn is_degenerate_range(min: f64, max: f64) -> bool {
     !(max > min) || (max - min) <= f32::EPSILON as f64 * min.abs().max(max.abs())
@@ -555,6 +615,67 @@ pub fn downsample_histogram(hist: &Histogram, target_bins: usize) -> Vec<u32> {
     }
 
     result
+}
+
+#[cfg(test)]
+pub(crate) mod zero_rule_fixture {
+    use crate::core::imaging::region::RegionShape;
+    use ndarray::Array2;
+    use serde_json::Value;
+
+    const GOLDENS: &str = include_str!("../../../../tests/fixtures/zero_rule/zero_rule_goldens.json");
+    const MEAN_RELATIVE_TOLERANCE: f64 = 1e-12;
+
+    pub struct Expected {
+        pub count: u64,
+        pub mean: f64,
+        pub median: f64,
+        pub sum: f64,
+        pub zeros_left_out: u64,
+        pub pixels: u64,
+    }
+
+    pub struct Case {
+        pub image: Array2<f32>,
+        pub auto_applied: String,
+        doc: Value,
+    }
+
+    impl Case {
+        pub fn circle(&self) -> RegionShape {
+            let c = &self.doc["circle"];
+            RegionShape::Circle { x: c["x"].as_f64().unwrap(), y: c["y"].as_f64().unwrap(), r: c["r"].as_f64().unwrap() }
+        }
+
+        pub fn expected(&self, selection: &str, rule: &str) -> Expected {
+            let e = &self.doc[selection][rule];
+            Expected {
+                count: e["count"].as_u64().unwrap(),
+                mean: e["mean"].as_f64().unwrap(),
+                median: e["median"].as_f64().unwrap(),
+                sum: e["sum"].as_f64().unwrap(),
+                zeros_left_out: e["zeros_left_out"].as_u64().unwrap(),
+                pixels: e["pixels"].as_u64().unwrap(),
+            }
+        }
+    }
+
+    pub fn case(name: &str) -> Case {
+        let doc: Value = serde_json::from_str(GOLDENS).unwrap();
+        let found = doc["cases"].as_array().unwrap().iter().find(|c| c["name"] == name).unwrap().clone();
+        let rows = found["rows"].as_u64().unwrap() as usize;
+        let cols = found["cols"].as_u64().unwrap() as usize;
+        let values: Vec<f32> = found["values"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+        Case {
+            image: Array2::from_shape_vec((rows, cols), values).unwrap(),
+            auto_applied: found["auto_applied"].as_str().unwrap().to_string(),
+            doc: found,
+        }
+    }
+
+    pub fn assert_close(label: &str, got: f64, want: f64) {
+        assert!((got - want).abs() <= MEAN_RELATIVE_TOLERANCE * want.abs().max(1.0), "{label}: {got} vs numpy {want}");
+    }
 }
 
 #[cfg(test)]

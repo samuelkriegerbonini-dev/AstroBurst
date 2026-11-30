@@ -13,7 +13,7 @@ use crate::infra::progress::ProgressHandle;
 use crate::service::image_files::write_derived_mef;
 use crate::types::image_ref::ImageRef;
 use crate::service::sagui::bridge::{parse_backend, parse_bridge_markers, BridgeReport};
-use crate::service::sagui::dq::{dq_exclusion_report, eligible};
+use crate::service::sagui::dq::{dq_exclusion_report_by_table, eligible_by_plane, plane_masks, valid_dq_table_keys, DQ_TABLE_KEY_ERROR};
 use crate::service::sagui::input::load_input;
 use super::integrity::{hash_input, installed_identity, library_fingerprint, sha256, LibraryIdentity};
 use crate::service::sagui::maps::{check_connected, fragment_warning, map_counts, map_warnings, read_integers, support_per_region_warning, validate_maps};
@@ -51,6 +51,7 @@ pub(in crate::service::sagui) fn validate_config(config: &SaguiConfig, pixels: u
     ensure!(!config.starlet_scales.is_empty() && config.starlet_scales.iter().all(|&s| (1..=10).contains(&s)), "Starlet scales must be between 1 and 10");
     ensure!(config.starlet_threshold.is_finite() && config.starlet_threshold > 0.0, "Starlet threshold must be positive and finite");
     ensure!(SED_SCALINGS.contains(&config.sed_scaling.as_str()), "sed_scaling must be median_centre or median_mad");
+    ensure!(valid_dq_table_keys(&config.dq_exclude_by_table), "{DQ_TABLE_KEY_ERROR}");
     ensure!(Path::new(&config.output_dir).is_absolute(), "Choose an absolute persistent output directory");
     Ok(())
 }
@@ -98,7 +99,7 @@ pub fn run(config: SaguiConfig, run_id: String, progress: &ProgressHandle) -> Re
     let (cube, info, correlation) = load_input(&config.input_path)?;
     let pixels = info.width * info.height;
     validate_config(&config, pixels)?;
-    let eligible = eligible(&cube, config.dq_exclude_bits);
+    let eligible = eligible_by_plane(&cube, &plane_masks(&cube, config.dq_exclude_bits, &config.dq_exclude_by_table));
     let available = eligible.iter().filter(|&&valid| valid).count();
     ensure!(available >= config.n_regions, "Too few pixels remain after finite-value and DQ exclusion");
     let estimate = memory_estimate(pixels as u64, info.bands.len() as u64, &config.mode, config.knn_k as u64);
@@ -151,7 +152,7 @@ fn run_in_dir(config: &SaguiConfig, run_id: &str, work: &Path, checked: CheckedR
     let backend = match fs::read_to_string(work.join("backend.tsv")) { Ok(text) => parse_backend(&text)?, Err(_) => serde_json::Value::Null };
     progress.report(3, 5, "Measuring regional flux on the original calibrated cube");
     let regions = photometry(&cube, &labels, correlation.as_ref(), progress)?;
-    let (dq_exclusion, dq_warnings) = dq_exclusion_report(&cube, config.dq_exclude_bits, &eligible);
+    let (dq_exclusion, dq_warnings) = dq_exclusion_report_by_table(&cube, config.dq_exclude_bits, &config.dq_exclude_by_table, &eligible);
     warnings.extend(dq_warnings);
     warnings.extend(bridge.warnings.iter().cloned());
     warnings.extend(map_warnings(&counts, upstream_support_on_excluded));
@@ -171,7 +172,7 @@ fn run_in_dir(config: &SaguiConfig, run_id: &str, work: &Path, checked: CheckedR
     ensure!(hash_input(&input, progress, "is no longer readable; results were not published")? == input_hash, "The input cube {} changed during segmentation; results were not published", input.display());
     ensure!(sha256(Path::new(&config.rscript_path), progress)? == exe_hash, "Rscript changed during segmentation");
     ensure!(library_fingerprint(Path::new(&config.library_path), progress)? == library, "The private R library changed during segmentation");
-    let result = SaguiResult { run_id: run_id.into(), output_dir: work.to_string_lossy().into_owned(), labels_path: path("labels.fits"), mask_path: path("support.fits"), table_path: path("regions.csv"), manifest_path: path("manifest.json"), width, height, unit: "Jy".into(), labels, labels_bin_path: path("labels.bin"), regions, warnings };
+    let result = SaguiResult { run_id: run_id.into(), output_dir: work.to_string_lossy().into_owned(), labels_path: path("labels.fits"), mask_path: path("support.fits"), table_path: path("regions.csv"), manifest_path: path("manifest.json"), width, height, unit: "Jy".into(), labels, labels_bin_path: path("labels.bin"), labels_width: width, labels_height: height, regions, warnings };
     let products = ["labels.fits", "support.fits", "regions.csv", "config.json", "bridge.R", "science.bin", "labels.bin", "support.bin", "support-upstream.bin", "packages.tsv", "session.txt", "stdout.log", "stderr.log"];
     let optional = ["backend.tsv"].into_iter().filter(|name| work.join(name).is_file());
     let files = products.into_iter().chain(optional).map(|name| Ok(json!({ "path": name, "sha256": sha256(&work.join(name), progress)? }))).collect::<Result<Vec<_>>>()?;

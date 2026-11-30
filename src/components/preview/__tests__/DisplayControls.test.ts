@@ -534,3 +534,114 @@ describe("DisplayControls histogram failure", () => {
     expect(render({}, { stretch: "mtf" })).not.toContain("Histogram failed");
   });
 });
+
+interface MoreProps {
+  "data-testid"?: string;
+  "aria-expanded"?: boolean;
+  "data-open"?: string;
+  id?: string;
+  ref?: { current: unknown };
+  onClick?: () => void;
+  onKeyDown?: (event: { key: string; preventDefault: () => void; stopPropagation: () => void }) => void;
+  children?: ReactNode;
+}
+
+function moreTree(): ReactNode {
+  const component = DisplayControls as unknown as { type: (props: { vmin: number; vmax: number }) => ReactNode };
+  return hooks.render(component.type, { vmin: 0, vmax: 1 }) as ReactNode;
+}
+
+function moreButton(tree: ReactNode): MoreProps {
+  const found = findElement<MoreProps>(tree, (element) => element.type === "button" && element.props["data-testid"] === "display-more");
+  if (!found) throw new Error("Missing More button");
+  return found.props;
+}
+
+function overflowPanel(tree: ReactNode): MoreProps {
+  const found = findElement<MoreProps & { className?: string }>(tree, (element) => element.props.className === "ab-display-overflow");
+  if (!found) throw new Error("Missing overflow panel");
+  return found.props;
+}
+
+function containerCss(query: string): string {
+  return cssBlocks(DISPLAY_CSS)
+    .filter((block) => block.prelude === `@container ${query}`)
+    .map((block) => block.body)
+    .join("\n");
+}
+
+describe("DisplayControls in a narrow viewer", () => {
+  afterEach(() => {
+    hooks.mount();
+    wcsOverlayStatus.set("grid", null);
+    wcsOverlayStatus.set("compass", null);
+  });
+
+  it("puts grid, compass and the display memory behind a More button that starts closed", () => {
+    const html = render({});
+    const more = openingTag(html, "display-more");
+    expect(more).toContain('aria-expanded="false"');
+    const panelId = /aria-controls="([^"]+)"/.exec(more)?.[1] ?? "";
+    expect(panelId).not.toBe("");
+    const panelAt = html.indexOf(`id="${panelId}"`);
+    expect(html.slice(html.lastIndexOf("<", panelAt), html.indexOf(">", panelAt))).toContain('class="ab-display-overflow"');
+    expect(html.slice(html.lastIndexOf("<", panelAt), html.indexOf(">", panelAt))).toContain('data-open="false"');
+    expect(html.indexOf('data-testid="display-more"')).toBeLessThan(panelAt);
+    for (const id of ["display-grid", "display-compass", "display-same-group", "display-set-default", "display-reset"]) {
+      expect(html.indexOf(`data-testid="${id}"`)).toBeGreaterThan(panelAt);
+    }
+    expect(html.indexOf('aria-label="Color map"')).toBeLessThan(panelAt);
+  });
+
+  it("opens the More panel with the button, and Escape closes it and gives the focus back to the button", () => {
+    hooks.mount();
+    const closed = moreTree();
+    expect(moreButton(closed)["aria-expanded"]).toBe(false);
+    moreButton(closed).onClick?.();
+    const open = moreTree();
+    expect(moreButton(open)["aria-expanded"]).toBe(true);
+    expect(overflowPanel(open)["data-open"]).toBe("true");
+    const focus = vi.fn();
+    const buttonRef = moreButton(open).ref;
+    expect(buttonRef).toBeDefined();
+    if (buttonRef) buttonRef.current = { focus };
+    const preventDefault = vi.fn();
+    overflowPanel(open).onKeyDown?.({ key: "Escape", preventDefault, stopPropagation: () => {} });
+    const after = moreTree();
+    expect(moreButton(after)["aria-expanded"]).toBe(false);
+    expect(overflowPanel(after)["data-open"]).toBe("false");
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(preventDefault).toHaveBeenCalled();
+  });
+
+  it("leaves other keys in the More panel alone", () => {
+    hooks.mount();
+    moreButton(moreTree()).onClick?.();
+    const preventDefault = vi.fn();
+    overflowPanel(moreTree()).onKeyDown?.({ key: "Tab", preventDefault, stopPropagation: () => {} });
+    expect(moreButton(moreTree())["aria-expanded"]).toBe(true);
+    expect(preventDefault).not.toHaveBeenCalled();
+  });
+
+  it("flags a grid or compass problem on the More button, since the note is folded away with them", () => {
+    wcsOverlayStatus.set("grid", "no celestial WCS in the header");
+    const html = render({}, { grid: true });
+    const more = openingTag(html, "display-more");
+    const noteId = describedBy(more);
+    expect(spanWithId(html, noteId)).toContain("(no WCS)");
+    expect(render({})).not.toMatch(/data-testid="display-more"[^>]*aria-describedby/);
+  });
+
+  it("shows the More button and folds the groups only in a viewer up to 640 px wide", () => {
+    expect(cssRules(".ab-display-more")).toMatch(/display:\s*none/);
+    expect(cssRules(".ab-display-overflow")).toMatch(/display:\s*contents/);
+    expect(cssRules(".ab-display-controls")).toMatch(/position:\s*relative/);
+    const narrow = containerCss("preview (max-width: 640px)");
+    expect(cssRules(".ab-display-more", narrow)).toMatch(/display:\s*inline-flex/);
+    expect(cssRules(".ab-display-overflow", narrow)).toMatch(/display:\s*none/);
+    const opened = cssRules('.ab-display-overflow[data-open="true"]', narrow);
+    expect(opened).toMatch(/display:\s*flex/);
+    expect(opened).toMatch(/position:\s*absolute/);
+    expect(opened).toMatch(/background:[^;]*var\(--ab-bg-raised\)[^;]*var\(--ab-deep\)/);
+  });
+});

@@ -86,6 +86,7 @@ const SOURCE_VELOCITY_PLANE: LineFitPlane = "source_velocity";
 const COMPONENT_NAMES = ["c1 (blue)", "c2 (red)"];
 const UNRESOLVED_SIGMA = "unresolved (σ ≤ σ_inst)";
 const MASK_FITTED_BIT = 1;
+const MASK_AT_BOUND_BIT = 256;
 const NOT_ATTEMPTED_STATUS = "no fit attempted (fewer than 4 usable line samples or no usable continuum sample)";
 const AXIS_UNIT_LABELS: Readonly<Record<string, string>> = { um: "μm" };
 const INSPECT_TICK_COUNTS = [4, 5, 3, 6, 7];
@@ -349,7 +350,9 @@ function sigmaRow(fit: LineFitComponentFit | null, resolvingPower: number | null
 }
 
 function convergenceStatus(spaxel: LineFitSpaxel): string {
-  if (!spaxel.converged || !spaxel.single) return "did not converge";
+  const atBound = (spaxel.mask & MASK_AT_BOUND_BIT) !== 0;
+  if (!spaxel.converged || !spaxel.single) return atBound ? "did not converge, width at the lower bound" : "did not converge";
+  if (atBound) return "stopped at a bound of the centre or the width, not reported as fitted";
   return (spaxel.mask & MASK_FITTED_BIT) === 0 ? "converged, below S/N threshold" : "converged";
 }
 

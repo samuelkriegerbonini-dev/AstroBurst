@@ -579,6 +579,47 @@ describe("PipelinePanel results", () => {
     expect(onShow.mock.calls[0][1]).toBe("RGB");
   });
 
+  const channelLine = (tree: ReactNode, label: string) =>
+    nodes(tree).filter((el) => el.props["data-testid"] === "pipeline-channel-line").map((el) => textOf(el.props.children)).find((line) => line.startsWith(`${label}:`));
+  const lightLines = (tree: ReactNode, label: string) =>
+    nodes(nodes(tree).find((el) => el.props["data-testid"] === `pipeline-light-lines-${label}`)).filter((el) => el.type === "li").map((el) => textOf(el.props.children));
+
+  it("says which channel was sky normalized, to which level, and what each light was divided by, dark scaled by and lost to rejection", async () => {
+    const channels: PipelineStats["channels"] = [
+      {
+        label: "R",
+        lights_input: 3,
+        mean: 1500,
+        stddev: 20,
+        excluded_frames: [1],
+        dark_scale_mean: 0.4,
+        dark_scale_min: 0.4,
+        dark_scale_max: 0.4,
+        normalized: true,
+        sky_reference: 1200.46,
+        sky_levels: [1200.46, null, 1310.2],
+        dark_scales: [0.4, 0.4, 0.4],
+        rejected_pixels_per_light: [12, null, 0],
+      },
+      { label: "G", lights_input: 2, mean: 900, stddev: 10, normalized: false, sky_reference: null, sky_levels: [], dark_scales: [], rejected_pixels_per_light: [3, 4] },
+    ];
+    const view = await ran({ stats: stats({ channels }) });
+    expect(channelLine(view(), "R")).toBe("R: 2 lights, mean=1500.0 std=20.0, sky normalized to 1200.5 (first light), dark scale 0.400");
+    expect(channelLine(view(), "G")).toBe("G: 2 lights, mean=900.0 std=10.0, not normalized");
+    expect(lightLines(view(), "R")).toEqual([
+      "Light 1: sky 1200.5, dark scale 0.400, 12 px rejected",
+      "Light 2: left out by alignment",
+      "Light 3: sky 1310.2, dark scale 0.400, 0 px rejected",
+    ]);
+    expect(lightLines(view(), "G")).toEqual(["Light 1: 3 px rejected", "Light 2: 4 px rejected"]);
+  });
+
+  it("adds nothing to the channel line for a result without the sky fields", async () => {
+    const view = await ran({ stats: stats({ channels: [{ label: "R", lights_input: 2, mean: 1, stddev: 0.5 }] }) });
+    expect(channelLine(view(), "R")).toBe("R: 2 lights, mean=1.0 std=0.5");
+    expect(lightLines(view(), "R")).toEqual([]);
+  });
+
   it("keeps the RGB pill when the backend names no palette", async () => {
     const view = await ran({ channel_previews: [], rgb_preview: "AAAA", rgb_dimensions: [1, 1] });
     expect(pills(view())).toEqual(["RGB"]);
@@ -808,7 +849,7 @@ describe("PipelinePanel integration settings", () => {
     const toggle = normalizeToggle(view());
     expect(toggle?.props.label).toBe("Normalize to sky background (divide)");
     expect(toggle?.props.checked).toBe(true);
-    expect(textOf(normalizeNote(view()))).toBe("The Stack tab normalization is Additive with scaling; this divides each light by its own sky background instead.");
+    expect(textOf(normalizeNote(view()))).toBe("The Stack tab normalization is Additive with scaling; this divides each light by its own sky background and scales the master back to the sky level of the first light.");
     expect(toggle?.props.describedBy).toBe(normalizeNote(view())?.props.id);
     (toggle?.props.onChange as (on: boolean) => void)(false);
     expect(textOf(normalizeNote(view()))).toBe("The Stack tab normalization is Additive with scaling; the Pipeline stacks these lights without normalization.");
@@ -816,7 +857,7 @@ describe("PipelinePanel integration settings", () => {
     expect(normalizeNote(view())).toBeUndefined();
     expect(normalizeToggle(view())?.props.describedBy).toBeUndefined();
     (normalizeToggle(view())?.props.onChange as (on: boolean) => void)(true);
-    expect(textOf(normalizeNote(view()))).toBe("The Stack tab normalization is None; this divides each light by its own sky background instead.");
+    expect(textOf(normalizeNote(view()))).toBe("The Stack tab normalization is None; this divides each light by its own sky background and scales the master back to the sky level of the first light.");
     hooks.mount();
     expect(normalizeNote(hooks.render(panel, { files: LIGHTS }) as ReactNode)).toBeUndefined();
   });

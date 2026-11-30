@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { Region, RegionShape, RegionTool } from "../../shared/types";
-import { screenPxPerImagePx, type ViewerTransform } from "../../utils/pixelMapping";
+import { DEFAULT_ROW_ORDER, screenPxPerImagePx, type RowOrder, type ViewerTransform } from "../../utils/pixelMapping";
 import {
   isRegionMappingUsable,
   regionPointToScreen,
@@ -37,6 +37,7 @@ interface RegionsLayerProps {
   renderH: number;
   fitsW: number;
   fitsH: number;
+  rowOrder?: RowOrder;
   enabled: boolean;
 }
 
@@ -76,7 +77,7 @@ function cursorForTool(tool: RegionTool): string {
   return "crosshair";
 }
 
-function RegionsLayer({ containerRef, transform, renderW, renderH, fitsW, fitsH, enabled }: RegionsLayerProps) {
+function RegionsLayer({ containerRef, transform, renderW, renderH, fitsW, fitsH, rowOrder = DEFAULT_ROW_ORDER, enabled }: RegionsLayerProps) {
   const regionKey = useRegionKey();
   const fileKey = enabled ? regionKey : null;
   const doc = useRegionDoc(fileKey);
@@ -91,7 +92,7 @@ function RegionsLayer({ containerRef, transform, renderW, renderH, fitsW, fitsH,
   const [hoverTick, setHoverTick] = useState(0);
   const [hostEl, setHostEl] = useState<HTMLElement | null>(null);
 
-  const mapping: RegionMapping = { transform, renderW, renderH, fitsW, fitsH };
+  const mapping: RegionMapping = { transform, renderW, renderH, fitsW, fitsH, rowOrder };
   const active = enabled && fileKey !== null && isRegionMappingUsable(mapping);
   const mappingRef = useRef(mapping);
   mappingRef.current = mapping;
@@ -174,7 +175,8 @@ function RegionsLayer({ containerRef, transform, renderW, renderH, fitsW, fitsH,
       ctx.setLineDash([]);
       if (r.props.text) {
         const b = shapeBounds(r.shape);
-        const p = toScreen({ x: b.x1, y: b.y0 });
+        const corners = [toScreen({ x: b.x1, y: b.y0 }), toScreen({ x: b.x1, y: b.y1 })];
+        const p = corners[0].y <= corners[1].y ? corners[0] : corners[1];
         ctx.fillStyle = color;
         ctx.fillText(r.props.text, p.x + 4, p.y - 2);
       }
@@ -220,7 +222,7 @@ function RegionsLayer({ containerRef, transform, renderW, renderH, fitsW, fitsH,
       }
       ctx.setLineDash([]);
     }
-  }, [active, size, transform, renderW, renderH, fitsW, fitsH, doc, draft, toScreen, hoverTick]);
+  }, [active, size, transform, renderW, renderH, fitsW, fitsH, rowOrder, doc, draft, toScreen, hoverTick]);
 
   useEffect(() => {
     if (!fileKey) return;

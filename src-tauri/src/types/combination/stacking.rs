@@ -287,6 +287,74 @@ impl FrameAlignment {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeightKind {
+    FrameCount,
+    FrameWeights,
+    InverseVariance,
+    FrameWeightsInverseVariance,
+    Overlap,
+    OverlapInverseVariance,
+}
+
+impl WeightKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            WeightKind::FrameCount => "frames",
+            WeightKind::FrameWeights => "weights",
+            WeightKind::InverseVariance => "ivar",
+            WeightKind::FrameWeightsInverseVariance => "weights_ivar",
+            WeightKind::Overlap => "overlap",
+            WeightKind::OverlapInverseVariance => "overlap_ivar",
+        }
+    }
+
+    pub fn is_inverse_variance(self) -> bool {
+        matches!(self, WeightKind::InverseVariance | WeightKind::OverlapInverseVariance)
+    }
+}
+
+pub const PRODUCT_ERROR_EXTNAME: &str = "ERR";
+pub const PRODUCT_WEIGHT_EXTNAME: &str = "WHT";
+pub const WEIGHT_KIND_MIXED: &str = "mixed";
+pub const WEIGHT_KIND_CARD: &str = "WHTTYPE";
+
+#[derive(Debug, Clone)]
+pub struct ProductPlanes {
+    pub error: Option<Array2<f32>>,
+    pub weight: Array2<f32>,
+    pub weight_kind: WeightKind,
+    pub dq_frames: usize,
+    pub error_frames: usize,
+    pub weight_frames: usize,
+    pub excluded_pixels: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CompanionPlanesSummary {
+    pub error_extension: Option<&'static str>,
+    pub weight_extension: Option<&'static str>,
+    pub weight_kind: &'static str,
+    pub dq_frames: usize,
+    pub error_frames: usize,
+    pub weight_frames: usize,
+    pub excluded_pixels: u64,
+}
+
+impl ProductPlanes {
+    pub fn summary(&self) -> CompanionPlanesSummary {
+        CompanionPlanesSummary {
+            error_extension: self.error.as_ref().map(|_| PRODUCT_ERROR_EXTNAME),
+            weight_extension: Some(PRODUCT_WEIGHT_EXTNAME),
+            weight_kind: self.weight_kind.name(),
+            dq_frames: self.dq_frames,
+            error_frames: self.error_frames,
+            weight_frames: self.weight_frames,
+            excluded_pixels: self.excluded_pixels,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct StackResult {
     pub image: Array2<f32>,
@@ -299,6 +367,7 @@ pub struct StackResult {
     pub weights_applied: Vec<Option<f64>>,
     pub alignment: Vec<FrameAlignment>,
     pub warnings: Vec<String>,
+    pub planes: Option<ProductPlanes>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -397,6 +466,7 @@ pub struct DrizzleResult {
     pub rejected_pixels: u64,
     pub alignment: Vec<FrameAlignment>,
     pub warnings: Vec<String>,
+    pub planes: Option<ProductPlanes>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

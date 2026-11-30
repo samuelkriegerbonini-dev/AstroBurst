@@ -99,7 +99,7 @@ describe("mask painter", () => {
   it("maskPainter_affine_maps_the_image_corners_through_toScreen", () => {
     const dims: [number, number] = [4500, 600];
     const grid = { width: 2048, height: 273 };
-    const mapping: RegionMapping = { transform: { scale: 0.75, x: 31, y: -12 }, renderW: 2048, renderH: 273, fitsW: 4500, fitsH: 600 };
+    const mapping: RegionMapping = { transform: { scale: 0.75, x: 31, y: -12 }, renderW: 2048, renderH: 273, fitsW: 4500, fitsH: 600, rowOrder: "bottom-up" };
     const scaled = (p: Pt): Pt => regionPointToScreen(p, mapping);
     const angle = Math.PI / 6;
     const pivot = { x: 400, y: 150 };
@@ -136,7 +136,11 @@ describe("mask painter", () => {
 
     const { ctx, drawn } = fakeContext();
     paint(createMaskPainter(SURFACE, dims, grid), ctx, scaled);
-    expect(drawn[0].matrix).toEqual([0.75, 0, 0, 0.75, 31, -12]);
+    expect(drawn[0].matrix).toEqual([0.75, 0, 0, -0.75, 31, -12 + 0.75 * 273]);
+
+    const topDown = fakeContext();
+    paint(createMaskPainter(SURFACE, dims, grid), topDown.ctx, (p: Pt) => regionPointToScreen(p, { ...mapping, rowOrder: "top-down" }));
+    expect(topDown.drawn[0].matrix).toEqual([0.75, 0, 0, 0.75, 31, -12]);
 
     const lost = fakeContext();
     paint(createMaskPainter(SURFACE, dims, grid), lost.ctx, () => ({ x: Number.NaN, y: 0 }));

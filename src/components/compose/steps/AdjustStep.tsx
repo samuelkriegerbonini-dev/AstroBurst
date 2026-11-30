@@ -32,7 +32,7 @@ const CHANNEL_COLORS: Record<CurveChannel, string> = {
 
 export default function AdjustStep({ state, onResult }: AdjustStepProps) {
   const { wizardStfR, wizardStfG, wizardStfB, wizardStfLinked } = useCompositeStf();
-  const { beginComposite, discardLateComposite } = useWizardRunGuard();
+  const { beginComposite, discardLateComposite, trackRun } = useWizardRunGuard();
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<ToneResult | null>(null);
   const [error, setError] = useState("");
@@ -191,7 +191,7 @@ export default function AdjustStep({ state, onResult }: AdjustStepProps) {
         running={loading}
         disabled={!state.compositeReady || !curvesActive}
         accent="purple"
-        onClick={handleApply}
+        onClick={() => trackRun(handleApply())}
       />
 
       {result && (

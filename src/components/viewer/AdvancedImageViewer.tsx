@@ -17,9 +17,10 @@ import {
   ImageOff,
   RefreshCw,
 } from "lucide-react";
-import { useViewerTransform, ZOOM_PRESETS } from "../../hooks/useViewerTransform";
+import { VIEWER_KEY_SHORTCUTS, useViewerTransform, ZOOM_PRESETS } from "../../hooks/useViewerTransform";
+import { useViewerFrameKeys, useViewerFrameStep } from "../preview/useViewerFrameKeys";
 import { useImageRetry } from "../../hooks/useImageRetry";
-import { screenToImagePixel } from "../../utils/pixelMapping";
+import { rasterFlip, rowOrderOf, screenToImagePixel } from "../../utils/pixelMapping";
 import { imageRenderingFor, previewTextureBadge, screenPixelRatio } from "../../utils/viewerZoom";
 import {
   CANVAS_HINT_CLASS,
@@ -106,14 +107,21 @@ function AdvancedImageViewer({
   });
   const fitsW = sizes.fits?.[0] ?? renderW;
   const fitsH = sizes.fits?.[1] ?? renderH;
+  const rowOrder = rowOrderOf(file?.result?.header);
+  const rasterTransform = rasterFlip(rowOrder);
 
   const {
     attachContainer,
     transform, transformRef, setTransform,
-    fitToWindow, zoomToFits, zoomIn, zoomOut, setOneToOne,
+    fitToWindow, zoomToFits, zoomIn, zoomOut, setOneToOne, onKeyDown: viewerKeyDown,
     hasRenderDims, zoomPct, isPresetActive,
   } = useViewerTransform({ containerRef, renderW, renderH, fitsW: sizes.fits?.[0], fitsH: sizes.fits?.[1] });
   const textureBadge = previewTextureBadge(renderW, sizes.fits?.[0]);
+  const frameKeys = useViewerFrameKeys(useViewerFrameStep());
+  const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
+    frameKeys?.onKeyDown(e);
+    viewerKeyDown(e);
+  }, [frameKeys, viewerKeyDown]);
 
   const mainRetry = useImageRetry(activeImage?.url);
   const origRetry = useImageRetry(original?.url);
@@ -169,12 +177,12 @@ function AdvancedImageViewer({
         if (!rect) return;
         const coord = screenToImagePixel(
           e.clientX, e.clientY, rect, transformRef.current,
-          renderW, renderH, fitsW, fitsH,
+          renderW, renderH, fitsW, fitsH, rowOrder,
         );
         if (coord) onMousePixel(coord.x, coord.y);
       }
     },
-    [onMousePixel, onFileGrid, fitsW, fitsH, renderW, renderH, hasRenderDims, setTransform, transformRef],
+    [onMousePixel, onFileGrid, fitsW, fitsH, renderW, renderH, rowOrder, hasRenderDims, setTransform, transformRef],
   );
 
   const handlePointerUp = useCallback(() => {
@@ -188,7 +196,7 @@ function AdvancedImageViewer({
       if (!onFileGrid) return;
       const rect = hasRenderDims ? containerRef.current?.getBoundingClientRect() : undefined;
       const coord = rect
-        ? screenToImagePixel(e.clientX, e.clientY, rect, transformRef.current, renderW, renderH, fitsW, fitsH)
+        ? screenToImagePixel(e.clientX, e.clientY, rect, transformRef.current, renderW, renderH, fitsW, fitsH, rowOrder)
         : null;
       const route = viewerClickRoute({
         press: clickStart.current,
@@ -202,7 +210,7 @@ function AdvancedImageViewer({
       if (route === "pixel") onPixelClick?.(coord.x, coord.y);
       else onCanvasPixelClick?.(coord.x, coord.y);
     },
-    [onFileGrid, cursorMode, onPixelClick, onCanvasPixelClick, hasRenderDims, fitsW, fitsH, renderW, renderH, transformRef],
+    [onFileGrid, cursorMode, onPixelClick, onCanvasPixelClick, hasRenderDims, fitsW, fitsH, renderW, renderH, rowOrder, transformRef],
   );
 
   const handleNaturalSize = useCallback((e: React.SyntheticEvent<HTMLImageElement>) => {
@@ -243,12 +251,10 @@ function AdvancedImageViewer({
   if (!activeImage) {
     return (
       <div className={`ab-viewer-empty ${className}`}>
-        <div className="flex flex-col items-center gap-3 opacity-40">
-          <Eye size={40} strokeWidth={1} className="text-zinc-600" />
-          <span className="text-xs text-zinc-600 tracking-wide uppercase">Select a file to preview</span>
-          <kbd className="text-[10px] text-[var(--ab-text-4)] font-mono px-2 py-0.5 rounded border border-zinc-800 bg-zinc-900">
-            Click on file list
-          </kbd>
+        <div className="flex flex-col items-center gap-3">
+          <Eye size={40} strokeWidth={1} className="text-zinc-600 opacity-40" />
+          <span className="text-xs text-[var(--ab-text-3)] tracking-wide uppercase">Select a file to preview</span>
+          <span className="text-[10px] text-[var(--ab-text-4)]">or pick one in Files</span>
         </div>
       </div>
     );
@@ -261,7 +267,7 @@ function AdvancedImageViewer({
           <button onClick={zoomIn} className="ab-viewer-btn" title="Zoom in" aria-label="Zoom in"><ZoomIn size={14} /></button>
           <button onClick={zoomOut} className="ab-viewer-btn" title="Zoom out" aria-label="Zoom out"><ZoomOut size={14} /></button>
           <button onClick={fitToWindow} className="ab-viewer-btn" title="Fit to window" aria-label="Fit to window"><Maximize size={14} /></button>
-          <button onClick={setOneToOne} className="ab-viewer-btn ab-viewer-btn-text" title="1:1 Pixel (one FITS pixel per screen pixel)">1:1</button>
+          <button onClick={setOneToOne} className="ab-viewer-btn ab-viewer-btn-text" title="1:1 Pixel (one FITS pixel per screen pixel)" aria-label="One FITS pixel per screen pixel">1:1</button>
         </div>
 
         <div className="ab-viewer-toolbar-divider" />
@@ -271,6 +277,7 @@ function AdvancedImageViewer({
             onClick={() => pointerModeStore.set("pan")}
             className={`ab-viewer-btn ${cursorMode === "pan" ? "ab-viewer-btn-active" : ""}`}
             title="Pan"
+            aria-label="Pan"
             aria-pressed={cursorMode === "pan"}
           >
             <Move size={14} />
@@ -279,6 +286,7 @@ function AdvancedImageViewer({
             onClick={() => pointerModeStore.set("crosshair")}
             className={`ab-viewer-btn ${cursorMode === "crosshair" ? "ab-viewer-btn-active" : ""}`}
             title="Crosshair"
+            aria-label="Crosshair"
             aria-pressed={cursorMode === "crosshair"}
           >
             <Crosshair size={14} />
@@ -293,6 +301,8 @@ function AdvancedImageViewer({
               onClick={() => setCompareMode((v) => !v)}
               className={`ab-viewer-btn ${compareMode ? "ab-viewer-btn-active" : ""}`}
               title="Before / After comparison"
+              aria-label="Before and after comparison"
+              aria-pressed={compareMode}
             >
               <Columns2 size={14} />
             </button>
@@ -301,6 +311,7 @@ function AdvancedImageViewer({
             onClick={() => setShowOverlay((v) => !v)}
             className={`ab-viewer-btn ${showOverlay ? "ab-viewer-btn-active" : ""}`}
             title="Toggle status bar"
+            aria-label="Status bar"
             aria-pressed={showOverlay}
           >
             {showOverlay ? <Eye size={14} /> : <EyeOff size={14} />}
@@ -323,6 +334,7 @@ function AdvancedImageViewer({
               key={z}
               onClick={() => zoomToFits(z)}
               className={`ab-viewer-zoom-preset ${isPresetActive(z) ? "ab-viewer-zoom-preset-active" : ""}`}
+              aria-pressed={isPresetActive(z)}
             >
               {z >= 1 ? `${z}x` : `${Math.round(z * 100)}%`}
             </button>
@@ -333,6 +345,11 @@ function AdvancedImageViewer({
       <div
         ref={attachContainer}
         className="ab-viewer-canvas"
+        tabIndex={0}
+        role="group"
+        aria-label="Image viewer"
+        aria-keyshortcuts={VIEWER_KEY_SHORTCUTS}
+        onKeyDown={handleKeyDown}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -360,13 +377,13 @@ function AdvancedImageViewer({
           <>
             <div style={{ ...imgStyle, zIndex: 1 }}>
               <img src={procRetry.src ?? ""} alt={processed.label} draggable={false}
-                onLoad={(e) => { handleNaturalSize(e); procRetry.onLoad(); }} onError={procRetry.onError} style={{ display: "block", maxWidth: "none", maxHeight: "none" }} />
+                onLoad={(e) => { handleNaturalSize(e); procRetry.onLoad(); }} onError={procRetry.onError} style={{ display: "block", maxWidth: "none", maxHeight: "none", transform: rasterTransform }} />
             </div>
             <div style={{ position: "absolute", top: 0, left: 0, width: `${comparePos}%`, height: "100%", overflow: "hidden", zIndex: 2 }}>
               <div style={imgStyle}>
                 <img src={origRetry.src ?? ""} alt={original.label} draggable={false}
                   onLoad={origRetry.onLoad} onError={origRetry.onError}
-                  style={{ display: "block", maxWidth: "none", maxHeight: "none", width: renderW > 0 ? renderW : undefined, height: renderH > 0 ? renderH : undefined }} />
+                  style={{ display: "block", maxWidth: "none", maxHeight: "none", width: renderW > 0 ? renderW : undefined, height: renderH > 0 ? renderH : undefined, transform: rasterTransform }} />
               </div>
             </div>
             <div className="ab-viewer-compare-line" style={{ left: `${comparePos}%`, zIndex: 3 }}>
@@ -382,7 +399,7 @@ function AdvancedImageViewer({
         ) : !viewerError ? (
           <div style={imgStyle}>
             <img src={mainRetry.src ?? ""} alt={activeImage.label} draggable={false}
-              onLoad={handleImageLoad} onError={mainRetry.onError} style={{ display: "block", maxWidth: "none", maxHeight: "none" }} />
+              onLoad={handleImageLoad} onError={mainRetry.onError} style={{ display: "block", maxWidth: "none", maxHeight: "none", transform: rasterTransform }} />
           </div>
         ) : null}
         {!viewerError && (overlayCanvasRef || dqCanvasRef) && (
@@ -394,7 +411,7 @@ function AdvancedImageViewer({
             )}
             {dqCanvasRef && (
               <canvas ref={dqCanvasRef}
-                style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none", display: "none" }} />
+                style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none", display: "none", transform: rasterTransform }} />
             )}
           </div>
         )}
@@ -405,6 +422,7 @@ function AdvancedImageViewer({
           renderH={renderH}
           fitsW={fitsW}
           fitsH={fitsH}
+          rowOrder={rowOrder}
           enabled={regionsEnabled}
         />
         <RegionsLayer
@@ -414,6 +432,7 @@ function AdvancedImageViewer({
           renderH={renderH}
           fitsW={fitsW}
           fitsH={fitsH}
+          rowOrder={rowOrder}
           enabled={regionsEnabled}
         />
         {!viewerError && (hint || regionHint) && (

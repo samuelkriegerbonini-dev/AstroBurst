@@ -27,7 +27,7 @@ import {
 const BTN_CLASS = "flex items-center gap-1 text-[10px] px-2 py-0.5 rounded transition-all duration-200 disabled:opacity-30 disabled:cursor-not-allowed";
 const ON_STYLE: React.CSSProperties = { background: "rgba(248,113,113,0.15)", color: "#f87171", border: "1px solid rgba(248,113,113,0.35)" };
 const OFF_STYLE: React.CSSProperties = { color: "var(--ab-text-3)", border: "1px solid transparent" };
-const EDIT_BTN_CLASS = "px-1.5 py-0.5 rounded text-[9px] text-zinc-300 hover:text-zinc-100 transition-colors disabled:opacity-30 disabled:cursor-not-allowed";
+const EDIT_BTN_CLASS = "px-1.5 py-0.5 rounded text-[10px] text-zinc-300 hover:text-zinc-100 transition-colors disabled:opacity-30 disabled:cursor-not-allowed";
 const EDIT_BTN_STYLE: React.CSSProperties = { border: "1px solid var(--ab-border)" };
 const APPLY_EXCLUSION_TITLE = "Tick flags in the list (they show on the image), then make them the excluded set";
 
@@ -62,7 +62,7 @@ export function DqFlagMenu({ flagTable, overlay, setOverlay, excludeDq, setExclu
         <span className="text-[10px] font-semibold text-zinc-300 uppercase tracking-wider">DQ flags</span>
         {flagTable && (
           <span
-            className="text-[9px] font-mono text-zinc-500 truncate max-w-[120px]"
+            className="text-[10px] font-mono text-zinc-500 truncate max-w-[120px]"
             title={isNamedFlagSet(flagTable) ? flagTable.label : UNNAMED_FLAGS_TITLE}
           >
             {flagTable.label}
@@ -71,7 +71,7 @@ export function DqFlagMenu({ flagTable, overlay, setOverlay, excludeDq, setExclu
       </div>
 
       {unavailable !== null ? (
-        <div className="flex flex-col gap-0.5 px-2.5 py-1.5 text-[9px] break-words" style={{ color: "var(--ab-text-3)" }}>
+        <div className="flex flex-col gap-0.5 px-2.5 py-1.5 text-[10px] break-words" style={{ color: "var(--ab-text-3)" }}>
           <span>{`Mask layer not used: ${unavailable}`}</span>
           <span>Nothing is excluded from histogram, statistics and photometry.</span>
         </div>
@@ -79,7 +79,7 @@ export function DqFlagMenu({ flagTable, overlay, setOverlay, excludeDq, setExclu
         <>
           {typeof flagTable?.dq_origin === "string" && (
             <div
-              className="px-2.5 py-1 text-[9px] truncate"
+              className="px-2.5 py-1 text-[10px] truncate"
               style={{ color: "var(--ab-text-3)", borderBottom: "1px solid var(--ab-border)" }}
               title={flagTable.dq_origin}
             >
@@ -88,7 +88,7 @@ export function DqFlagMenu({ flagTable, overlay, setOverlay, excludeDq, setExclu
           )}
 
           {dqMaskError && (
-            <div className="px-2.5 py-1.5 text-[9px] text-red-400 break-words" style={{ borderBottom: "1px solid var(--ab-border)" }}>
+            <div className="px-2.5 py-1.5 text-[10px] text-red-400 break-words" style={{ borderBottom: "1px solid var(--ab-border)" }}>
               overlay unavailable: {dqMaskError}
             </div>
           )}
@@ -99,7 +99,7 @@ export function DqFlagMenu({ flagTable, overlay, setOverlay, excludeDq, setExclu
             </div>
           ) : (
             <>
-              <div className="flex items-center gap-2 px-2.5 py-1 text-[9px]">
+              <div className="flex items-center gap-2 px-2.5 py-1 text-[10px]">
                 <button
                   onClick={() => setOverlay({ mask: flagTable.default_mask })}
                   className="text-zinc-400 hover:text-zinc-200 transition-colors"
@@ -114,7 +114,7 @@ export function DqFlagMenu({ flagTable, overlay, setOverlay, excludeDq, setExclu
                 </button>
                 <span className="ml-auto font-mono text-zinc-600">mask {overlayMask}</span>
               </div>
-              <div className="px-2.5 pb-1 text-[9px] break-words" style={{ color: "var(--ab-text-3)" }}>{FLAG_LIST_LEGEND}</div>
+              <div className="px-2.5 pb-1 text-[10px] break-words" style={{ color: "var(--ab-text-3)" }}>{FLAG_LIST_LEGEND}</div>
               <div className="max-h-[220px] overflow-y-auto px-1.5 pb-1">
                 {flags.map((f) => (
                   <label
@@ -128,13 +128,13 @@ export function DqFlagMenu({ flagTable, overlay, setOverlay, excludeDq, setExclu
                       onChange={() => setOverlay({ mask: toggleBit(overlay.mask, f.bit) })}
                     />
                     <span className="text-[10px] font-mono text-zinc-300 truncate">{f.name}</span>
-                    <span className="ml-auto text-[9px] font-mono text-zinc-600">{f.bit}</span>
+                    <span className="ml-auto text-[10px] font-mono text-zinc-600">{f.bit}</span>
                     {hasBit(flagTable.exclusion_mask, f.bit) && (
-                      <span className="text-[9px] font-mono text-red-400" title={EXCLUDED_FLAG_TITLE}>{EXCLUDED_FLAG_TAG}</span>
+                      <span className="text-[10px] font-mono text-red-400" title={EXCLUDED_FLAG_TITLE}>{EXCLUDED_FLAG_TAG}</span>
                     )}
                   </label>
                 ))}
-                {emptyText !== null && <div className="px-1 py-1 text-[9px] text-zinc-500">{emptyText}</div>}
+                {emptyText !== null && <div className="px-1 py-1 text-[10px] text-zinc-500">{emptyText}</div>}
               </div>
             </>
           )}
@@ -154,7 +154,7 @@ export function DqFlagMenu({ flagTable, overlay, setOverlay, excludeDq, setExclu
           </label>
 
           {exclusion && flagTable && (
-            <div className="flex flex-col gap-1 px-2.5 pb-1.5 text-[9px]">
+            <div className="flex flex-col gap-1 px-2.5 pb-1.5 text-[10px]">
               <span className="break-words" style={{ color: "var(--ab-text-3)" }}>{exclusionSummary(flagTable)}</span>
               <div className="flex items-center gap-1.5">
                 <button

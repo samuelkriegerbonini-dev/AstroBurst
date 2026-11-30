@@ -36,11 +36,15 @@ export interface TransitResultRow {
   label: string;
   value: string;
   unit: string;
-  fit: "free" | "fixed" | "derived";
+  fit: "free" | "fixed" | "on bound" | "derived";
 }
 
 function fitState(parameter: TransitFittedParameter): "free" | "fixed" {
   return parameter.free ? "free" : "fixed";
+}
+
+function tableState(parameter: TransitFittedParameter): "free" | "fixed" | "on bound" {
+  return parameter.free && parameter.at_bound ? "on bound" : fitState(parameter);
 }
 
 function scaled(value: number | null, factor: number): number | null {
@@ -55,7 +59,7 @@ function parameterRow(parameter: TransitFittedParameter, kind: TransitKind, offs
     label: isTime && kind === "eclipse" ? MID_ECLIPSE_LABEL : PARAMETER_LABELS[parameter.name],
     value: parameter.free ? formatWithUncertainty(value, parameter.err) : String(Number(value.toPrecision(FIXED_VALUE_DIGITS))),
     unit: isTime ? timeName : "",
-    fit: fitState(parameter),
+    fit: tableState(parameter),
   };
 }
 

@@ -11,6 +11,7 @@ import type {
   RegionExportResult,
 } from "../shared/types";
 import type { SbProfile } from "../shared/types/regions";
+import type { ZeroRule } from "../shared/types/statistics";
 
 export interface RegionStatsRequest {
   id: string;
@@ -23,6 +24,7 @@ export interface RegionStatsOptions {
   sigma?: number;
   maxiters?: number;
   exclude?: RegionShape[];
+  zeroRule?: ZeroRule;
 }
 
 export function regionStats(
@@ -37,6 +39,7 @@ export function regionStats(
     sigma: opts.sigma ?? null,
     maxiters: opts.maxiters ?? null,
     exclude: opts.exclude ?? [],
+    ...(opts.zeroRule ? { zeroRule: opts.zeroRule } : {}),
   });
 }
 

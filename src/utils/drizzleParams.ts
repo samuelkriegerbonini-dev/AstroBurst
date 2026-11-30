@@ -22,6 +22,16 @@ export const DRIZZLE_KERNELS: readonly { value: DrizzleKernel; label: string }[]
 
 export const DEFAULT_DRIZZLE_KERNEL: DrizzleKernel = "square";
 
+export const LANCZOS3_PIXFRAC_NOTE = "Not used by Lanczos3";
+
+export function drizzleKernelUsesPixfrac(kernel: DrizzleKernel): boolean {
+  return kernel !== "lanczos3";
+}
+
+export function drizzlePixfracFor(kernel: DrizzleKernel, pixfrac: number): number {
+  return drizzleKernelUsesPixfrac(kernel) ? pixfrac : DRIZZLE_PIXFRAC.max;
+}
+
 const DRIZZLE_FIXED_VALUES: Record<Exclude<RejectionParameter, "sigmaLow" | "sigmaHigh">, number> = {
   maxIterations: 5,
   winsorCutoff: 5,

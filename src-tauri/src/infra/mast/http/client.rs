@@ -20,6 +20,7 @@ use super::error::{MastError, MastResult};
 use super::models::HttpValidationError;
 use super::secret::SecretToken;
 use crate::core::mast::jpeg::{sniff, ImageKind, SNIFF_LEN};
+use crate::infra::net::http::host_matches;
 
 pub const DEFAULT_BASE_URL: &str = "https://mast.stsci.edu";
 pub const DEFAULT_JSON_CAP: u64 = 16 * 1024 * 1024;
@@ -104,18 +105,6 @@ impl RedirectAllowlist {
                 .as_ref()
                 .is_some_and(|(allowed, port)| *allowed == host && url.port_or_known_default() == Some(*port)),
             _ => false,
-        }
-    }
-}
-
-fn host_matches(pattern: &str, host: &str) -> bool {
-    match pattern.split_once('*') {
-        None => pattern == host,
-        Some((prefix, suffix)) => {
-            host.len() > prefix.len() + suffix.len()
-                && host.starts_with(prefix)
-                && host.ends_with(suffix)
-                && !host[prefix.len()..host.len() - suffix.len()].contains('.')
         }
     }
 }

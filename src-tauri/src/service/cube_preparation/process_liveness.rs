@@ -30,6 +30,26 @@ pub(crate) fn process_exists(_pid: u32) -> bool {
     true
 }
 
+#[cfg(windows)]
+pub(crate) fn host_name() -> Option<String> {
+    std::env::var("COMPUTERNAME").ok().filter(|name| !name.is_empty())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn host_name() -> Option<String> {
+    let mut buffer = [0u8; 256];
+    if unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } != 0 {
+        return None;
+    }
+    let end = buffer.iter().position(|byte| *byte == 0).unwrap_or(buffer.len());
+    Some(String::from_utf8_lossy(&buffer[..end]).into_owned()).filter(|name| !name.is_empty())
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+pub(crate) fn host_name() -> Option<String> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::process_exists;

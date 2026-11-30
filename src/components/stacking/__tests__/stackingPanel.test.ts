@@ -256,6 +256,31 @@ describe("StackingPanel Open in Files", () => {
   it("offers no Open in Files when the stack wrote no FITS", async () => {
     expect(named(await stacked({}), "Open in Files")).toBeUndefined();
   });
+
+  const alignmentLines = (tree: ReactNode) =>
+    nodes(nodes(tree).find((el) => el.props["data-testid"] === "stack-alignment")).filter((el) => el.type === "li").map((el) => textOf(el.props.children));
+
+  it("lists every frame's alignment with the star match count and residual of a star-based fit", async () => {
+    const tree = await stacked({
+      alignment: [
+        { path: "C:/wfpc2/502nmos.fits", method_used: "reference", confidence: null, included: true, matched_stars: null, inliers: null, residual_px: null },
+        { path: "C:/wfpc2/656nmos.fits", method_used: "affine", confidence: 0.9, included: true, matched_stars: 60, inliers: 41, residual_px: 0.1234 },
+        { path: "C:/wfpc2/673nmos.fits", method_used: "phase_correlation", confidence: 7.5, included: false, star_match_rejection: "too few stars matched", matched_stars: null, inliers: null, residual_px: null },
+      ],
+    });
+    expect(alignmentLines(tree)).toEqual([
+      "502nmos.fits: reference",
+      "656nmos.fits: affine, 41 of 60 stars, 0.12 px",
+      "673nmos.fits: phase correlation, left out: too few stars matched",
+    ]);
+  });
+
+  it("shows no alignment list for a stack that did not align", async () => {
+    const tree = await stacked({
+      alignment: FILES.map((f) => ({ path: f.path, method_used: "none", confidence: null, included: true })),
+    });
+    expect(nodes(tree).find((el) => el.props["data-testid"] === "stack-alignment")).toBeUndefined();
+  });
 });
 
 describe("StackingPanel stacked results", () => {

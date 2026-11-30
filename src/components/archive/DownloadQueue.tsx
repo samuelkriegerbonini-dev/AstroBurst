@@ -1,7 +1,7 @@
 import { useEffect, type KeyboardEvent } from "react";
 import { AlertTriangle, FolderOpen, X } from "lucide-react";
 import type { MastDownloadItem, MastError } from "../../shared/types/mast";
-import { ACTION_LABELS, discardable, downloadRoot, downloadStatusText, openableDownload, partialText, progressPercent } from "./logic/downloadView";
+import { ACTION_LABELS, discardable, downloadRoot, downloadStatusText, downloadVersionText, openableDownload, partialText, progressPercent } from "./logic/downloadView";
 import { rateOf, useDownloads } from "./state/downloadsStore";
 import { cancelDownload, discardDownload, openDownloaded, recoverDownload, revealDownload, setDrawerOpen, watchDownloads } from "./state/downloadsController";
 
@@ -24,6 +24,7 @@ function DownloadRow({ item, rate, onCancel, onAction, onOpen, onReveal, onDisca
   const active = item.state === "queued" || item.state === "downloading";
   const done = item.state === "done";
   const unverified = done && item.verified === false;
+  const versions = downloadVersionText(item);
   return (
     <li
       data-testid="mast-dl-item"
@@ -40,6 +41,11 @@ function DownloadRow({ item, rate, onCancel, onAction, onOpen, onReveal, onDisca
       <span className="ab-mast-dl-status" data-unverified={unverified ? "true" : undefined}>
         {downloadStatusText(item, rate)}
       </span>
+      {versions ? (
+        <span data-testid="mast-dl-versions" className="ab-mast-dl-status ab-mast-prow-version">
+          {versions}
+        </span>
+      ) : null}
       {share !== null ? (
         <div role="progressbar" aria-label={`${item.filename} progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={share} className="ab-mast-dl-progress">
           <span className="ab-mast-dl-progress-fill" style={{ width: `${share}%` }} />

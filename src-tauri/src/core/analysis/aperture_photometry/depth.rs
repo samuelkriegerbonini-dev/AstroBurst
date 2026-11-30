@@ -937,6 +937,31 @@ mod tests {
         assert_eq!(depth_over_draws(&image, None, &Array2::from_elem((601, 601), MASK_EXCLUDED), 10.0, 200, 1, DEPTH_DRAWS, 5.0, 5), None);
     }
 
+    fn relative_spread(values: &[f64]) -> f64 {
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        let variance = values.iter().map(|value| (value - mean).powi(2)).sum::<f64>() / (values.len() - 1) as f64;
+        variance.sqrt() / mean
+    }
+
+    #[test]
+    fn depth_limit_does_not_depend_on_the_seed_beyond_its_stated_error() {
+        let image = gaussian_noise(601, 601, 1.0, 11);
+        let mask = source_exclusion_mask(&image, None, None, 10.0, 3.0);
+        let runs: Vec<DepthDraws> = (1..=20u64)
+            .map(|seed| depth_over_draws(&image, None, &mask, 10.0, 500, seed, DEPTH_DRAWS, 5.0, 5).unwrap())
+            .collect();
+        let limits: Vec<f64> = runs.iter().map(|run| run.limit).collect();
+        let mean_limit = limits.iter().sum::<f64>() / limits.len() as f64;
+        let spread = relative_spread(&limits);
+        let single_mad_spread = relative_spread(&runs.iter().map(|run| run.first.sigma_empty).collect::<Vec<f64>>());
+        assert!(spread < 0.025, "seed-to-seed spread of the limit {spread} (one MAD draw: {single_mad_spread}), limits {limits:?}");
+        assert!(single_mad_spread > 0.025, "one MAD draw spreads by {single_mad_spread}: the sweep does not tell the estimators apart");
+        for (seed, run) in (1..=20u64).zip(&runs) {
+            let offset = (run.limit - mean_limit).abs() / mean_limit;
+            assert!(offset <= run.limit_rel_err, "seed {seed}: limit {} is {offset} from the mean {mean_limit}, stated error {}", run.limit, run.limit_rel_err);
+        }
+    }
+
     #[test]
     #[ignore = "needs ASTROBURST_SCIENCE_DATA_DIR: survey/L2/legacysurvey-0532m280-image-r.fits.fz, survey/L2/legacysurvey-0532m280-invvar-r.fits.fz"]
     fn real_legacy_l2_r_sums_at_the_oracle_positions_match_photutils() {

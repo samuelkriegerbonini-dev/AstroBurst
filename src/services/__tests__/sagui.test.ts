@@ -40,6 +40,15 @@ describe("SAGUI desktop command contract", () => {
     ]);
   });
 
+  it("sends the DQ policy to the cube check under the argument names of the command (PREPUI-07)", async () => {
+    await inspectSaguiInput("C:\\cube.fits", { dq_exclude_bits: 1, dq_exclude_by_table: { hst: 16383, jwst: 1 } });
+    await inspectSaguiInput("C:\\cube.fits", { dq_exclude_bits: 7 });
+    expect(mocks.invoke.mock.calls).toEqual([
+      ["inspect_sagui_input_cmd", { path: "C:\\cube.fits", dqExcludeBits: 1, dqExcludeByTable: { hst: 16383, jwst: 1 } }],
+      ["inspect_sagui_input_cmd", { path: "C:\\cube.fits", dqExcludeBits: 7, dqExcludeByTable: null }],
+    ]);
+  });
+
   it("cancels only the event of the current SAGUI run", async () => {
     const receive = vi.fn();
     await onSaguiProgress("job-2", receive);

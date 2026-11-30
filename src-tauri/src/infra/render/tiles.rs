@@ -7,6 +7,7 @@ use rayon::prelude::*;
 
 pub const MIN_TILE_SIZE: usize = 64;
 pub const MAX_TILE_SIZE: usize = 1024;
+pub const TILE_OVERLAP: usize = 1;
 
 #[derive(Debug, Clone)]
 pub struct TileParams {
@@ -34,10 +35,21 @@ pub struct TileLevel {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TilePyramid {
     pub tile_size: usize,
+    pub tile_overlap: usize,
     pub original_width: usize,
     pub original_height: usize,
     pub levels: Vec<TileLevel>,
     pub base_dir: String,
+}
+
+fn tile_span(index: usize, tile_size: usize, len: usize) -> (usize, usize) {
+    let start = (index * tile_size).saturating_sub(if index > 0 { TILE_OVERLAP } else { 0 });
+    let end = ((index + 1) * tile_size + TILE_OVERLAP).min(len);
+    (start, end.max(start))
+}
+
+fn tile_image_side(tile_size: usize) -> usize {
+    tile_size + 2 * TILE_OVERLAP
 }
 
 fn downsample_2x(data: &Array2<f32>) -> Array2<f32> {
@@ -84,10 +96,8 @@ fn render_tile(
     let (rows, cols) = data.dim();
     let src = data.as_slice().expect("contiguous");
 
-    let x_start = tile_x * tile_size;
-    let y_start = tile_y * tile_size;
-    let x_end = (x_start + tile_size).min(cols);
-    let y_end = (y_start + tile_size).min(rows);
+    let (x_start, x_end) = tile_span(tile_x, tile_size, cols);
+    let (y_start, y_end) = tile_span(tile_y, tile_size, rows);
 
     let tile_w = x_end - x_start;
     let tile_h = y_end - y_start;
@@ -99,11 +109,12 @@ fn render_tile(
     let range = if global_max > global_min { global_max - global_min } else { 1.0 };
     let inv_range = 255.0 / range;
 
-    let mut buf = vec![0u8; tile_size * tile_size];
+    let side = tile_image_side(tile_size);
+    let mut buf = vec![0u8; side * side];
 
     for dy in 0..tile_h {
         let src_row = (y_start + dy) * cols;
-        let dst_row = dy * tile_size;
+        let dst_row = dy * side;
         for dx in 0..tile_w {
             let v = src[src_row + x_start + dx];
             buf[dst_row + dx] = if v.is_finite() {
@@ -114,7 +125,7 @@ fn render_tile(
         }
     }
 
-    save_tile_mono(&buf, tile_size, output_path)
+    save_tile_mono(&buf, side, output_path)
 }
 
 fn save_tile_mono(buf: &[u8], tile_size: usize, output_path: &str) -> Result<()> {
@@ -219,6 +230,7 @@ pub fn generate_tile_pyramid(
 
     Ok(TilePyramid {
         tile_size,
+        tile_overlap: TILE_OVERLAP,
         original_width: orig_cols,
         original_height: orig_rows,
         levels,
@@ -240,10 +252,8 @@ fn render_tile_rgb_stf(
     fn_b: &(dyn Fn(f32) -> u8 + Send + Sync),
     output_path: &str,
 ) -> Result<()> {
-    let x_start = tile_x * tile_size;
-    let y_start = tile_y * tile_size;
-    let x_end = (x_start + tile_size).min(cols);
-    let y_end = (y_start + tile_size).min(rows);
+    let (x_start, x_end) = tile_span(tile_x, tile_size, cols);
+    let (y_start, y_end) = tile_span(tile_y, tile_size, rows);
 
     let tile_w = x_end - x_start;
     let tile_h = y_end - y_start;
@@ -252,11 +262,12 @@ fn render_tile_rgb_stf(
         return Ok(());
     }
 
-    let mut buf = vec![0u8; tile_size * tile_size * 3];
+    let side = tile_image_side(tile_size);
+    let mut buf = vec![0u8; side * side * 3];
 
     for dy in 0..tile_h {
         let src_row = (y_start + dy) * cols;
-        let dst_row = dy * tile_size;
+        let dst_row = dy * side;
         for dx in 0..tile_w {
             let si = src_row + x_start + dx;
             let di = (dst_row + dx) * 3;
@@ -266,7 +277,7 @@ fn render_tile_rgb_stf(
         }
     }
 
-    save_tile_rgb(&buf, tile_size, output_path)
+    save_tile_rgb(&buf, side, output_path)
 }
 
 fn save_tile_rgb(buf: &[u8], tile_size: usize, output_path: &str) -> Result<()> {
@@ -386,6 +397,7 @@ pub fn generate_tile_pyramid_rgb_stf(
 
     Ok(TilePyramid {
         tile_size,
+        tile_overlap: TILE_OVERLAP,
         original_width: orig_cols,
         original_height: orig_rows,
         levels,
@@ -522,5 +534,41 @@ mod tests {
         assert_eq!(tile.get_pixel(0, 0).0[0], 64);
         assert_eq!(tile.get_pixel(5, 3).0[0], 255);
         assert_eq!(tile.get_pixel(9, 7).0[0], 0);
+    }
+
+    fn column_plus_row_ramp() -> Array2<f32> {
+        Array2::from_shape_fn((128, 128), |(y, x)| (x + y) as f32 / 255.0)
+    }
+
+    fn luma_at(dir: &str, tile: &str, x: u32, y: u32) -> Option<u8> {
+        let image = image::open(format!("{dir}/1/{tile}.png")).unwrap().into_luma8();
+        image.get_pixel_checked(x, y).map(|p| p.0[0])
+    }
+
+    #[test]
+    fn deep_zoom_tiles_for_display_carry_one_pixel_of_each_neighbour() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().to_str().unwrap();
+        let pyramid = generate_tile_pyramid(&column_plus_row_ramp(), out, &TileParams { tile_size: 64 }).unwrap();
+        assert_eq!(serde_json::to_value(&pyramid).unwrap()["tile_overlap"], 1);
+        assert_eq!(luma_at(out, "1_0", 0, 0), Some(63), "tile 1 must start at column 63, one pixel before its own first column");
+        assert_eq!(luma_at(out, "1_0", 1, 0), Some(64));
+        assert_eq!(luma_at(out, "0_0", 64, 0), Some(64), "tile 0 must end with column 64 of its right neighbour");
+        assert_eq!(luma_at(out, "0_0", 0, 64), Some(64), "tile 0 must end with row 64 of the tile below");
+        assert_eq!(luma_at(out, "1_1", 0, 0), Some(126));
+    }
+
+    #[test]
+    fn rgb_deep_zoom_tiles_for_display_carry_one_pixel_of_each_neighbour() {
+        let data = column_plus_row_ramp();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().to_str().unwrap();
+        let to_u8 = |v: f32| (v * 255.0).round() as u8;
+        let pyramid = generate_tile_pyramid_rgb_stf(&data, &data, &data, out, &TileParams { tile_size: 64 }, to_u8, to_u8, to_u8).unwrap();
+        assert_eq!(serde_json::to_value(&pyramid).unwrap()["tile_overlap"], 1);
+        let tile = image::open(format!("{out}/1/1_1.png")).unwrap().into_rgb8();
+        assert_eq!(tile.get_pixel_checked(0, 0).map(|p| p.0), Some([126, 126, 126]));
+        let first = image::open(format!("{out}/1/0_0.png")).unwrap().into_rgb8();
+        assert_eq!(first.get_pixel_checked(64, 64).map(|p| p.0), Some([128, 128, 128]));
     }
 }

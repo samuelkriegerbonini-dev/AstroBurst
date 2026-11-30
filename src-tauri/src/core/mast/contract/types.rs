@@ -60,6 +60,8 @@ pub struct MissionCapabilities {
     pub search: bool,
     pub images: bool,
     pub products: bool,
+    #[serde(default)]
+    pub downloads: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +109,8 @@ pub struct MastMission {
     pub note: Option<String>,
     pub checked_on: String,
     pub filter_groups: Vec<MastFilterGroup>,
+    #[serde(default)]
+    pub downloads_note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -710,6 +714,8 @@ pub struct MastDownloadItem {
     pub error: Option<MastCmdError>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calibration: Option<MastCalibration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1104,6 +1110,7 @@ mod tests {
             action: Some(MastDownloadAction::Redownload),
             error: Some(MastCmdError::new(MastErrorCode::Stale, "MAST has a newer version of this file")),
             calibration: None,
+            part_bytes: None,
         };
         let value = serde_json::to_value(&item).unwrap();
         assert_eq!(value["requestId"], json!("dl1"));

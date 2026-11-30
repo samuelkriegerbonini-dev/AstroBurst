@@ -109,6 +109,8 @@ export interface ScaleLimits {
   symmetric: boolean;
   centre: number | null;
   notes: string[];
+  masked?: boolean;
+  dq_excluded?: number | null;
 }
 
 export interface ColormapLutResult {

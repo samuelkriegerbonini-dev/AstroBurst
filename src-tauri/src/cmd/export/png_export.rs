@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use ndarray::Array2;
+use ndarray::{s, Array2};
 use serde_json::{json, Value};
 
 use crate::cmd::common::{blocking_cmd, extract_image_resolved, try_extract_rgb_resolved};
@@ -114,6 +114,38 @@ fn png_planes_for(
     }
 }
 
+fn declares_top_down(header: &HduHeader) -> bool {
+    header
+        .get("ROWORDER")
+        .is_some_and(|v| v.trim().trim_matches('\'').trim().eq_ignore_ascii_case("TOP-DOWN"))
+}
+
+fn row_zero_at_the_bottom(requested: Option<&str>, header: Option<&HduHeader>) -> anyhow::Result<bool> {
+    match requested.map(str::trim) {
+        Some("bottom-up") => Ok(true),
+        Some("top-down") => Ok(false),
+        Some(other) => anyhow::bail!("row_order must be 'bottom-up' or 'top-down', got '{other}'"),
+        None => Ok(!header.is_some_and(declares_top_down)),
+    }
+}
+
+fn rows_shown(plane: Array2<f32>, bottom_up: bool) -> Array2<f32> {
+    if bottom_up {
+        let mut shown = Array2::<f32>::zeros(plane.raw_dim());
+        shown.assign(&plane.slice(s![..;-1, ..]));
+        shown
+    } else {
+        plane
+    }
+}
+
+fn rgb_rows_shown(
+    planes: (Array2<f32>, Array2<f32>, Array2<f32>),
+    bottom_up: bool,
+) -> (Array2<f32>, Array2<f32>, Array2<f32>) {
+    (rows_shown(planes.0, bottom_up), rows_shown(planes.1, bottom_up), rows_shown(planes.2, bottom_up))
+}
+
 pub(super) fn render_rgb_png(
     planes: (&Array2<f32>, &Array2<f32>, &Array2<f32>),
     depth: u8,
@@ -135,12 +167,13 @@ pub async fn export_png(
     shadow: Option<f64>,
     midtone: Option<f64>,
     highlight: Option<f64>,
+    row_order: Option<String>,
 ) -> Result<serde_json::Value, String> {
     blocking_cmd!({
         let t0 = Instant::now();
         let depth = bit_depth.unwrap_or(16);
         let do_stf = apply_stf_stretch.unwrap_or(false);
-        let checked = |name: &str, value: Option<f64>| if do_stf { validated_stf_value(name, value) } else { Ok(value) };
+        let checked =|name: &str, value: Option<f64>| if do_stf { validated_stf_value(name, value) } else { Ok(value) };
         let requested = StfParams {
             shadow: checked("shadow", shadow)?.unwrap_or(0.0),
             midtone: checked("midtone", midtone)?.unwrap_or(0.5),
@@ -149,6 +182,7 @@ pub async fn export_png(
         let inputs = [InputIdentity::of("input", &path)];
 
         if let Some(rgb) = try_extract_rgb_resolved(&path)? {
+            let bottom_up = row_zero_at_the_bottom(row_order.as_deref(), Some(&rgb.header))?;
             let shown_as_is = !do_stf && is_display_referred(Some(&rgb.header));
             let (r_out, g_out, b_out, applied) = if shown_as_is {
                 let (r, g, b) = planes_as_shown([&rgb.r, &rgb.g, &rgb.b], &IDENTITY_STF);
@@ -170,6 +204,7 @@ pub async fn export_png(
                     stf,
                 )
             };
+            let (r_out, g_out, b_out) = rgb_rows_shown((r_out, g_out, b_out), bottom_up);
 
             if depth == 16 {
                 render_rgb_16bit(&r_out, &g_out, &b_out, &output_path)?;
@@ -193,19 +228,23 @@ pub async fn export_png(
         }
 
         let resolved = extract_image_resolved(&path)?;
+        let bottom_up = row_zero_at_the_bottom(row_order.as_deref(), Some(&resolved.header))?;
 
         if do_stf {
             let stats = compute_image_stats(&resolved.arr);
-            let stretched = apply_stf_f32(&resolved.arr, &requested, &stats);
+            let stretched = rows_shown(apply_stf_f32(&resolved.arr, &requested, &stats), bottom_up);
             if depth == 16 {
                 render_stretched_16bit(&stretched, &output_path)?;
             } else {
                 render_stretched_8bit(&stretched, &output_path)?;
             }
-        } else if depth == 16 {
-            render_grayscale_16bit(&resolved.arr, &output_path)?;
         } else {
-            render_grayscale_hq(&resolved.arr, &output_path)?;
+            let shown = rows_shown(resolved.arr.clone(), bottom_up);
+            if depth == 16 {
+                render_grayscale_16bit(&shown, &output_path)?;
+            } else {
+                render_grayscale_hq(&shown, &output_path)?;
+            }
         }
         let stf = if do_stf { stf_json(&requested) } else { Value::Null };
         let parameters = json!({ "bit_depth": depth, "apply_stf": do_stf, "requested_stf": do_stf, "stf": stf });
@@ -264,11 +303,13 @@ pub async fn export_rgb_png(
     midtone_b: Option<f64>,
     highlight_b: Option<f64>,
     linked: Option<bool>,
+    row_order: Option<String>,
 ) -> Result<serde_json::Value, String> {
     blocking_cmd!({
         let t0 = Instant::now();
         let depth = bit_depth.unwrap_or(16);
         let do_stf = apply_stf_stretch.unwrap_or(false);
+        let requested_rows = row_order.as_deref();
         let stf = PngStf {
             apply: do_stf,
             channels: [
@@ -296,7 +337,8 @@ pub async fn export_rgb_png(
 
         if let Some(file) = rgb_file_export(paths)? {
             let identity = png_stf_for([file.header.as_ref()], &stf);
-            let (r_out, g_out, b_out) = png_planes_for([&file.r, &file.g, &file.b], identity, &stf);
+            let bottom_up = row_zero_at_the_bottom(requested_rows, file.header.as_ref())?;
+            let (r_out, g_out, b_out) = rgb_rows_shown(png_planes_for([&file.r, &file.g, &file.b], identity, &stf), bottom_up);
             render_rgb_png((&r_out, &g_out, &b_out), depth, &output_path)?;
             record.write_png_text(&output_path)?;
             return Ok(rgb_png_response(&output_path, depth, identity.is_none(), file.r.dim(), t0));
@@ -304,7 +346,10 @@ pub async fn export_rgb_png(
 
         if png_rgb_uses_composite(paths) {
             if let Some((tr, tg, tb)) = helpers::load_composite_toned().or_else(helpers::load_composite_stretched) {
-                render_rgb_png((tr.arr(), tg.arr(), tb.arr()), depth, &output_path)?;
+                let bottom_up = row_zero_at_the_bottom(requested_rows, tr.header())?;
+                let (r_out, g_out, b_out) =
+                    rgb_rows_shown((tr.arr().clone(), tg.arr().clone(), tb.arr().clone()), bottom_up);
+                render_rgb_png((&r_out, &g_out, &b_out), depth, &output_path)?;
                 record.write_png_text(&output_path)?;
                 return Ok(rgb_png_response(&output_path, depth, false, tr.arr().dim(), t0));
             }
@@ -314,8 +359,11 @@ pub async fn export_rgb_png(
             let cache_b = GLOBAL_IMAGE_CACHE.get(COMPOSITE_KEY_B);
 
             if let (Some(cr), Some(cg), Some(cb)) = (&cache_r, &cache_g, &cache_b) {
-                let (r_out, g_out, b_out) =
-                    png_rgb_planes([cr.arr(), cg.arr(), cb.arr()], [cr.stats(), cg.stats(), cb.stats()], &stf);
+                let bottom_up = row_zero_at_the_bottom(requested_rows, cr.header())?;
+                let (r_out, g_out, b_out) = rgb_rows_shown(
+                    png_rgb_planes([cr.arr(), cg.arr(), cb.arr()], [cr.stats(), cg.stats(), cb.stats()], &stf),
+                    bottom_up,
+                );
                 render_rgb_png((&r_out, &g_out, &b_out), depth, &output_path)?;
                 record.write_png_text(&output_path)?;
                 return Ok(rgb_png_response(&output_path, depth, do_stf, cr.arr().dim(), t0));
@@ -327,6 +375,7 @@ pub async fn export_rgb_png(
 
         let any_entry = r_entry.as_ref().or(g_entry.as_ref()).or(b_entry.as_ref())
             .ok_or_else(|| anyhow::anyhow!("At least one channel path required"))?;
+        let bottom_up = row_zero_at_the_bottom(requested_rows, any_entry.header.as_ref())?;
         let identity = png_stf_for([&r_entry, &g_entry, &b_entry].into_iter().flatten().map(|e| e.header.as_ref()), &stf);
         let rows = [&r_entry, &g_entry, &b_entry].iter().flat_map(|e| e.as_ref()).map(|e| e.arr.dim().0).max().unwrap_or(0);
         let cols = [&r_entry, &g_entry, &b_entry].iter().flat_map(|e| e.as_ref()).map(|e| e.arr.dim().1).max().unwrap_or(0);
@@ -336,7 +385,7 @@ pub async fn export_rgb_png(
             .map(|e| resample_to(e.map_or_else(|| Arc::clone(&zeros), |e| e.arr), (rows, cols)));
         let (ra, ga, ba) = (ra?, ga?, ba?);
 
-        let (r_out, g_out, b_out) = png_planes_for([&ra, &ga, &ba], identity, &stf);
+        let (r_out, g_out, b_out) = rgb_rows_shown(png_planes_for([&ra, &ga, &ba], identity, &stf), bottom_up);
         render_rgb_png((&r_out, &g_out, &b_out), depth, &output_path)?;
         record.write_png_text(&output_path)?;
         Ok(rgb_png_response(&output_path, depth, identity.is_none(), (rows, cols), t0))

@@ -9,6 +9,7 @@ use crate::infra::wcs_source::load_wcs;
 use crate::core::metadata::photcal::{missing_calibration_reason, PhotCal};
 use crate::infra::cache::ImageEntry;
 use crate::types::header::HduHeader;
+use crate::cmd::processing::HEADER_DENOISED;
 use crate::cmd::analysis::{DqMask, LayerReport, PhotometryPlanes, UserZeroPoint, dq_not_applied_warning, layer_report, no_data_exclusion, photometry_planes, resolve_dq_mask, uncalibrated_layer_reason, user_photcal};
 
 pub const PHOTOMETRY_SATURATED_FLAG: &str = "SATURATED";
@@ -126,9 +127,28 @@ pub(crate) fn photometry_context_with(
     })
 }
 
+pub const DENOISED_FLUX_BIAS_WARNING: &str =
+    "the wavelet thresholding biases aperture fluxes (from -12 to +14 percent on simulated point sources); measure fluxes on the image before denoising";
+
+fn is_denoised(header: &HduHeader) -> bool {
+    header
+        .get(HEADER_DENOISED)
+        .is_some_and(|value| value.trim().trim_matches('\'').trim().eq_ignore_ascii_case("T"))
+}
+
+pub(crate) fn processed_data_note(provenance: &str, header: &HduHeader) -> String {
+    let note = format!("photometry on processed data ({provenance})");
+    if is_denoised(header) {
+        format!("{note}: {DENOISED_FLUX_BIAS_WARNING}")
+    } else {
+        note
+    }
+}
+
 pub(crate) fn processed_data_warning(header: Option<&HduHeader>) -> Option<String> {
-    let provenance = header?.get(HEADER_PROCESSING_PROVENANCE)?;
-    Some(format!("photometry on processed data ({})", provenance.trim().trim_matches('\'').trim()))
+    let header = header?;
+    let provenance = header.get(HEADER_PROCESSING_PROVENANCE)?;
+    Some(processed_data_note(provenance.trim().trim_matches('\'').trim(), header))
 }
 
 pub(crate) fn pixel_units(header: Option<&HduHeader>) -> (Option<String>, Option<String>) {

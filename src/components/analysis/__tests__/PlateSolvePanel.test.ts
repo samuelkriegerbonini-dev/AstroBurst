@@ -579,7 +579,7 @@ describe("PlateSolvePanel local-first solve (M08)", () => {
     plateSolveMock.mockRejectedValueOnce(
       new TauriCommandError("plate_solve_cmd", NO_SOLUTION_TEXT, "local_no_solution", { canFallback: true, apiKeyStored: true }),
     );
-    expect(markupOf(await solveOnce())).toContain("Uploads this image to nova.astrometry.net with your API key; the solve runs there.");
+    expect(markupOf(await solveOnce())).toContain("Uploads only the pixels of this image plane to nova.astrometry.net, with no header and no other extension of the file (an image larger than 2048 px on a side is reduced first), together with your API key and the solve hints; the solve runs there.");
   });
 
   it("cancels the offline solve when the panel's deadline fires, and offers astrometry.net", async () => {
@@ -645,7 +645,7 @@ describe("PlateSolvePanel local-first solve (M08)", () => {
     expect(markup).toContain(NO_SOLUTION_TEXT);
     expect(markup).toContain("Best candidate: 14 of 120 predicted stars matched, RMS 6.27 px");
     expect(markup).toContain("add a deeper catalogue in Settings > Catalogs, such as a Siril Gaia DR3 extract");
-    expect(markup).toContain("Uploads this image to nova.astrometry.net with your API key; the solve runs there.");
+    expect(markup).toContain("Uploads only the pixels of this image plane to nova.astrometry.net, with no header and no other extension of the file (an image larger than 2048 px on a side is reduced first), together with your API key and the solve hints; the solve runs there.");
     expect(markup).toMatch(/<button[^>]*>[\s\S]*Try astrometry\.net<\/button>/);
     plateSolveMock.mockRejectedValueOnce(new Error("astrometry.net: job failed"));
     (fallbackBlock(failed)!.onFallback as () => void)();
@@ -1226,7 +1226,7 @@ describe("PlateSolvePanel Gaia DR3 refinement (C21)", () => {
     expect(button!.disabled).toBe(false);
     (button!.onClick as () => void)();
     await flush();
-    expect(writeWcsMock).toHaveBeenCalledWith("C:/data/m16.fits", TIE_CARDS, undefined, APPLIED_TIE.history, null);
+    expect(writeWcsMock).toHaveBeenCalledWith("C:/data/m16.fits", TIE_CARDS, undefined, APPLIED_TIE.history, null, null);
     expect(onWcsWritten).toHaveBeenCalledWith(WRITTEN);
   });
 
@@ -1237,7 +1237,7 @@ describe("PlateSolvePanel Gaia DR3 refinement (C21)", () => {
     expect(markup).toContain("9 &lt; 15 used pairs for rshift");
     (writeButton(show())!.onClick as () => void)();
     await flush();
-    expect(writeWcsMock).toHaveBeenCalledWith("C:/data/m16.fits", LOCAL_RESULT.wcs_cards, undefined, null, null);
+    expect(writeWcsMock).toHaveBeenCalledWith("C:/data/m16.fits", LOCAL_RESULT.wcs_cards, undefined, null, null, null);
   });
 
   it("lets a header-WCS frame write its refined WCS without a solve", async () => {
@@ -1317,7 +1317,7 @@ describe("PlateSolvePanel Gaia DR3 refinement (C21)", () => {
     expect(after!.disabled).toBe(false);
     (after!.onClick as () => void)();
     await flush();
-    expect(writeWcsMock).toHaveBeenCalledWith("C:/data/m16.fits", TIE_CARDS, undefined, APPLIED_TIE.history, null);
+    expect(writeWcsMock).toHaveBeenCalledWith("C:/data/m16.fits", TIE_CARDS, undefined, APPLIED_TIE.history, null, null);
     expect(markupOf(show())).not.toContain("Writing WCS...");
   });
 
@@ -1340,7 +1340,7 @@ describe("PlateSolvePanel Gaia DR3 refinement (C21)", () => {
     expect(markupOf(show())).not.toContain("Refined with Gaia DR3");
     (writeButton(show())!.onClick as () => void)();
     await flush();
-    expect(writeWcsMock).toHaveBeenCalledWith("C:/data/m16.fits", LOCAL_RESULT.wcs_cards, undefined, null, null);
+    expect(writeWcsMock).toHaveBeenCalledWith("C:/data/m16.fits", LOCAL_RESULT.wcs_cards, undefined, null, null, null);
   });
 
   it("shows the stage the refine reports while it runs and resets the progress once per refine", async () => {
@@ -1383,7 +1383,7 @@ describe("PlateSolvePanel Gaia DR3 refinement (C21)", () => {
     );
     (writeButton(show())!.onClick as () => void)();
     await flush();
-    expect(writeWcsMock).toHaveBeenCalledWith("C:/data/m16.fits", LOCAL_RESULT.wcs_cards, undefined, null, "tier1-gaia-siril");
+    expect(writeWcsMock).toHaveBeenCalledWith("C:/data/m16.fits", LOCAL_RESULT.wcs_cards, undefined, null, "tier1-gaia-siril", null);
   });
 
   it("credits nothing and passes no tier to Write WCS when the solve result carries no credit", async () => {
@@ -1394,8 +1394,24 @@ describe("PlateSolvePanel Gaia DR3 refinement (C21)", () => {
       expect(markupOf(await solveOnce()), catalog).not.toContain("data-solve-credit");
       (writeButton(show())!.onClick as () => void)();
       await flush();
-      expect(writeWcsMock, catalog).toHaveBeenCalledWith("C:/data/m16.fits", LOCAL_RESULT.wcs_cards, undefined, null, null);
+      expect(writeWcsMock, catalog).toHaveBeenCalledWith("C:/data/m16.fits", LOCAL_RESULT.wcs_cards, undefined, null, null, null);
     }
+  });
+
+  it("passes the epoch line of a solve on a catalogue without proper motions to Write WCS, and drops it once a Gaia DR3 tie replaces the solve", async () => {
+    const line = "Plate solved against tier1-2mass, star positions at J2000.0 without proper motions: the WCS is tied to the sky of J2000.0";
+    plateSolveMock.mockResolvedValue({ ...LOCAL_RESULT, catalog: "tier1-2mass", history: [line] });
+    await solveOnce();
+    (writeButton(show())!.onClick as () => void)();
+    await vi.waitFor(() => expect(writeWcsMock).toHaveBeenCalledTimes(1));
+    expect(writeWcsMock).toHaveBeenCalledWith("C:/data/m16.fits", LOCAL_RESULT.wcs_cards, undefined, null, null, [line]);
+
+    hooks.run.cells = [];
+    writeWcsMock.mockClear();
+    await refineOnce();
+    (writeButton(show())!.onClick as () => void)();
+    await vi.waitFor(() => expect(writeWcsMock).toHaveBeenCalledTimes(1));
+    expect(writeWcsMock).toHaveBeenCalledWith("C:/data/m16.fits", TIE_CARDS, undefined, APPLIED_TIE.history, null, null);
   });
 
   it("refuses a typed epoch outside 1900 to 2100 before anything goes online", async () => {

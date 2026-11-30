@@ -449,13 +449,13 @@ describe("download rows", () => {
 });
 
 describe("download requests", () => {
-  it("builds the item from a product and the row programme, with the URI only for HLSP", () => {
+  it("builds the item from a product and the row programme, with the URI MAST listed", () => {
     expect(downloadInput(product(), "2739")).toEqual({
       datasetId: "jw02739001001_02105_00001_nrca1",
       filename: CAL,
       program: "2739",
       sizeBytes: 117_573_120,
-      uri: null,
+      uri: `mast:JWST/product/${CAL}`,
       opensAs: "image",
       replace: false,
     });
@@ -513,14 +513,35 @@ describe("download requests", () => {
     expect(listDownloadRefusal([product()], roman)).toBe("Roman downloads are not offered: needs an authorized MAST token.");
   });
 
+  it("keeps the calibration versions when a stopped download is resumed or retried", () => {
+    const calibration = { calibrationSoftwareVersion: "0.19.1", crdsContext: "roman_0042.pmap", crdsSoftwareVersion: "12.1.4" };
+    expect(recoveryInput(item({ state: "cancelled", action: "resume", calibration }))).toMatchObject({ calibration });
+    expect(recoveryInput(item({ state: "error", action: "retry" }))).not.toHaveProperty("calibration");
+  });
+
+  it("shows the calibration and CRDS versions of the product on a finished download", () => {
+    const calibration = { calibrationSoftwareVersion: "0.19.1", crdsContext: "roman_0042.pmap", crdsSoftwareVersion: "12.1.4" };
+    const handlers = { onCancel: vi.fn(), onAction: vi.fn(), onOpen: vi.fn(), onReveal: vi.fn(), onClose: vi.fn() };
+    const finished = renderToStaticMarkup(createElement(DownloadQueueView, { items: [item({ state: "done", received: 10, total: 10, calibration })], ...handlers }));
+    expect(finished).toContain('data-testid="mast-dl-versions"');
+    expect(finished).toContain("calibration 0.19.1, CRDS roman_0042.pmap");
+    const running = renderToStaticMarkup(createElement(DownloadQueueView, { items: [item({ state: "downloading", received: 5, total: 10, calibration })], ...handlers }));
+    expect(running).not.toContain("mast-dl-versions");
+    const plain = renderToStaticMarkup(createElement(DownloadQueueView, { items: [item({ state: "done", received: 10, total: 10 })], ...handlers }));
+    expect(plain).not.toContain("mast-dl-versions");
+  });
+
   it("passes the calibration versions of a listed product on to the download engine", () => {
     const calibration = { calibrationSoftwareVersion: "0.19.1", crdsContext: "roman_0042.pmap", crdsSoftwareVersion: "12.1.4" };
     expect(downloadInput({ ...product(), calibration } as MastProduct, null)).toMatchObject({ calibration });
     expect(downloadInput(product(), null)).not.toHaveProperty("calibration");
   });
 
-  it("sends the listed MAST URI when it is not the plain product form", () => {
-    expect(downloadInput(product(), "2739").uri).toBeNull();
+  it("sends the listed MAST URI whenever MAST gives one, Roman products included", () => {
+    expect(downloadInput(product(), "2739").uri).toBe(`mast:JWST/product/${CAL}`);
+    const roman = product({ datasetId: "r0000101001001001001_0001_wfi01", filename: "r0000101001001001001_0001_wfi01_cal.asdf", mastUri: "mast:ROMAN/product/r0000101001001001001_0001_wfi01_cal.asdf" });
+    expect(downloadInput(roman, "1").uri).toBe("mast:ROMAN/product/r0000101001001001001_0001_wfi01_cal.asdf");
+    expect(downloadInput(product({ mastUri: "" }), null).uri).toBeNull();
     const lwp = product({ datasetId: "lwp01232", filename: "lwp01232.elbll.gz", mastUri: "mast:IUE/url/pub/iue/data/lwp/01000/lwp01232.elbll.gz" });
     expect(downloadInput(lwp, null).uri).toBe("mast:IUE/url/pub/iue/data/lwp/01000/lwp01232.elbll.gz");
     const classy = product({ mastUri: "mast:HLSP/classy/j0021+0052/hlsp_classy_hst_cos_j0021+0052_multi_v1_coadded.fits" });

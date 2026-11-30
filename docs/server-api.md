@@ -2,7 +2,7 @@
 
 The headless server (`astroburst-server`), its v1 and v2 APIs and the async Python client were contributed by [Jae-Joon Lee](https://github.com/leejjoon) (@leejjoon). His files carry his attribution line and keep it.
 
-This file is the reference for every route the server registers today, v1 and v2. [`src-tauri/SERVER.md`](../src-tauri/SERVER.md) is the contributor's original v1 guide and stays as he wrote it; where the two differ, this file follows the current code. A test, `src-tauri/src/server/route_docs.rs`, fails when this file and the routers disagree (`src-tauri/src/server/router.rs` and the science router it merges, `src-tauri/src/server/science/mod.rs`; any other merged, nested or service router is reported as unreadable): a registered route without a `METHOD /path` heading or a row in the route index, a heading or row for a route that is not registered, or a wrong route count. It also checks a few limits stated here (the drizzle clamps, the body limit, `HEAD` on the job stream) against the code. Example values in the JSON blocks are illustrative, not measurements.
+This file is the reference for every route the server registers today, v1 and v2. [`src-tauri/SERVER.md`](../src-tauri/SERVER.md) is the contributor's original v1 guide and stays as he wrote it; where the two differ, this file follows the current code. A test, `src-tauri/src/server/api_docs/route_docs.rs`, fails when this file and the routers disagree (`src-tauri/src/server/app/router.rs` and the science router it merges, `src-tauri/src/server/science/routing/routes.rs`; any other merged, nested or service router is reported as unreadable): a registered route without a `METHOD /path` heading or a row in the route index, a heading or row for a route that is not registered, or a wrong route count. It also checks a few limits stated here (the drizzle clamps, the body limit, `HEAD` on the job stream) against the code. Example values in the JSON blocks are illustrative, not measurements.
 
 ## Contents
 
@@ -57,16 +57,9 @@ cargo build --profile release-server \
   --features server,astrometry-net,asdf-full,vizier,mast
 ```
 
-The contributor's original command (`src-tauri/SERVER.md`) stays valid; it leaves out `mast` and uses `--release`:
+Do not build the server with `--release`. That profile is the desktop's, with `panic = "abort"`: a panic in a job or a request ends the whole process and every session. A server built that way says so at start-up with a `WARN` line ("this server was built with panic = \"abort\" ..."). The contributor's original feature set (`src-tauri/SERVER.md`, without `mast`) builds the same way with `--profile release-server --no-default-features --features server,astrometry-net,asdf-full,vizier`.
 
-```bash
-cd src-tauri
-cargo build --release \
-  --no-default-features \
-  --features server,astrometry-net,asdf-full,vizier
-```
-
-The binary is `target/release-server/astroburst-server` (`target/release/` with `--release`; `astroburst-server.exe` on Windows). For development: `cargo run --bin astroburst-server --no-default-features --features server,astrometry-net,asdf-full,vizier,mast`.
+The binary is `target/release-server/astroburst-server` (`astroburst-server.exe` on Windows). For development: `cargo run --bin astroburst-server --no-default-features --features server,astrometry-net,asdf-full,vizier,mast`.
 
 | Feature | Effect on the server |
 |---|---|
@@ -90,12 +83,12 @@ Remote use: keep the default loopback bind on the machine that holds the data an
 
 Notes:
 
-- The `release-server` profile (`src-tauri/Cargo.toml`) is the desktop's `release` profile with `panic = "unwind"`, so the job runner's panic guard (section 6) works in that build: a panicking job ends with an `error` event and the server keeps running. The `release` profile, which the desktop app ships with, sets `panic = "abort"`; a server built with `--release` ends the whole process on a panic inside a job.
+- The `release-server` profile (`src-tauri/Cargo.toml`) is the desktop's `release` profile with `panic = "unwind"`, so the job runner's panic guard (section 6) works in that build: a panicking job ends with an `error` event and the server keeps running. The `release` profile, which the desktop app ships with, sets `panic = "abort"`; a server built with `--release` ends the whole process on a panic inside a job, and logs a warning at start-up that says so.
 - At start-up the server creates the Gaia catalogue cache folder (`ASTROBURST_CATALOG_CACHE_DIR`, section 3) if it does not exist.
 
 ## 3. Configuration
 
-All settings are environment variables. An invalid server setting prints `WARN: <VARIABLE>=<value> is invalid (...); using default ...` on standard error and falls back to the default; the server never refuses to start because of one (`server/config.rs`).
+All settings are environment variables. An invalid server setting prints `WARN: <VARIABLE>=<value> is invalid (...); using default ...` on standard error and falls back to the default; the server never refuses to start because of one (`server/app/config.rs`).
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -108,14 +101,14 @@ All settings are environment variables. An invalid server setting prints `WARN: 
 | `ASTROBURST_CLEANUP_INTERVAL` | `60` | Seconds between idle-session sweeps; values below 1 become 1 |
 | `ASTROBURST_LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`; `RUST_LOG` wins when set |
 
-Guard and path roots (section 4). The token, the `Host` check and the roots of the file paths that requests send (`fits/open`, `/v2/open`, the v1 stack, drizzle and pipeline jobs and cube preparation recipes) take effect when `ASTROBURST_BIND` is not a loopback address; on a loopback bind those stay open as before and the server only logs a warning when `ASTROBURST_TOKEN` is set. `GET /v2/fs` and `GET /v2/sessions/:sid/planes` keep to the roots on every bind. An empty value counts as unset.
+Guard and path roots (section 4). The `Host` check and the `Origin` check run on every bind. The token and the roots of the file paths that requests send (`fits/open`, `/v2/open`, the v1 stack, drizzle and pipeline jobs, the v2 stack, drizzle and pipeline jobs and cube preparation recipes) take effect when `ASTROBURST_BIND` is not a loopback address; on a loopback bind those stay open and the server only logs a warning when `ASTROBURST_TOKEN` is set. `GET /v2/fs` and `GET /v2/sessions/:sid/planes` keep to the roots on every bind. An empty value counts as unset.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `ASTROBURST_TOKEN` | none | Bearer token every request must carry (`Authorization: Bearer <token>`); without it a non-loopback bind answers every request with `503 guard_unconfigured` |
-| `ASTROBURST_ALLOWED_HOSTS` | none | Comma-separated host names or addresses (a port is ignored, IPv6 in brackets or bare) that the `Host` header may name, besides `localhost`, `127.0.0.1`, `[::1]` and the bind address; an entry that is not a host name is logged and ignored |
-| `ASTROBURST_SERVER_ROOT` | the working directory | Path root: on a non-loopback bind `fits/open`, `/v2/open`, the v1 stack, drizzle and pipeline jobs and cube preparation recipes accept only files under a root; the relative paths of a cube preparation recipe are read from this folder; on every bind `GET /v2/fs` lists only folders under a root (this one by default) and `GET /v2/sessions/:sid/planes` reads only source files under a root. A value that is not an existing folder is logged at start-up and is then not a root, with no fallback to the working directory: until it is fixed, paths are accepted only under `ASTROBURST_OUTPUT_ROOT` or `ASTROBURST_MAST_DOWNLOAD_DIR` when those name existing folders, and nowhere when they do not. Not to be confused with `ASTROBURST_DATA_DIR`, the app data folder |
-| `ASTROBURST_OUTPUT_ROOT` | `<ASTROBURST_SERVER_ROOT>/out` | Second path root: each cube preparation job writes its folder here (the first job creates it), and the planned routes will write their products here; a root only once the folder exists |
+| `ASTROBURST_ALLOWED_HOSTS` | none | Comma-separated host names or addresses (a port is ignored, IPv6 in brackets or bare) that the `Host` and `Origin` headers may name, besides `localhost`, `127.0.0.1`, `[::1]` and the bind address; an entry that is not a host name is logged and ignored |
+| `ASTROBURST_SERVER_ROOT` | the working directory | Path root: on a non-loopback bind `fits/open`, `/v2/open`, the v1 and v2 stack, drizzle and pipeline jobs and cube preparation recipes accept only files under a root; the relative paths of a cube preparation recipe are read from this folder; on every bind `GET /v2/fs` lists only folders under a root (this one by default) and `GET /v2/sessions/:sid/planes` reads only source files under a root. A value that is not an existing folder is logged at start-up and is then not a root, with no fallback to the working directory: until it is fixed, paths are accepted only under `ASTROBURST_OUTPUT_ROOT` or `ASTROBURST_MAST_DOWNLOAD_DIR` when those name existing folders, and nowhere when they do not. Not to be confused with `ASTROBURST_DATA_DIR`, the app data folder |
+| `ASTROBURST_OUTPUT_ROOT` | `<ASTROBURST_SERVER_ROOT>/out` | Second path root: each cube preparation job and each v2 stack, drizzle and pipeline job writes its folder here (the first job creates it), and the planned routes will write their products here; a root only once the folder exists |
 | `ASTROBURST_MAST_DOWNLOAD_DIR` | `<ASTROBURST_SERVER_ROOT>/mast` | Third path root, for the planned MAST downloads (`mast` builds only); a root only once the folder exists |
 | `ASTROBURST_MAST_TOKEN` | none | Read by `mast` builds for the planned MAST routes (section 13); no route uses it yet, `GET /v2/capabilities` reports only whether it is set, and it is never printed |
 
@@ -146,14 +139,17 @@ ASTROBURST_SESSION_MAX=2 ASTROBURST_SESSION_TTL=300 ASTROBURST_LOG_LEVEL=debug .
 
 ## 4. Security
 
-Read this before exposing the server to anything but your own machine. The guard is one layer in front of every route, v1 and v2 (`server/science/guard.rs`).
+Read this before exposing the server to anything but your own machine. The guard is one layer in front of every route, v1 and v2 (`server/science/access/guard.rs`).
 
-- **Loopback bind** (the default, `127.0.0.1:8080`, or any `127.x` or `::1` address): open as before. No token, no `Host` check, and the `path` and `paths` fields are not confined: any file the server process can read can be opened or stacked. Without the `Host` check a web page that rebinds its own DNS name to `127.0.0.1` can reach a loopback server from the browser of the same machine; do not keep the server running while browsing untrusted sites.
+- **Loopback bind** (the default, `127.0.0.1:8080`, or any `127.x` or `::1` address): no token, and the `path` and `paths` fields are not confined: any file the server process can read can be opened or stacked. Two checks run for every route, `/health` included:
+  1. The `Host` header (and the authority of an absolute request URI) must name `localhost`, `127.0.0.1`, `[::1]` or the bind address, with the port the server is bound to or no port, or an entry of `ASTROBURST_ALLOWED_HOSTS` (any port); anything else is `421 host_not_allowed`. A request without a `Host` header is accepted, so local clients that send none keep working. Every browser sends one, so a web page that rebinds its own DNS name to `127.0.0.1` (`Host: evil.example:8080`) is refused.
+  2. An `Origin` header, when present, must be `http://` or `https://` with one of the host names of item 1 and the bound port (the scheme's default port, 80 or 443, when none is written), or a host of `ASTROBURST_ALLOWED_HOSTS`; anything else, `null` included, is `403 origin_not_allowed`. This stops a page of another site, or one served from another local port, from creating sessions with a plain cross-site form post. Clients that are not browsers send no `Origin` and are not affected.
 - **Any other bind** (for example `0.0.0.0:8080`), checked in this order for every route, `/health` included:
   1. `ASTROBURST_TOKEN` must be set, else every request answers `503 guard_unconfigured`.
   2. The `Host` header (and the authority of an absolute request URI) must name `localhost`, `127.0.0.1`, `[::1]`, the bind address or an entry of `ASTROBURST_ALLOWED_HOSTS`; a missing or foreign `Host` is `421 host_not_allowed`. This also blocks DNS rebinding.
-  3. `Authorization: Bearer <token>` must match `ASTROBURST_TOKEN` (the scheme is case-insensitive; both tokens are compared as SHA-256 digests in constant time, so the timing reveals neither the token nor its length), else `401 unauthorized` with `WWW-Authenticate: Bearer`.
-  4. Every file path a request sends must resolve inside a path root: `ASTROBURST_SERVER_ROOT`, `ASTROBURST_OUTPUT_ROOT` and, in `mast` builds, `ASTROBURST_MAST_DOWNLOAD_DIR`. That is the `path` of `POST /sessions/:sid/fits/open` and `POST /v2/sessions/:sid/open`, the `paths` of `POST /sessions/:sid/stacking/stack` and `.../stacking/drizzle`, each channel's `paths` and the `bias_paths`, `dark_paths`, `flat_paths` and `flat_dark_paths` of `.../pipeline/run`, and every path of a cube preparation recipe (each input `path`, a crop `region_file`, the PSF `files` and an empirical `data_dir`, then the image and star file an empirical PSF finds in that folder) once its relative paths are read from `ASTROBURST_SERVER_ROOT`. One path outside refuses the whole request before any other field is checked and before a job slot is taken. The path is resolved by the file system before the comparison, so `..`, symbolic links, Windows junctions, `\\?\` drive prefixes and drive-relative forms all end where the file really is; a path that resolves outside every root, or cannot be resolved, is `403 path_outside_root`. A missing file inside a root keeps its `404`. The message names the path that was sent, never a root. On Windows a path that names another machine or a device is refused before the file system is asked, so the server never contacts the host it names: `\\server\share` and `//server/share`, `\\?\UNC\...`, `\\.\...`, `\??\...`, a `\\?\` form other than a drive letter, and any other path that starts with two separators. The one exception is a path on the network share (`\\server\share`, compared without regard to case) of a root that itself lies on that share; a UNC path to a folder that is also a local root is refused.
+  3. An `Origin` header, when present, must name one of the hosts of item 2 (any port), with scheme `http` or `https`, else `403 origin_not_allowed`.
+  4. `Authorization: Bearer <token>` must match `ASTROBURST_TOKEN` (the scheme is case-insensitive; both tokens are compared as SHA-256 digests in constant time, so the timing reveals neither the token nor its length), else `401 unauthorized` with `WWW-Authenticate: Bearer`.
+  5. Every file path a request sends must resolve inside a path root: `ASTROBURST_SERVER_ROOT`, `ASTROBURST_OUTPUT_ROOT` and, in `mast` builds, `ASTROBURST_MAST_DOWNLOAD_DIR`. That is the `path` of `POST /sessions/:sid/fits/open` and `POST /v2/sessions/:sid/open`, the `paths` of `POST /sessions/:sid/stacking/stack` and `.../stacking/drizzle`, each channel's `paths` and the `bias_paths`, `dark_paths`, `flat_paths` and `flat_dark_paths` of `.../pipeline/run`, the `paths`, channel `paths` and calibration lists of the v2 stack, drizzle and pipeline jobs (section 11.11), and every path of a cube preparation recipe (each input `path`, a crop `region_file`, the PSF `files` and an empirical `data_dir`, then the image and star file an empirical PSF finds in that folder) once its relative paths are read from `ASTROBURST_SERVER_ROOT`. One path outside refuses the whole request before any other field is checked and before a job slot is taken. The path is resolved by the file system before the comparison, so `..`, symbolic links, Windows junctions, `\\?\` drive prefixes and drive-relative forms all end where the file really is; a plane fragment (`#hdu=N`, `#array=key` or `#hdu=N&plane=M`) is checked both as sent and without the fragment, so the file the loader opens after stripping it is the file that was checked; a path that resolves outside every root, or cannot be resolved, is `403 path_outside_root`. A missing file inside a root keeps its `404`. The message names the path that was sent, never a root. On Windows a path that names another machine or a device is refused before the file system is asked, so the server never contacts the host it names: `\\server\share` and `//server/share`, `\\?\UNC\...`, `\\.\...`, `\??\...`, a `\\?\` form other than a drive letter, and any other path that starts with two separators. The one exception is a path on the network share (`\\server\share`, compared without regard to case) of a root that itself lies on that share; a UNC path to a folder that is also a local root is refused.
 - **Every bind, loopback included:** `GET /v2/fs` lists only a folder that resolves inside a path root, and `GET /v2/sessions/:sid/planes` reads only a ref whose source file resolves inside one; anything else is `403 path_outside_root`, checked the same way as above. On a loopback bind a file outside the roots can still be opened, but `/planes` refuses it.
 - Not checked again on any bind: `POST /v2/sessions/:sid/hdu`, which re-opens the source file of a ref that was already opened, and `GET /v2/sessions/:sid/images/:ref/fits`, which writes the pixels the session already holds and reads the ERR and DQ planes from that same source file. On a non-loopback bind that file passed the check above when it was opened, and v1 job results come only from checked paths.
 - Error bodies and logs never contain a token.
@@ -168,7 +164,7 @@ Read this before exposing the server to anything but your own machine. The guard
 
 - `POST /sessions` and `POST /v2/sessions` create a session (the same handler) and answer `201` with `{"session_id": "<uuid>"}`, or `503 service_unavailable` when `ASTROBURST_SESSION_MAX` sessions exist.
 - Every session-scoped request refreshes the session's last-access time; `POST /v2/sessions/:sid/keepalive` does only that. A request to an unknown session is `404 not_found`.
-- A sweep every `ASTROBURST_CLEANUP_INTERVAL` seconds removes sessions idle for longer than `ASTROBURST_SESSION_TTL`. A session with an active job is never evicted, including a cancelled job whose worker has not exited yet (`server/session.rs`, `server/job.rs`).
+- A sweep every `ASTROBURST_CLEANUP_INTERVAL` seconds removes sessions idle for longer than `ASTROBURST_SESSION_TTL`. A session with an active job is never evicted, including a cancelled job whose worker has not exited yet (`server/app/session.rs`, `server/app/job.rs`).
 - `DELETE /v2/sessions/:sid` removes the session at once and cancels its jobs. There is no v1 delete route.
 
 **Image cache.** Each session has an LRU cache bounded by `ASTROBURST_CACHE_MAX_ENTRIES` and `ASTROBURST_CACHE_MAX_BYTES`. An evicted image is gone; the v2 metadata of evicted refs is dropped the next time the session or its image list is read. `DELETE /v2/sessions/:sid/images/:ref` frees one image at once.
@@ -188,7 +184,7 @@ Read this before exposing the server to anything but your own machine. The guard
 
 ## 6. Jobs
 
-Stack, drizzle and pipeline (v1), synthetic data (`POST /v2/sessions/:sid/synth`, section 11.9) and cube preparation (`POST /v2/sessions/:sid/cubeprep/jobs`, section 11.10) run as background jobs. The request is validated first (names, numbers, weights and the one-shot-colour check where it applies); then a slot of the server-wide job pool (`ASTROBURST_JOBS_MAX`) is taken, and if none is free the answer is `429 too_many_requests` (`job queue full (max N concurrent)`). The pipeline inspects its frames after taking the slot, so a full pool answers `429` before the frames are read, and a refused frame set releases the slot at once. An accepted job answers `202` with its `job_id`.
+Stack, drizzle and pipeline (v1 and v2, section 11.11), synthetic data (`POST /v2/sessions/:sid/synth`, section 11.9) and cube preparation (`POST /v2/sessions/:sid/cubeprep/jobs`, section 11.10) run as background jobs. The request is validated first (names, numbers, weights and the one-shot-colour check where it applies); then a slot of the server-wide job pool (`ASTROBURST_JOBS_MAX`) is taken, and if none is free the answer is `429 too_many_requests` (`job queue full (max N concurrent)`). The pipeline inspects its frames after taking the slot, so a full pool answers `429` before the frames are read, and a refused frame set releases the slot at once. An accepted job answers `202` with its `job_id`.
 
 The routes below serve every job of the session, whichever route started it, and each of the three v1 job routes has a v2 alias under `/v2/sessions/:sid/jobs/:jid` with the same handler. An unknown job is `404 not_found` with the message `job <jid> not found`. Job records end with their session, and a session keeps at most 256 finished jobs: when a v2 job finishes, and on every `GET .../outcome`, the server drops the oldest finished jobs of each session beyond the newest 256 (by completion time) together with their outcomes. A running job is never dropped. Without v2 jobs or outcome reads nothing is dropped.
 
@@ -204,7 +200,7 @@ Status snapshot (`server/handlers/jobs.rs`):
 
 ### DELETE /sessions/:sid/jobs/:jid
 
-Cancels the job and answers `200` with the status snapshot. The job is marked `cancelled` at once and the terminal `cancelled` event is sent. The worker stops at its next cancellation check; its pool slot is released only when it exits, so a new job can briefly get `429` right after a cancel. A cancel after the job finished, or while its result is being stored, changes nothing and returns the current snapshot (`server/job.rs`).
+Cancels the job and answers `200` with the status snapshot. The job is marked `cancelled` at once and the terminal `cancelled` event is sent. The worker stops at its next cancellation check; its pool slot is released only when it exits, so a new job can briefly get `429` right after a cancel. A cancel after the job finished, or while its result is being stored, changes nothing and returns the current snapshot (`server/app/job.rs`).
 
 ### GET /sessions/:sid/jobs/:jid/stream
 
@@ -230,7 +226,7 @@ Every job ends with exactly one terminal event (`complete`, `error` or `cancelle
 
 ### GET /v2/sessions/:sid/jobs/:jid
 
-Same handler as `GET /sessions/:sid/jobs/:jid`, the same status snapshot (`server/science/mod.rs` registers the alias).
+Same handler as `GET /sessions/:sid/jobs/:jid`, the same status snapshot (`server/science/routing/routes.rs` registers the alias).
 
 ### DELETE /v2/sessions/:sid/jobs/:jid
 
@@ -242,7 +238,7 @@ Same handler as `GET /sessions/:sid/jobs/:jid/stream`, with the same events. The
 
 ### GET /v2/sessions/:sid/jobs/:jid/outcome
 
-What a v2 job produced (`server/science/outcome.rs`). Example for a finished `synth` job:
+What a v2 job produced (`server/science/job_runs/outcome.rs`). Example for a finished `synth` job:
 
 ```json
 {
@@ -264,7 +260,7 @@ What a v2 job produced (`server/science/outcome.rs`). Example for a finished `sy
 
 ## 7. Errors
 
-Every error from a handler uses one envelope (`server/error.rs`); successful responses have no envelope.
+Every error from a handler uses one envelope (`server/http_layer/error.rs`); successful responses have no envelope.
 
 ```json
 { "success": false, "error": { "code": "wcs_required", "message": "image img_0 has no usable WCS: ...", "hint": "the header must carry a valid WCS (CTYPE/CRPIX/CRVAL/CD...)" } }
@@ -279,12 +275,13 @@ Every error from a handler uses one envelope (`server/error.rs`); successful res
 | 400 | `not_implemented` | `render_png: true` on `/v2/sessions/:sid/histogram` |
 | 400 | `derived_ref_unsupported` | `/planes` on a ref that was not opened from a file (a cutout, binned image, job product or v1 slot) |
 | 401 | `unauthorized` | Non-loopback bind: missing or wrong `Authorization: Bearer` token (section 4); the answer carries `WWW-Authenticate: Bearer` |
-| 403 | `path_outside_root` | Non-loopback bind: a `path` of `fits/open` or `/v2/open`, or a path of a v1 stack, drizzle or pipeline body or of a cube preparation recipe, that resolves outside every path root; any bind: a `dir` of `/v2/fs`, or the source file of a ref given to `/planes`, outside every root; on Windows also a path that names another machine or a device (section 4) |
+| 403 | `path_outside_root` | Non-loopback bind: a `path` of `fits/open` or `/v2/open`, or a path of a v1 or v2 stack, drizzle or pipeline body or of a cube preparation recipe, that resolves outside every path root; any bind: a `dir` of `/v2/fs`, or the source file of a ref given to `/planes`, outside every root; on Windows also a path that names another machine or a device (section 4) |
 | 400 | `recipe_version_unsupported`, `unknown_step`, `unknown_parameter`, `filter_duplicate`, `recipe_invalid` | A cube preparation recipe refused (section 11.10) |
 | 404 | `not_found` | Session, slot, ref, job, folder or file does not exist |
 | 404 | `file_not_found` | A file or folder that a cube preparation recipe names does not exist |
 | 409 | `conflict` | Second SSE subscriber for a job |
-| 421 | `host_not_allowed` | Non-loopback bind: missing or foreign `Host` header (section 4) |
+| 421 | `host_not_allowed` | Missing (non-loopback bind) or foreign `Host` header (section 4) |
+| 403 | `origin_not_allowed` | An `Origin` header names a page this server does not answer to (section 4) |
 | 429 | `too_many_requests` | Job pool full |
 | 503 | `service_unavailable` | Session cap reached |
 | 503 | `guard_unconfigured` | Non-loopback bind without `ASTROBURST_TOKEN` (section 4) |
@@ -296,7 +293,7 @@ The guard's refusals (`401`, `403`, `421` and `503 guard_unconfigured`, section 
 
 ## 8. Route index
 
-45 method and path pairs (`server/router.rs` and the science router it merges, `server/science/mod.rs`). `GET /v2/capabilities` lists the same pairs in the same order.
+48 method and path pairs (`server/app/router.rs` and the science router it merges, `server/science/routing/routes.rs`). `GET /v2/capabilities` lists the same pairs in the same order.
 
 | # | Method | Path | Answer | Section |
 |---|---|---|---|---|
@@ -345,12 +342,15 @@ The guard's refusals (`401`, `403`, `421` and `503 guard_unconfigured`, section 
 | 43 | POST | [`/v2/sessions/:sid/synth`](#post-v2sessionssidsynth) | 202 job | 11.9 |
 | 44 | GET | [`/v2/cubeprep/filters`](#get-v2cubeprepfilters) | JSON | 11.10 |
 | 45 | POST | [`/v2/sessions/:sid/cubeprep/jobs`](#post-v2sessionssidcubeprepjobs) | 202 job | 11.10 |
+| 46 | POST | [`/v2/sessions/:sid/stack/jobs`](#post-v2sessionssidstackjobs) | 202 job | 11.11 |
+| 47 | POST | [`/v2/sessions/:sid/drizzle/jobs`](#post-v2sessionssiddrizzlejobs) | 202 job | 11.11 |
+| 48 | POST | [`/v2/sessions/:sid/pipeline/jobs`](#post-v2sessionssidpipelinejobs) | 202 job | 11.11 |
 
 ## 9. Service routes
 
 ### GET /health
 
-No session needed (`server/router.rs`).
+No session needed (`server/app/router.rs`).
 
 ```json
 { "status": "ok", "version": "0.8.0", "sessions_active": 2, "sessions_total": 17 }
@@ -360,7 +360,7 @@ No session needed (`server/router.rs`).
 
 ### GET /v2/capabilities
 
-What this server offers (`server/science/capabilities.rs`). No session needed.
+What this server offers (`server/science/endpoints/capabilities.rs`). No session needed.
 
 ```json
 {
@@ -379,6 +379,8 @@ What this server offers (`server/science/capabilities.rs`). No session needed.
 - The offline catalogue status is not reported: no route reads a catalogue yet.
 
 ## 10. v1 routes
+
+The v1 routes are legacy: they keep answering for existing clients and get security fixes only (the guard of section 4 applies to them), no new behaviour. New clients use the v2 routes of section 11. `POST /sessions/:sid/image/stf` and `POST /sessions/:sid/image/viewport` have no v2 equivalent yet.
 
 ### 10.1 Sessions
 
@@ -471,7 +473,9 @@ Render a pixel crop.
 
 ### 10.4 Stacking and pipeline
 
-These three routes start a job (section 6) and answer `202`. Their inputs are FITS files on the server (`.gz` accepted, `path#hdu=<n>` selects an extension); ASDF and ZIP inputs are not read by the job routes. On a non-loopback bind every path of the body must resolve inside a path root; one path outside answers `403 path_outside_root` before any other field is checked (section 4). Their results are stored in the session cache without a FITS header and without the per-frame alignment report; the planned v2 routes of group G6 return both.
+These three routes start a job (section 6) and answer `202`. Their inputs are FITS files on the server (`.gz` accepted, `path#hdu=<n>` selects an extension); ASDF and ZIP inputs are not read by the job routes. On a non-loopback bind every path of the body must resolve inside a path root; one path outside answers `403 path_outside_root` before any other field is checked (section 4). Their results are stored in the session cache without a FITS header and without the per-frame alignment report.
+
+**Legacy.** These three routes are kept as they are for existing clients and get security fixes only, no new behaviour. New clients use the v2 routes of section 11.11, which run the desktop's own Stack, Drizzle and Pipeline and return the FITS product, its header cards, the frames left out with the reason and every engine warning. The v1 routes differ from the desktop: stack and drizzle read the pixels only (no DQ, ERR or weight planes, no `ERR` or `WHT` in the result), the pipeline has no memory check and no X-Trans refusal for cosmetic correction, and the pipeline limits the dark scale (below).
 
 #### POST /sessions/:sid/stacking/stack
 
@@ -528,11 +532,11 @@ Drizzle-combine a list of files (`server/handlers/stacking.rs`).
 |---|---|---|
 | `paths` | required | Non-empty; fewer than 2 frames ends the job in `error`; one-shot-colour lights are always refused (`400`). Frames of different sizes are cropped to the smallest height and width (the first rows and columns are kept) when no height or width differs by more than 5 % of the larger of the smallest height and the smallest width, rounded down to whole pixels; a larger difference ends the job in `error` |
 | `result_slot` | `"drizzled"` | |
-| `scale`, `pixfrac` | 2.0, 0.7 | Finite and greater than 0, else `400`. The engine then runs with `scale` clamped to 1 to 4 and `pixfrac` clamped to 0.1 to 1, without a warning: `"scale": 8` gives an image 4 times the input size, `"pixfrac": 0.01` runs as 0.1 |
+| `scale`, `pixfrac` | 2.0, 0.7 | Finite and greater than 0, else `400`. The engine then runs with `scale` clamped to 1 to 4 and `pixfrac` clamped to 0.1 to 1, without a warning: `"scale": 8` gives an image 4 times the input size, `"pixfrac": 0.01` runs as 0.1. `pixfrac` is not used by the `lanczos3` kernel |
 | `kernel` | `square` | `square`, `gaussian`, `lanczos3` (alias `lanczos`); any other value is `400 bad_request` naming them, for example `unknown kernel 'turbo' (supported: square, gaussian, lanczos3, lanczos)`, and no job is queued |
 | `sigma_low`, `sigma_high` | 3.0, 3.0 | Finite and greater than 0 |
-| `align` | `true` | Phase correlation, cross-checked against a star-triangle match when both frames have enough stars, so a rotated frame is registered by the star match instead of a wrong shift |
-| `rejection` | `sigma_clip` | Same names as the stack route |
+| `align` | `true` | Phase correlation, cross-checked against a star-triangle match when both frames have enough stars, so a rotated frame is registered by the star match instead of a wrong shift. Frames registered through the star transform are drizzled through that transform, pixel by pixel, without resampling first |
+| `rejection` | `sigma_clip` | Same names as the stack route. Rejection compares the frames after a scale and offset match to frame 1 |
 
 `202`: `{ "job_id": "...", "status": "running", "slot": "ha_drizzled" }`. Stages: `loading`, `drizzling`, `storing`.
 
@@ -560,7 +564,7 @@ Calibrate and stack one or more channels in one pass (`server/handlers/pipeline.
 | `channels` | required | Non-empty list of `{label, paths}`; the result slot of a channel is `result_prefix + label` |
 | `bias_paths`, `dark_paths`, `flat_paths`, `flat_dark_paths` | none | Calibration frames; masters are built from them |
 | `sigma_low`, `sigma_high` | 2.5, 3.0 | Finite and greater than 0 |
-| `normalize` | `true` | Normalise frames before stacking |
+| `normalize` | `true` | Normalise frames before stacking: each light is divided by its sky level and the master is scaled back to the sky level of the first light (frame 1 units). Masters keep negative values |
 | `align` | `true` | With alignment, one-shot-colour lights are refused (`400`); phase correlation is cross-checked against a star match as in drizzle |
 | `rejection`, `combine` | `sigma_clip`, `mean` | Same names as the stack route |
 | `cosmetic` | none | Cosmetic correction after dark subtraction; `{}` turns it on with the defaults: `use_master_dark` (`true`), `dark_hot_sigma` (3.0), `dark_cold_sigma`, `auto_hot_sigma`, `auto_cold_sigma`, `defects` (`[{"kind": "point", "x", "y"}`, `{"kind": "column", "x", "y0"?, "y1"?}`, `{"kind": "row", "y", "x0"?, "x1"?}]`), `cfa`, `amount` (1.0), `replacement` (`median` or `mean`) |
@@ -568,6 +572,8 @@ Calibrate and stack one or more channels in one pass (`server/handlers/pipeline.
 | `result_prefix` | `""` | |
 
 After the pool slot is taken the frames are inspected: darks of different exposures, flats of different filters, mixed binning, mixed `GAIN` or `OFFSET` in a master set, lights binned unlike the masters and light frames in a calibration row are refused with `400`; softer problems come back as `warnings`. Stages: `building masters` (5 %), `loading lights` (15 %), `stacking` (25 %), `storing` (90 %).
+
+With a master bias the master dark is scaled for each light by the ratio of its exposure to the dark exposure, limited to 0.05 to 20 with no warning: 10 s lights with 300 s darks get 0.05 instead of 0.0333, 1.5 times the dark signal. The v2 pipeline route (section 11.11) uses the exposure ratio itself below 1 and warns when the ratio passes 20.
 
 `202`:
 
@@ -585,7 +591,7 @@ No body. Same handler as `POST /sessions`: `201 {"session_id": "..."}`, `503` at
 
 #### GET /v2/sessions/:sid
 
-Session summary (`server/v2/sessions.rs`).
+Session summary (`server/v2/session_images/sessions.rs`).
 
 ```json
 { "session_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890", "active_ref": "img_0", "image_count": 3, "cache_bytes": 30720000 }
@@ -605,7 +611,7 @@ No body. Refreshes the idle timer: `{"session_id": "a1b2c3d4-...", "status": "ok
 
 #### POST /v2/sessions/:sid/open
 
-Opens a plane of a file as a new ref and makes it active (`server/v2/images.rs`).
+Opens a plane of a file as a new ref and makes it active (`server/v2/session_images/images.rs`).
 
 ```json
 { "path": "/data/jw02739/jw02739-o001_t001_nircam_clear-f444w_i2d.fits", "hdu": 1, "name": "f444w" }
@@ -640,11 +646,11 @@ Opens a plane of a file as a new ref and makes it active (`server/v2/images.rs`)
 
 #### POST /v2/sessions/:sid/hdu
 
-Re-opens the active ref's source file at another plane, as a new ref that becomes active (`server/v2/images.rs`). Body `{"hdu": 3}` or `{"array": "roman.dq"}`, optional `name`. Exactly one of `hdu` and `array` is required. The response is the image description of `open`. `400` when there is no active ref or the active ref has no source file (a cutout or a v1 slot).
+Re-opens the active ref's source file at another plane, as a new ref that becomes active (`server/v2/session_images/images.rs`). Body `{"hdu": 3}` or `{"array": "roman.dq"}`, optional `name`. Exactly one of `hdu` and `array` is required. The response is the image description of `open`. `400` when there is no active ref or the active ref has no source file (a cutout or a v1 slot).
 
 #### GET /v2/sessions/:sid/images
 
-Lists the refs v2 knows about, sorted by name (`server/v2/images.rs`).
+Lists the refs v2 knows about, sorted by name (`server/v2/session_images/images.rs`).
 
 ```json
 {
@@ -659,11 +665,11 @@ Lists the refs v2 knows about, sorted by name (`server/v2/images.rs`).
 
 #### DELETE /v2/sessions/:sid/images/:ref
 
-Frees one image of the session (`server/science/images.rs`): its cache entry and its v2 metadata, and the active ref when it was this one, so the session then has no active ref. Any cache key can be freed, a v1 slot included (percent-encode a `/` in the name). `204`, no body; `404 not_found` (`image ref <ref> not found in session`) when the session holds no image of that name. A deleted job product reports `present: false` in its job's outcome.
+Frees one image of the session (`server/science/endpoints/images.rs`): its cache entry and its v2 metadata, and the active ref when it was this one, so the session then has no active ref. Any cache key can be freed, a v1 slot included (percent-encode a `/` in the name). `204`, no body; `404 not_found` (`image ref <ref> not found in session`) when the session holds no image of that name. A deleted job product reports `present: false` in its job's outcome.
 
 #### GET /v2/sessions/:sid/images/:ref/fits
 
-Downloads a ref as a FITS file (`server/science/images.rs`): `Content-Type: application/fits`, `Content-Length`, and `Content-Disposition: attachment; filename="<name>.fits"`. The name is built from the ref: every character other than an ASCII letter, a digit or `-` becomes `_`, a run of `_` becomes one, `_` at either end is dropped, the result is cut to 64 characters, and an empty result becomes `plane` (ref `a__b` downloads as `a_b.fits`). Float pixels are the 32-bit floats the session holds, written with `BITPIX = -32`, so the file reads back bit for bit, NaN and negative zero included.
+Downloads a ref as a FITS file (`server/science/endpoints/images.rs`): `Content-Type: application/fits`, `Content-Length`, and `Content-Disposition: attachment; filename="<name>.fits"`. The name is built from the ref: every character other than an ASCII letter, a digit or `-` becomes `_`, a run of `_` becomes one, `_` at either end is dropped, the result is cut to 64 characters, and an empty result becomes `plane` (ref `a__b` downloads as `a_b.fits`). Float pixels are the 32-bit floats the session holds, written with `BITPIX = -32`, so the file reads back bit for bit, NaN and negative zero included.
 
 - A ref opened from a file whose plane has ERR or DQ companions (the planes `pixel` reports, section 11.6) downloads as a multi-extension file: an empty primary HDU, then `SCI` (the ref's pixels and header), `ERR` and `DQ` (the companion planes and their headers), each with `EXTVER = 1`. DQ keeps its integer values: unsigned 32-bit (`BITPIX = 32`, `BZERO = 2147483648`) or signed as in the source. The companions are read from the ref's source file into the session cache, as `pixel` does.
 - A DQ plane opened by itself downloads as an empty primary HDU and one `DQ` extension (`EXTVER = 1`) with the plane's header and its integer values, written as in the multi-extension case, so every flag bit is kept (DQ 2147483649 stays 2147483649).
@@ -677,7 +683,7 @@ The four routes take the query parameter `ref` (alias `image`), defaulting to th
 
 #### GET /v2/sessions/:sid/structure
 
-HDU list of the ref's source FITS file (`server/v2/inspect.rs`). Example: `GET /v2/sessions/<sid>/structure?ref=f444w`.
+HDU list of the ref's source FITS file (`server/v2/session_images/inspect.rs`). Example: `GET /v2/sessions/<sid>/structure?ref=f444w`.
 
 ```json
 {
@@ -695,7 +701,7 @@ HDU list of the ref's source FITS file (`server/v2/inspect.rs`). Example: `GET /
 
 #### GET /v2/sessions/:sid/planes
 
-Every HDU of the FITS file, or every array of the ASDF file, that holds the ref's plane (`server/science/inspect.rs`), as the engine's plane list (`list_planes`, the one the desktop's extension list reads) reports them. Example: `GET /v2/sessions/<sid>/planes?ref=f444w`.
+Every HDU of the FITS file, or every array of the ASDF file, that holds the ref's plane (`server/science/endpoints/inspect.rs`), as the engine's plane list (`list_planes`, the one the desktop's extension list reads) reports them. Example: `GET /v2/sessions/<sid>/planes?ref=f444w`.
 
 ```json
 {
@@ -719,7 +725,7 @@ Every HDU of the FITS file, or every array of the ASDF file, that holds the ref'
 
 #### GET /v2/sessions/:sid/header
 
-Header cards of the ref's plane (`server/v2/inspect.rs`). `keys` is an optional comma-separated list of case-insensitive glob patterns (`*`, `?`), for example `GET /v2/sessions/<sid>/header?ref=f444w&keys=EXPTIME,FILT*,DATE-*`. The first occurrence of each keyword is kept, so only the first `HISTORY` or `COMMENT` line appears; the keys of `cards` come back in alphabetical order (use `fits/header` for file order).
+Header cards of the ref's plane (`server/v2/session_images/inspect.rs`). `keys` is an optional comma-separated list of case-insensitive glob patterns (`*`, `?`), for example `GET /v2/sessions/<sid>/header?ref=f444w&keys=EXPTIME,FILT*,DATE-*`. The first occurrence of each keyword is kept, so only the first `HISTORY` or `COMMENT` line appears; the keys of `cards` come back in alphabetical order (use `fits/header` for file order).
 
 ```json
 { "ref": "f444w", "count": 2, "cards": { "EXPTIME": { "value": "1803.776" }, "FILTER": { "value": "F444W" } } }
@@ -729,7 +735,7 @@ Header cards of the ref's plane (`server/v2/inspect.rs`). `keys` is an optional 
 
 #### GET /v2/sessions/:sid/wcs
 
-WCS summary (`server/v2/inspect.rs`). Without a header or a usable celestial WCS: `{"ref": "...", "present": false}`. `404` for an unknown ref.
+WCS summary (`server/v2/session_images/inspect.rs`). Without a header or a usable celestial WCS: `{"ref": "...", "present": false}`. `404` for an unknown ref.
 
 ```json
 {
@@ -760,7 +766,7 @@ WCS summary (`server/v2/inspect.rs`). Without a header or a usable celestial WCS
 }
 ```
 
-`crpix` keeps the FITS 1-based convention; `cd` is in degrees per pixel; `north_vec` and `east_vec` are unit vectors in pixel space (`null` when they cannot be computed); `parity` is `normal` or `flipped`. For a JWST `_cal` or a Roman ASDF image opened from its file, `projection` reads `gWCS`, `wcs_kind` is `gwcs` and the `gwcs_*` fields describe the transform chain and its distance from the header SIP; `gwcs_refusal` explains why a gWCS was not used. There is no image centre or field of view in this summary yet.
+`crpix` keeps the FITS 1-based convention; `cd` is in degrees per pixel; `rotation_deg` is atan2(-CD1_2, CD2_2) plus the turn of north of a non default `LONPOLE` or `LATPOLE`; `north_vec` and `east_vec` are unit vectors in pixel space (`null` when they cannot be computed); `parity` is `normal` or `flipped`. For a JWST `_cal` or a Roman ASDF image opened from its file, `projection` reads `gWCS`, `wcs_kind` is `gwcs` and the `gwcs_*` fields describe the transform chain and its distance from the header SIP; `gwcs_refusal` explains why a gWCS was not used. There is no image centre or field of view in this summary yet.
 
 ### 11.4 Coordinates
 
@@ -770,7 +776,7 @@ A request body may not exceed 2 MiB (section 7), so one `points` list holds roug
 
 #### POST /v2/sessions/:sid/wcs/pix2sky
 
-Pixel to sky (`server/v2/wcs.rs`).
+Pixel to sky (`server/v2/coordinates/wcs.rs`).
 
 ```json
 { "points": [[100.0, 200.0], [3500.5, 2088.0]], "frame": "galactic" }
@@ -784,7 +790,7 @@ Pixel to sky (`server/v2/wcs.rs`).
 
 #### POST /v2/sessions/:sid/wcs/sky2pix
 
-Sky to pixel (`server/v2/wcs.rs`). ICRS input only; a `frame` field is ignored.
+Sky to pixel (`server/v2/coordinates/wcs.rs`). ICRS input only; a `frame` field is ignored.
 
 ```json
 { "points": [[274.7106, -13.8296]] }
@@ -796,7 +802,7 @@ Sky to pixel (`server/v2/wcs.rs`). ICRS input only; a `frame` field is ignored.
 
 #### POST /v2/sessions/:sid/wcs/separation
 
-Angular separation (`server/v2/wcs.rs`). Two forms, chosen by `type`:
+Angular separation (`server/v2/coordinates/wcs.rs`). Two forms, chosen by `type`:
 
 ```json
 { "type": "sky", "a": [274.70, -13.83], "b": [274.72, -13.81] }
@@ -814,7 +820,7 @@ The sky form needs no image. The pixel form adds `ref`, `a_sky` and `b_sky`; a p
 
 #### POST /v2/sessions/:sid/wcs/grid
 
-Coordinate grid lines and edge labels (`server/v2/wcs.rs`), computed by the same `core::astrometry::grid::wcs_grid` as the desktop grid.
+Coordinate grid lines and edge labels (`server/v2/coordinates/wcs.rs`), computed by the same `core::astrometry::grid::wcs_grid` as the desktop grid.
 
 ```json
 { "frame": "icrs", "density": 3 }
@@ -840,7 +846,7 @@ Coordinate grid lines and edge labels (`server/v2/wcs.rs`), computed by the same
 
 #### POST /v2/sessions/:sid/cutout
 
-Cuts a region into a new ref that becomes active (`server/v2/cutout.rs`).
+Cuts a region into a new ref that becomes active (`server/v2/regions/cutout.rs`).
 
 ```json
 { "region": { "type": "sky", "ra": 274.7106, "dec": -13.8296, "size_arcmin": [1.0, 0.8] }, "name": "pillar_tip", "preserve_wcs": true, "mask_outside": false }
@@ -858,7 +864,7 @@ The response is the image description of `open` (with `hdu` and `array` `null` a
 
 #### POST /v2/sessions/:sid/bin
 
-Block-mean binning into a new ref that becomes active (`server/v2/bin.rs`).
+Block-mean binning into a new ref that becomes active (`server/v2/render/bin.rs`).
 
 ```json
 { "factor": 4, "method": "mean", "name": "f444w_bin4" }
@@ -881,13 +887,13 @@ NaN pixels are left out of each block (a block with no finite pixel is NaN), and
 
 #### POST /v2/sessions/:sid/pixel
 
-Pixel value with neighbourhood statistics, units, sky position and companion planes (`server/v2/pixel.rs`), from the same `core::imaging::pixel_probe` as the desktop readout.
+Pixel value with neighbourhood statistics, units, sky position and companion planes (`server/v2/coordinates/pixel.rs`), from the same `core::imaging::pixel_probe` as the desktop readout.
 
 ```json
 { "x": 2831.4, "y": 1155.0, "box": 5 }
 ```
 
-`x` and `y` are rounded to the nearest pixel centre; `box` is an odd positive integer (default 1); `ref` (alias `image_ref`) defaults to the active ref.
+`x` and `y` are rounded to the nearest pixel centre; `box` is an odd integer from 1 to 101 (default 1); `ref` (alias `image_ref`) defaults to the active ref.
 
 ```json
 {
@@ -903,11 +909,11 @@ Pixel value with neighbourhood statistics, units, sky position and companion pla
 }
 ```
 
-`value` is `null` for a NaN pixel; `unit` comes from `BUNIT`; `sky` is ICRS, `null` without a WCS. `dq`, `err` and `wavelength` are `null` when the file has no such companion plane (`DQ`, `ERR`, a same-size `WAVELENGTH` extension, or the ASDF siblings); companions exist only for refs opened from a file. The DQ `table` is `jwst`, `roman`, `hst` or `unknown`; a DQ plane of an unknown instrument reports raw `BITn` names. Outside the image: `400 pixel_out_of_bounds`; an even `box`: `400 bad_request`.
+`value` is `null` for a NaN pixel; `unit` comes from `BUNIT`; `sky` is ICRS, `null` without a WCS. `dq`, `err` and `wavelength` are `null` when the file has no such companion plane (`DQ`, `ERR`, a same-size `WAVELENGTH` extension, or the ASDF siblings); companions exist only for refs opened from a file. The DQ `table` is `jwst`, `roman`, `hst` or `unknown`; a DQ plane of an unknown instrument reports raw `BITn` names. Outside the image: `400 pixel_out_of_bounds`; an even `box`: `400 bad_request`; a `box` above 101: `400 bad_request` (use `/stats` with a region for a larger window).
 
 #### POST /v2/sessions/:sid/stats
 
-Exact statistics over finite pixels, optionally in a region, with sigma clipping, percentiles and noise evaluation (`server/v2/stats.rs`).
+Exact statistics over finite pixels, optionally in a region, with sigma clipping, percentiles and noise evaluation (`server/v2/regions/stats.rs`).
 
 ```json
 { "region": { "type": "shape", "shape": "circle", "x": 256.1, "y": 256.2, "r": 6 }, "sigma_clip": { "sigma": 3.0, "maxiters": 5 }, "percentiles": [5, 50, 95], "noise": true }
@@ -920,6 +926,7 @@ Exact statistics over finite pixels, optionally in a region, with sigma clipping
 | `sigma_clip` | none | `sigma` (3.0, finite and greater than 0), `maxiters` (5, 1 to 100) |
 | `percentiles` | none | Up to 100 values in percent, 0 to 100 |
 | `noise` | `false` | k-sigma multiresolution noise evaluation |
+| `zero_rule` | `auto` | `auto`, `data` or `padding`: how exact zeros are treated; with `auto` they are data when every finite pixel of the image is an integer and padding otherwise, decided on the whole image |
 
 Response fields:
 
@@ -930,12 +937,13 @@ Response fields:
 - With `sigma_clip`: a `clipped` block `{mean, median, std, n_rejected}`.
 - With `percentiles`: a list of `{percentile, value}`.
 - With `noise`: a `noise` block `{sigma, fraction, iterations, method}` and `noise_note`; a region with fewer than 64 finite pixels returns `noise: null` and the reason in `noise_note`.
+- `zero_rule`: `{requested, applied, zeros_left_out, nonfinite_left_out}`; a selection with no usable pixel returns `null` for `min`, `max`, `median`, `mad`, `sigma`, `mean`, `avg_dev`, `bwmv_sqrt`, `std_dev` and `sum`, and the reason in `empty_reason`.
 
-Zeros and negatives are included. DQ exclusion is not available on the server yet.
+Negatives are included; exact zeros follow `zero_rule`, the same rule as the desktop Statistics tool. DQ exclusion is not available on this route yet.
 
 #### POST /v2/sessions/:sid/histogram
 
-Histogram of finite pixels (`server/v2/histogram.rs`).
+Histogram of finite pixels (`server/v2/regions/histogram.rs`).
 
 ```json
 { "bins": 256, "range": [0.0, 5.0], "log_counts": false }
@@ -984,6 +992,7 @@ Renders a ref, or a region of it, to an RGB PNG with the desktop display control
 | `scale.stretch` | `linear` | `linear`, `log`, `sqrt`, `asinh`, `power` |
 | `scale.asinh_a`, `scale.power` | 0.1, 2.0 | |
 | `scale.symmetric`, `scale.centre` (alias `center`) | `false`, 0 | Mirror the limits about the centre (residual and velocity maps); the absolute value of the centre at most 1e38 |
+| `scale.exclude_dq` | `false` | Leave the DQ flagged pixels (the exclusion mask of the DQ companion, as on the desktop) out of the limits; under `max_dim` they are left out of each block before binning. The PNG still draws them |
 | `colormap` | `gray` | `gray` (alias `grey`), `viridis`, `inferno`, `magma`, `plasma`, `cividis`, `heat`, `cool`, `rainbow`, `rdbu`, `coolwarm`, `bwr`, `seismic` |
 | `invert_cmap` | `false` | No-data pixels keep the colormap's no-data colour |
 | `max_dim` | none | A long side above it is area-binned by `ceil(long / max_dim)`, ignoring padding |
@@ -1008,13 +1017,13 @@ The PNG comes with an `X-Render-Resolved` header holding the parameters actually
 }
 ```
 
-`png_scale_arcsec_per_px` is `null` without a WCS; `notes` explains a degenerate symmetric range or a symmetric range under a non-linear stretch.
+`masked` is `true` when a DQ mask was applied and `dq_excluded` counts the flagged pixels left out inside the rendered region (`null` without a mask). `png_scale_arcsec_per_px` is `null` without a WCS; `notes` explains a degenerate symmetric range or a symmetric range under a non-linear stretch.
 
 ### 11.8 Files
 
 #### GET /v2/fs
 
-Lists one folder under the path roots, not recursively (`server/science/fs.rs`). Query parameters: `dir` (default: `ASTROBURST_SERVER_ROOT`) and `glob`. Example: `GET /v2/fs?dir=/data/m16&glob=*.fits`.
+Lists one folder under the path roots, not recursively (`server/science/endpoints/fs.rs`). Query parameters: `dir` (default: `ASTROBURST_SERVER_ROOT`) and `glob`. Example: `GET /v2/fs?dir=/data/m16&glob=*.fits`.
 
 ```json
 {
@@ -1040,7 +1049,7 @@ Lists one folder under the path roots, not recursively (`server/science/fs.rs`).
 
 #### POST /v2/sessions/:sid/synth
 
-Renders a seeded synthetic star field, or a stack of dithered frames of it, as refs with the truth catalogue in the job's outcome (`server/science/synth.rs`), through the same `core::synth::pipeline` the desktop's Synthetic Generator uses: the same `config` gives the same pixels and catalogue, bit for bit. It runs as a job (section 6) and answers `202 {"job_id": "...", "status": "running"}`.
+Renders a seeded synthetic star field, or a stack of dithered frames of it, as refs with the truth catalogue in the job's outcome (`server/science/endpoints/synth.rs`), through the same `core::synth::pipeline` the desktop's Synthetic Generator uses: the same `config` gives the same pixels and catalogue, bit for bit. It runs as a job (section 6) and answers `202 {"job_id": "...", "status": "running"}`.
 
 ```json
 {
@@ -1078,7 +1087,7 @@ Products: one frame is `<name>`; a stack is `<name>_0000`, `<name>_0001`, ... (f
 
 ### 11.10 Cube preparation
 
-Runs a cube preparation recipe as a job: the LIGHTSTACK workflow of crop, unit conversion, alignment, cube assembly, cube edits, PSF preparation, matching kernels and PSF matching (`server/science/cubeprep.rs`, `service/cubeprep_recipe.rs`). Each step calls the engine function of the desktop's cube preparation command for that step. A recipe is the JSON file the LIGHTSTACK oracle reads (`scripts/oracle/lightstack_oracle.py`; example: `src-tauri/tests/fixtures/lightstack/d1/recipe_d1.json`), and with its defaults it follows LIGHTSTACK 0.4.0 (crop rounding, area rule, cube layout and matching mode) except for the differences listed at the end of this section. A test runs the D1 recipe from LIGHTSTACK's own crops and compares the cube with the one LIGHTSTACK wrote: the NaN masks are identical, the planes without SIP distortion agree within 2e-6 of their peak (measured 5e-8) and the SIP plane within 1e-3 of its 0.1 to 99.9 percentile range (measured 8e-5).
+Runs a cube preparation recipe as a job: the LIGHTSTACK workflow of crop, unit conversion, alignment, cube assembly, cube edits, PSF preparation, matching kernels and PSF matching (`server/science/endpoints/cubeprep.rs`, `service/cube_preparation/cubeprep_recipe.rs`). Each step calls the engine function of the desktop's cube preparation command for that step. A recipe is the JSON file the LIGHTSTACK oracle reads (`scripts/oracle/lightstack_oracle.py`; example: `src-tauri/tests/fixtures/lightstack/d1/recipe_d1.json`), and with its defaults it follows LIGHTSTACK 0.4.0 (crop rounding, area rule, cube layout and matching mode) except for the differences listed at the end of this section. A test runs the D1 recipe from LIGHTSTACK's own crops and compares the cube with the one LIGHTSTACK wrote: the NaN masks are identical, the planes without SIP distortion agree within 2e-6 of their peak (measured 5e-8) and the SIP plane within 1e-3 of its 0.1 to 99.9 percentile range (measured 8e-5).
 
 #### GET /v2/cubeprep/filters
 
@@ -1132,10 +1141,10 @@ Steps, their keys and defaults; a filter value names the `filter` of an input:
 |---|---|
 | `units` | `to`: `"Jy/pixel"`, or `"MJy/sr"` (AstroBurst only; LIGHTSTACK converts to Jy/pixel) |
 | `crop` | `mode` and its keys: `radec` (`ra` and `dec` in degrees, `size_arcsec`), `reference` (`reference`, the filter whose footprint the others are cut to), `common` (the footprint every input covers), `region` (`region_file`, a DS9 file of boxes, and `index`, the box to use, default `0`), `region_common` (`region_file`; the box every box of the file covers) or `pixel` (`x_start`, `x_end`, `y_start`, `y_end`; 0-based, the ends excluded). `rounding`: `lightstack` (default) or `astroburst` |
-| `align` | `reference` (required, a filter: the grid every image is resampled onto); `method`: `bilinear` (default), `bicubic` or `exact`; `border_crop`: pixels cut from each side, default `1`; `area_rule`: `lightstack` (default), `scale` or `keep` |
+| `align` | `reference` (required, a filter: the grid every image is resampled onto); `method`: `bilinear` (default), `bicubic` or `exact`; `border_crop`: pixels cut from each side, default `1`; `area_rule`: `lightstack` (default), `scale` or `keep`. DQ is the bitwise OR of the input pixels that really overlap the output pixel; overlaps that exist only by rounding (area up to 1e-3 px times the longest edge for `exact`, weight up to 1e-6 for `bilinear` and `bicubic`) carry neither their flags nor an unknown variance |
 | `cube` | `reference`: a filter, default the `align` reference; `order`: `wavelength` (default, by pivot) or `given`; `output`: a `.fits` file name, default `cube.fits`; `layout`: `lightstack` (default, the planes in the primary HDU) or `mef` (SCI, with ERR and DQ cubes when the inputs carry them; `align` writes SCI only) |
-| `edit` | `action` and its keys: `drop_invalid` (`threshold`, default `0`; `frac_valid`, default `0.01`; `use_dq`, default `false`), `remove_filter` (`filter`), `cut` (`x_start`, `x_end`, `y_start`, `y_end`), `cut_sky` (`ra`, `dec`, `size_arcsec`, `rounding`), `header` (`redshift`, `ra_center`, `dec_center`, `use_brightest_pixel`) or `reference_nan_mask` (`reference_slice`, `mode`) |
-| `psfs` | `source` and its keys: `files` (`files`, a list of `filter` and `path`) or `empirical` (`dataset`; `filters`; `data_dir`, default the server root; the keys of the desktop's empirical PSF options: `cutout_size`, `background_border`, `background_sigma`, `clip_negative`, `noise_threshold`, `radial_cleaning`, `cleaning_sigma`, `cleaning_consecutive_bins`, `normalization_radius`, `normalization_radius_unit`, `psf_size`, `oversampling`, `stack`; `oversampling_order` may only be `3`). An empirical PSF is built from the one FITS file in `data_dir` whose name the registry reads as that filter, with the stars of `stars_<filter>.reg` (lower case) beside it. `pixel_scale_arcsec` resamples every PSF to that scale and then needs `reference`, the filter whose PSF sets the size; `recentre` (0.8.0, default `false`): recentre each PSF on its centroid, otherwise the report states the shift a kernel will apply |
+| `edit` | `action` and its keys: `drop_invalid` (`threshold`, default `0`; `frac_valid`, default `0.01`; `use_dq`, default `false`), `remove_filter` (`filter`), `cut` (`x_start`, `x_end`, `y_start`, `y_end`), `cut_sky` (`ra`, `dec`, `size_arcsec`, `rounding`), `header` (`redshift`, `ra_center`, `dec_center`, `use_brightest_pixel`) or `reference_nan_mask` (`reference_slice`, `mode`). `cut` and `cut_sky` write `XMINPIX`, `XMAXPIX`, `YMINPIX`, `YMAXPIX` (0-based, end excluded) in the pixel frame of the uncut cube; a cut of an already cut cube adds the origin of the earlier cut (LIGHTSTACK writes them relative to the cube it is given) |
+| `psfs` | `source` and its keys: `files` (`files`, a list of `filter` and `path`) or `empirical` (`dataset`; `filters`; `data_dir`, default the server root; the keys of the desktop's empirical PSF options: `cutout_size`, `background_border`, `background_sigma`, `clip_negative`, `noise_threshold`, `radial_cleaning`, `cleaning_sigma`, `cleaning_consecutive_bins`, `normalization_radius`, `normalization_radius_unit`, `psf_size`, `oversampling`, `stack`; `oversampling_order` may only be `3`). An empirical PSF is built from the one FITS file in `data_dir` whose name the registry reads as that filter, with the stars of `stars_<filter>.reg` (lower case) beside it. `pixel_scale_arcsec` resamples every PSF to that scale and then needs `reference`, the filter whose PSF sets the size; `recentre` (0.8.0, default `false`): recentre each PSF on its centroid, otherwise the report states the shift a kernel will apply; `method`: `lightstack` (default, the LIGHTSTACK spline zoom) or `area` (integrates the PSF over the output pixel, the method of the desktop) |
 | `kernels` | `reference` (required, a filter with a PSF); `method` (required): `wiener` (`eps`, default `0.001`; `eps_mode`: `absolute` (default) or `relative`; `shape`: `reference` (default), `max` (pads the smaller PSF to the larger size on each axis, 0.8.0) or `[rows, cols]`, both odd) or `window` (the desktop's taper window keys and `regularization`); `auto`: let the desktop's automatic search choose `eps` or the window, default `false` |
 | `match` | `reference` (required, the filter the kernels lead to); `mode`: `lightstack` (default) or `astroburst`; `allow_unmatched`: default `false` |
 | `export` | `output`: a `.fits` file name; copies the current cube under that name |
@@ -1167,6 +1176,7 @@ The job writes into `output_dir`, a new folder `cubeprep-<job_id>` under `ASTROB
 - `recipe.json`: the recipe as run, with every default filled in and every path resolved; sending it again to this API repeats the run. This saved form includes engine extension keys; remove those keys before passing it to the Python oracle.
 - `01_crop`, `02_units`, ...: one folder per step, numbered in recipe order, with that step's files. Their names follow the desktop's (`d1_HST_F814W_cutout_9_8_46x46_Jy_aligned_bilinear.fits`); a server process that already wrote a file of the same name in an earlier job adds a number to the new one (`d1_cube_3_valid_psfmatched.fits`), so read the names from the outcome.
 - `result.json`: the outcome's `result`, written once every step has finished.
+- `.cubeprep.lock`: the execution lock, present while the job runs. It records the process id, the computer name (`host`, since 1.0), the start time and the software version. At the start of a run, sibling folders that hold a lock written on the same computer by a process that no longer exists, and no `result.json`, are closed: staging (`.tmp*`) and partial (`*.partial`) files and the lock are removed, finished step products stay, and `failure.json` is written with `code: abandoned`, `stage: unknown`, `ended_at_utc: null` and `closed_at_utc`. A folder whose lock names another computer is never cleared.
 
 The job's progress `stage` is the folder of the step being run (`03_align`), and `pct` advances one step at a time; the final stage is `done`. A cancel stops the job before its next step, or between the files of a `units` step, a `pixel` crop or an empirical `psfs` step; a file being written is finished first. After a cancel or an error the folder keeps what was written, so the steps that ran can be inspected; the server never deletes it. No route runs one step on an earlier job's folder: image outputs from crop, units or align can be inputs of a new recipe. An existing cube cannot be used to resume directly at edit or match; those steps require a cube built in the new recipe.
 
@@ -1210,9 +1220,73 @@ Differences from LIGHTSTACK 0.4.0 under the defaults:
 
 The engine reads the files through the library's own image cache (up to 32 images and 2 GiB for the whole process), apart from the session caches (section 5); that memory stays in use after the job until later reads replace it.
 
+### 11.11 Calibration and integration
+
+Stack, drizzle and pipeline as v2 jobs (`server/science/endpoints/stacking.rs`). Each route calls the service function of the desktop command (`service/stacking/`: `stack_outcome`, `drizzle_outcome`, `run_pipeline_outcome`), so the same body gives the same FITS product, bit for bit and with the same header cards, and the same defaults, refusals and warnings as the desktop's Stack, Drizzle and Pipeline. The body uses the argument names of the desktop command. Inputs are FITS files on the server (`.gz` accepted, `path#hdu=<n>` selects an extension). These routes replace the legacy v1 routes of section 10.4.
+
+Each route answers `202`:
+
+```json
+{ "job_id": "6f0c2a8e-3d1b-4f5e-9a7c-1b2d3e4f5a6b", "status": "running", "output_dir": "/srv/astroburst/output/stack-6f0c2a8e-3d1b-4f5e-9a7c-1b2d3e4f5a6b" }
+```
+
+The job writes its FITS products to `output_dir`, a new folder `<ASTROBURST_OUTPUT_ROOT>/<stack|drizzle|pipeline>-<job_id>`, and publishes each product as a ref of the session. The server chooses that folder: a body with `output_dir` is `400`. `name` names the product (ref and file name, with characters other than letters, digits, `.`, `_` and `-` replaced by `_`); without it the product gets a free ref (`stacked_<n>`, `drizzled_<n>`, `pipeline_<n>`).
+
+Checked before a job slot is taken, answering `400 bad_request`: on a non-loopback bind every path of the body must resolve inside a path root first (`403 path_outside_root`, section 4); then an empty `paths` or `channels`, an unknown name in a name field (the message names the value and the accepted names), a `sigma_low`, `sigma_high`, `scale` or `pixfrac` that is not greater than 0, and for the stack the frame weights and the `min_max` counts. Everything that reads the frames runs inside the job, and a refusal there ends the job in `error` with the desktop's message: the one-shot-colour (Bayer or X-Trans) refusal when frames are aligned (always for drizzle), the X-Trans refusal of the pipeline's cosmetic correction, the frame checks of the pipeline (dark exposures, flat filters, binning, `GAIN` and `OFFSET` of a master set) and the memory check, made per channel for the pipeline as on the desktop.
+
+The outcome (`GET /v2/sessions/:sid/jobs/:jid/outcome`, section 6):
+
+- `result` is the answer of the desktop command (for stack and drizzle `fits_path`, `dimensions`, `frame_count`, `rejected_pixels`, `offsets`, the per-frame `alignment` report, `warnings`, `companion_planes`, `stats`, and the rejection maps of the stack; for the pipeline `stats`, `masters`, `warnings` and the colour preview fields), with these fields added:
+  - `frames_combined`: the number of frames that entered the product, summed over the channels for the pipeline.
+  - `frames_excluded`: one `{"path", "reason"}` per frame left out (with `"channel"` for the pipeline). A frame is left out when it cannot be registered on frame 1; `reason` names the registration method and its confidence, for example `could not be aligned to frame 1 (phase_correlation_identity, confidence 0.12)`.
+  - `cards`: for each product ref, the header cards of its FITS file in file order, `[{"key": "NCOMBINE", "value": "3"}, ...]`; every `HISTORY` line is its own entry.
+- `png_path` (for the pipeline also `masters[].png_path`, `channel_previews` and `rgb_preview`) is `null`: the server writes no PNG preview of a product; draw it with `POST /v2/sessions/:sid/render`. The pipeline still writes its colour preview file `rgb_png_path`.
+- `warnings` holds every engine warning: frames left out, the low memory notice, the companion plane notes, the master, dark scale and temperature warnings of the pipeline.
+- `products` lists the refs. The `ERR` and `WHT` extensions of a product stay in its FITS file: `output_dir` lies under a path root, so `POST /v2/sessions/:sid/open` with `fits_path#hdu=<n>` opens them.
+
+#### POST /v2/sessions/:sid/stack/jobs
+
+The desktop's Stack.
+
+```json
+{ "paths": ["/data/ha_001.fits", "/data/ha_002.fits", "/data/ha_003.fits"], "name": "ha", "rejection": "winsorized_sigma_clip", "align_method": "affine", "rejection_maps": true }
+```
+
+The fields and defaults are those of the v1 stack table in section 10.4 with `name` in place of `result_slot`; `rejection_maps: true` writes the low and high rejection maps next to the product (`rejection_low_fits`, `rejection_high_fits` in the result).
+
+#### POST /v2/sessions/:sid/drizzle/jobs
+
+The desktop's Drizzle.
+
+```json
+{ "paths": ["/data/ha_001.fits", "/data/ha_002.fits"], "name": "ha_drizzled", "scale": 2.0, "pixfrac": 0.7, "kernel": "lanczos3" }
+```
+
+`paths`, `scale` (2.0), `pixfrac` (0.7), `kernel` (`square`), `align` (`true`), `rejection` (`sigma_clip`), `sigma_low` and `sigma_high` (3.0), `name`. The engine runs with `scale` limited to 1 to 4 and `pixfrac` to 0.1 to 1, as on the desktop; `scale` in the result is the scale applied.
+
+#### POST /v2/sessions/:sid/pipeline/jobs
+
+The desktop's Pipeline: masters from the calibration frames, then each channel calibrated, aligned and stacked, one channel in memory at a time.
+
+```json
+{
+  "channels": [
+    { "label": "Ha",   "paths": ["/data/ha_001.fits", "/data/ha_002.fits"] },
+    { "label": "OIII", "paths": ["/data/oiii_001.fits", "/data/oiii_002.fits"] }
+  ],
+  "bias_paths": ["/data/bias_001.fits"],
+  "dark_paths": ["/data/dark_300s_001.fits"],
+  "flat_paths": ["/data/flat_ha_001.fits"],
+  "name": "night1",
+  "cosmetic": { "use_master_dark": true, "dark_hot_sigma": 3.0 }
+}
+```
+
+`channels` (required), `bias_paths`, `dark_paths`, `flat_paths`, `flat_dark_paths` (`[]`), `sigma_low` (2.5), `sigma_high` (3.0), `max_iterations` (5), `winsor_cutoff`, `percentile_low`, `percentile_high`, `minmax_low`, `minmax_high`, `normalize` (`true`), `align` (`true`), `rejection` (`sigma_clip`), `combine` (`mean`), `cosmetic` (as in section 10.4), `dark_optimize` (`false`) and `name`. The master of a channel is the ref `<name>_<label>`. With a master bias the master dark is scaled for each light by the ratio of its exposure to the dark exposure, with no lower limit (10 s lights with 300 s darks get 0.0333); a ratio above 20 is limited to 20 and a warning gives the ratio and the share of the dark signal left in the lights.
+
 ## 12. Region specifications
 
-Used by `cutout`, `stats`, `histogram` and `render` (`server/v2/region.rs`). The form is chosen by `type`.
+Used by `cutout`, `stats`, `histogram` and `render` (`server/v2/regions/region.rs`). The form is chosen by `type`.
 
 **Pixel box.**
 
@@ -1228,7 +1302,7 @@ Used by `cutout`, `stats`, `histogram` and `render` (`server/v2/region.rs`). The
 { "type": "sky", "ra": 274.7106, "dec": -13.8296, "size_arcmin": [2.0, 1.5], "clip": false }
 ```
 
-Centre in ICRS degrees; `size_arcmin` is one number (square) or `[width, height]`. Needs a WCS.
+Centre in ICRS degrees; `size_arcmin` is one number (square) or `[width, height]`, rounded to whole pixels. The box covers the pixels whose centres lie inside `[x - w/2, x + w/2)` around the projected centre, the rule of astropy `Cutout2D` and of the box shape, so a target that falls between pixel centres is cut from the pixel that contains it. Needs a WCS.
 
 **Shape.**
 
@@ -1252,14 +1326,14 @@ Radii, widths and heights must be positive, `r_inner` at least 0 and below `r_ou
 
 ## 13. Planned routes
 
-Not implemented yet; paths and bodies may change. Most planned routes call the engine function the desktop command already uses, so a route and the desktop return the same numbers, and their bodies use the desktop command's argument names. The foundation routes (G0: job outcome, v2 job routes, planes, ref delete and FITS download, file listing, capabilities), the G0 guard (token, `Host` allowlist and path roots for every route that takes a file path, section 4) the synthetic data route (G9) and the cube preparation recipes are in place (sections 6, 9 and 11). Groups in planned order:
+Not implemented yet; paths and bodies may change. Most planned routes call the engine function the desktop command already uses, so a route and the desktop return the same numbers, and their bodies use the desktop command's argument names. The foundation routes (G0: job outcome, v2 job routes, planes, ref delete and FITS download, file listing, capabilities), the G0 guard (token, `Host` allowlist and path roots for every route that takes a file path, section 4) the synthetic data route (G9), the cube preparation recipes and the v2 stack, drizzle and pipeline jobs (part of G6) are in place (sections 6, 9 and 11). Groups in planned order:
 
 - **G1 Image measurement and photometry:** photometry (single, batch and gain model), star detection, empirical PSF, region statistics with a background annulus, radial, line and surface-brightness profiles, contours, pixel table, DQ flag table, batch noise evaluation, FFT power spectrum; `exclude_dq` on `/stats` and `/histogram`.
 - **G2 Astrometry, WCS and catalogues:** Gaia DR3 cone search, cross-match and CSV; observation geometry; DS9 `.reg` import and export; pointing overlap; plate solving of one frame or a list with the desktop's offline catalogue tiers; the image centre and field of view on `/wcs`, `frame` on `/wcs/sky2pix`, `position_angle_deg` on `/wcs/separation`.
 - **G3 Spectroscopy and cubes:** cube description, channel, spaxel and region spectra, collapse, moments, line-fit maps, position-velocity diagrams, line measurement, spectral axis, barycentric correction, JWST x1d and 1D FITS spectra.
 - **G4 Time domain and detector-level data:** time-series photometry, JWST ramp inspection, slope fits and comparison with the official `_rate`.
 - **G5 MAST archive** (needs `mast`): status, missions, name resolution, search, products, previews and thumbnails, header peek, presets, downloads as jobs, cache and footprints; the MAST token from `ASTROBURST_MAST_TOKEN` only.
-- **G6 Calibration and integration:** v2 stack and drizzle with the desktop header cards, per-frame alignment report and warnings; pipeline, calibration, cosmetic correction, debayer, CFA extraction and Drizzle RGB.
+- **G6 Calibration and integration:** calibration, cosmetic correction, debayer, CFA extraction and Drizzle RGB (stack, drizzle and pipeline are in section 11.11).
 - **G7 Post-processing:** the processing operations (background, wavelet denoise, Richardson-Lucy, arcsinh, GHS, masked stretch, LHE, HDRMT, curves and levels, PixelMath), star removal, rotate and flip, resample, reproject, crop, compose steps and SPCC.
 - **G8 I/O and export:** save, the science cutout file with ERR and DQ planes, RGB render and RGB FITS export, compression, overlay rendering, filter detection, 16-bit output on `/render` and optional sample sets.
 

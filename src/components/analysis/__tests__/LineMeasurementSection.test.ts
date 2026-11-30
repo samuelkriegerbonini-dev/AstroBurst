@@ -176,6 +176,46 @@ describe("LineMeasurementSection redshift summary and copy", () => {
   });
 });
 
+describe("LineMeasurementSection resolving power, bound fit parameters and wavelength unit", () => {
+  it("offers a resolving power field with the typed value when the panel passes one", () => {
+    const html = render({ resolvingPowerText: "2700", onResolvingPowerText: () => {} });
+    expect(html).toMatch(/<input[^>]*aria-label="Resolving power R"[^>]*value="2700"/);
+    expect(html).toContain("leave empty to keep sigma observed");
+    expect(render()).not.toContain('aria-label="Resolving power R"');
+  });
+
+  it("shows the corrected widths, a parameter on a bound and an assumed wavelength unit on the card", () => {
+    const html = render({
+      result: {
+        ...RESULT,
+        wavelength_unit_source: "assumed",
+        velocity: {
+          centroid_kms: 0,
+          sigma_kms: 100,
+          fwhm_kms: 235.5,
+          rest_um: 4.052,
+          convention: "optical",
+          shift_applied_kms: 0,
+          axis_frame: null,
+          redshift: 0,
+          source_sigma_kms: 100,
+          resolving_power: 100,
+          sigma_inst_kms: 1273.1013507066516,
+          sigma_corr_kms: null,
+          fwhm_corr_kms: null,
+          source_sigma_corr_kms: null,
+          source_fwhm_corr_kms: null,
+          unresolved: true,
+        },
+        fit: { amplitude: 1, centre: 4.052, sigma: 2e-4, amplitude_err: 0.01, centre_err: 1e-5, sigma_err: null, chi2: 20, dof: 22, iterations: 6, converged: true, at_bound: ["sigma"] },
+      },
+    });
+    expect(html).toContain("unresolved at R = 100: the observed sigma is not above the instrumental sigma 1273.1 km/s, so the widths stay as observed");
+    expect(html).toContain("s 2.000e-4 um on bound, FWHM 4.710e-4 um,");
+    expect(html).toContain("um assumed: the file does not state it");
+  });
+});
+
 describe("LineMeasurementSection sweep rules", () => {
   it("holds no hand-made failure box", () => {
     expect(adHocErrorBoxLines(lineMeasurementSectionSource)).toEqual([]);

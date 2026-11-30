@@ -29,11 +29,14 @@ export interface FftSize {
   imageWidth: number;
   imageHeight: number;
   downsampled: boolean;
+  binCols?: number;
+  binRows?: number;
 }
 
-export function fftSizeLabel({ width, height, imageWidth, imageHeight, downsampled }: FftSize): string {
+export function fftSizeLabel({ width, height, imageWidth, imageHeight, downsampled, binCols = 1, binRows = 1 }: FftSize): string {
   const shown = `${width}×${height}`;
-  return downsampled ? `${shown} (from ${imageWidth}×${imageHeight})` : shown;
+  const sized = downsampled ? `${shown} (from ${imageWidth}×${imageHeight})` : shown;
+  return binCols > 1 || binRows > 1 ? `${sized}, block-averaged ${binCols}×${binRows} before the transform` : sized;
 }
 
 export function fftGridTitle({ gridWidth, gridHeight }: { gridWidth: number; gridHeight: number }): string {

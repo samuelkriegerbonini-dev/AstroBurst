@@ -70,17 +70,9 @@ import {
   gpuDisplayOnScreen,
   gpuToggleView,
   previewViewer,
-  type GpuToggleTone,
 } from "../utils/previewShell";
 
 const gpuSupported = typeof navigator !== "undefined" && !!navigator.gpu;
-
-const GPU_TOGGLE_STYLES: Record<GpuToggleTone, React.CSSProperties> = {
-  failed: { background: "rgba(245,158,11,0.15)", color: "#fbbf24", border: "1px solid rgba(245,158,11,0.4)" },
-  gpu: { background: "rgba(168,85,247,0.15)", color: "#c084fc", border: "1px solid rgba(168,85,247,0.3)" },
-  muted: { background: "transparent", color: "rgba(192,132,252,0.55)", border: "1px dashed rgba(168,85,247,0.35)" },
-  off: { color: "var(--ab-text-3)", border: "1px solid transparent" },
-};
 
 const PREVIEW_NAME_MAX = 40;
 const METADATA_CACHE_LIMIT = 64;
@@ -489,7 +481,7 @@ export default function PreviewPanel({ tableNote = null, onTableAction }: { tabl
 
   return (
     <div className="ab-preview-panel flex flex-col h-full overflow-hidden">
-      <div className="ab-preview-header" style={{ background: "rgba(5,5,16,0.6)", borderBottom: "1px solid var(--ab-border)" }}>
+      <div className="ab-preview-header">
         <div className="flex items-center gap-2 shrink-0">
           <Image size={12} style={{ color: "var(--ab-teal)" }} />
           <span className="text-[11px] font-medium text-zinc-300">Preview</span>
@@ -563,8 +555,8 @@ export default function PreviewPanel({ tableNote = null, onTableAction }: { tabl
             <button onClick={handleToggleGpu} disabled={gpuProbing || (gpuAvailable === false && !useGpu && !gpuSupported)}
                     data-testid="gpu-toggle"
                     title={gpuToggle.title}
-                    className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded transition-all duration-200 disabled:opacity-30 disabled:cursor-not-allowed"
-                    style={GPU_TOGGLE_STYLES[gpuToggle.tone]}>
+                    data-tone={gpuToggle.tone}
+                    className="ab-gpu-toggle flex items-center gap-1 text-[10px] px-2 py-0.5 rounded transition-all duration-200 disabled:opacity-30 disabled:cursor-not-allowed">
               {gpuToggleBusy ? <Loader2 size={10} className="animate-spin" /> : useGpu ? <Zap size={10} /> : <Cpu size={10} />}
               {gpuToggle.label}
             </button>

@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { BarChart3, CheckCircle2, XCircle } from "lucide-react";
+import { AlertTriangle, BarChart3, CheckCircle2, XCircle } from "lucide-react";
 import ProfilePlot, { type ProfileSeries } from "../regions/ProfilePlot";
 import { ErrorAlert, RunButton, SMALL_BUTTON_CLASS, WarningList } from "../ui";
 import { compareWithRate } from "../../services/ramp";
@@ -13,8 +13,10 @@ import {
   formatShiftCheck,
   histogramSeries,
   histogramSummary,
+  isValidatedConfiguration,
   parseUncalRows,
   quickFlaggedShare,
+  type QuickSlopeConfiguration,
 } from "../../utils/rampLabels";
 import type { Histogram, RateComparison } from "../../shared/types/ramp";
 import type { CubeResult } from "./SpectroscopyPanel";
@@ -29,6 +31,7 @@ interface RampComparePanelProps {
   onCubeResult?: (result: CubeResult) => void;
   onInvalidateCubeResult?: (fitsPaths: string[]) => void;
   slopeStale?: boolean;
+  configuration?: QuickSlopeConfiguration | null;
 }
 
 type UncalRows = [number, number] | null;
@@ -69,7 +72,15 @@ function histogramPlot(h: Histogram, color: string, label: string): ProfileSerie
   return x.length > 0 ? [{ x, y, color, label, mode: "line" }] : [];
 }
 
-function RampComparePanel({ qslopePath, ratePath, dimensions, onCubeResult, onInvalidateCubeResult, slopeStale = false }: RampComparePanelProps) {
+function RampComparePanel({
+  qslopePath,
+  ratePath,
+  dimensions,
+  onCubeResult,
+  onInvalidateCubeResult,
+  slopeStale = false,
+  configuration = null,
+}: RampComparePanelProps) {
   const rowsErrorId = useId();
   const slopeStaleId = useId();
   const [y0Text, setY0Text] = useState("");
@@ -137,6 +148,7 @@ function RampComparePanel({ qslopePath, ratePath, dimensions, onCubeResult, onIn
   }, [qslopePath, ratePath, rows.error, rows.rows, slopeStale]);
 
   const verdict = useMemo(() => (cmp ? compareVerdict(cmp) : null), [cmp]);
+  const validatedConfiguration = isValidatedConfiguration(configuration);
   const ampRows = useMemo(() => (cmp ? ampFaintRows(cmp) : []), [cmp]);
   const relSeries = useMemo(() => (cmp ? histogramPlot(cmp.rel_hist, REL_HIST_COLOR, REL_HIST_LABEL) : []), [cmp]);
   const deltaSeries = useMemo(() => (cmp ? histogramPlot(cmp.delta_hist, DELTA_HIST_COLOR, DELTA_HIST_LABEL) : []), [cmp]);
@@ -189,14 +201,16 @@ function RampComparePanel({ qslopePath, ratePath, dimensions, onCubeResult, onIn
           <div
             role="status"
             className={`rounded px-2 py-1.5 text-[10px] border ${
-              verdict.passed
-                ? "text-emerald-300 bg-emerald-900/20 border-emerald-700/30"
-                : "text-red-300 bg-red-900/20 border-red-700/30"
+              !verdict.passed
+                ? "text-red-300 bg-red-900/20 border-red-700/30"
+                : validatedConfiguration
+                  ? "text-emerald-300 bg-emerald-900/20 border-emerald-700/30"
+                  : "text-amber-300 bg-amber-900/20 border-amber-700/30"
             }`}
           >
             <div className="flex items-center gap-1.5 font-semibold">
-              {verdict.passed ? <CheckCircle2 size={11} /> : <XCircle size={11} />}
-              {compareVerdictTitle(cmp, verdict)}
+              {!verdict.passed ? <XCircle size={11} /> : validatedConfiguration ? <CheckCircle2 size={11} /> : <AlertTriangle size={11} />}
+              {compareVerdictTitle(cmp, verdict, configuration)}
             </div>
             {verdict.reasons.length > 0 && (
               <ul className="mt-1 list-disc pl-4 font-mono text-[9px] space-y-0.5">

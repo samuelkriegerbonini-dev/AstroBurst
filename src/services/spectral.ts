@@ -52,6 +52,7 @@ export interface MeasureLineOptions {
   redshift?: number | null;
   lineId?: string | null;
   lineLabel?: string | null;
+  resolvingPower?: number | null;
 }
 
 export function measureSpectralLine(
@@ -75,5 +76,6 @@ export function measureSpectralLine(
     redshift: opts.redshift ?? null,
     lineId: opts.lineId ?? null,
     lineLabel: opts.lineLabel ?? null,
+    resolvingPower: opts.resolvingPower ?? null,
   });
 }

@@ -5,7 +5,7 @@ import type { CrossMatchResult } from "../shared/types/catalog";
 import type { PvRun } from "../shared/types/pv";
 import type { LineCut, RadialProfile, Region, RegionShape, RegionStats, RegionStatsEntry, SbProfile } from "../shared/types/regions";
 import type { LineMeasurement, LineModel } from "../shared/types/spectral";
-import type { ChannelStatisticsBody } from "../shared/types/statistics";
+import type { ChannelStatisticsBody, ZeroOutcome, ZeroRule } from "../shared/types/statistics";
 import type { MeasurementSource } from "./analysisTarget";
 import { buildCsv, CSV_LINE_END, type CsvColumn } from "./catalogCsv";
 import { exportEntries, provenanceLines, summedPixelUnit, withProvenance } from "./csvProvenance";
@@ -243,7 +243,7 @@ export function spectrumUnitOf(fluxUnit: string, axisUnit: string): string | nul
 
 export function lineUnitNote(fluxUnit: string, axisUnit: string): string {
   const spectrumUnit = spectrumUnitOf(fluxUnit, axisUnit) ?? "the flux unit without the axis factor";
-  return `flux, flux_err, flux_err_pixel, flux_err_level, flux_err_slope in ${fluxUnit}; peak, continuum_level, continuum_sigma, fit_amplitude in the spectrum unit (${spectrumUnit}); continuum_slope in the spectrum unit per ${axisUnit}; centroid, sigma, fwhm, equivalent_width, fit_centre, fit_sigma, fit_centre_err, fit_sigma_err in ${axisUnit}; centroid_kms, sigma_kms, fwhm_kms, source_centroid_kms, source_sigma_kms, source_fwhm_kms in km/s; equivalent_width_err, centroid_err, sigma_err, fwhm_err, peak_axis in ${axisUnit}; fit_amplitude_err in the spectrum unit (${spectrumUnit}); every _err_kms value in km/s; flux_si, flux_si_err in W m^-2; flux_cgs, flux_cgs_err in erg s^-1 cm^-2; z_line, z_line_err dimensionless`;
+  return `flux, flux_err, flux_err_pixel, flux_err_level, flux_err_slope in ${fluxUnit}; peak, continuum_level, continuum_sigma, fit_amplitude in the spectrum unit (${spectrumUnit}); continuum_slope in the spectrum unit per ${axisUnit}; centroid, sigma, fwhm, equivalent_width, fit_centre, fit_sigma, fit_centre_err, fit_sigma_err in ${axisUnit}; centroid_kms, sigma_kms, fwhm_kms, source_centroid_kms, source_sigma_kms, source_fwhm_kms in km/s; equivalent_width_err, centroid_err, sigma_err, fwhm_err, peak_axis in ${axisUnit}; fit_amplitude_err in the spectrum unit (${spectrumUnit}); every _err_kms value in km/s; sigma_inst_kms, sigma_corr_kms, fwhm_corr_kms, source_sigma_corr_kms, source_fwhm_corr_kms in km/s; flux_si, flux_si_err in W m^-2; flux_cgs, flux_cgs_err in erg s^-1 cm^-2; z_line, z_line_err dimensionless`;
 }
 
 type PhotometryUnits = Pick<PhotometryMeasurement, "photcal" | "bunit" | "summed_unit">;
@@ -378,18 +378,25 @@ export interface RegionStatsMeasured {
   notes?: readonly string[];
   bunit?: string | null;
   summedUnit?: string | null;
+  zeroRule?: ZeroRule;
+  zeroOutcome?: ZeroOutcome | null;
+}
+
+function requestedZeroRule(rule: ZeroRule | undefined): ZeroRule {
+  return rule ?? "auto";
 }
 
 export function regionLogReady(
   measured: RegionStatsMeasured | null,
-  live: { regions: Region[]; excludeDq: boolean; sigma: number | null; maxiters: number | null },
+  live: { regions: Region[]; excludeDq: boolean; sigma: number | null; maxiters: number | null; zeroRule?: ZeroRule },
 ): boolean {
   return (
     measured !== null &&
     measured.regions === live.regions &&
     measured.excludeDq === live.excludeDq &&
     measured.sigma === live.sigma &&
-    measured.maxiters === live.maxiters
+    measured.maxiters === live.maxiters &&
+    requestedZeroRule(measured.zeroRule) === requestedZeroRule(live.zeroRule)
   );
 }
 
@@ -412,17 +419,19 @@ export interface StatisticsLogInput {
   noise: boolean;
   excludeDq: boolean;
   region: RegionShape | null;
+  zeroRule?: ZeroRule;
 }
 
 export function statisticsLogReady(
   result: StatisticsLogInput | null,
-  live: { composite: boolean; noise: boolean; excludeDq: boolean; region: RegionShape | null },
+  live: { composite: boolean; noise: boolean; excludeDq: boolean; region: RegionShape | null; zeroRule?: ZeroRule },
 ): boolean {
   return (
     result !== null &&
     result.composite === live.composite &&
     result.noise === live.noise &&
     result.region === live.region &&
+    requestedZeroRule(result.zeroRule) === requestedZeroRule(live.zeroRule) &&
     (result.composite || result.excludeDq === live.excludeDq)
   );
 }
@@ -707,6 +716,8 @@ function regionStatsValues(s: RegionStats): LogRecord {
     bg_median: finiteOrNull(s.background?.median),
     bg_sigma: finiteOrNull(s.background?.sigma),
     bg_n: finiteOrNull(s.background?.count),
+    n_no_err: finiteOrNull(s.n_no_err),
+    zero_rule: s.zero_rule?.applied ?? null,
   };
 }
 
@@ -724,6 +735,7 @@ export function regionStatsEntries(
     dq_excluded_px: measured.dqExcluded,
     region_excluded_px: measured.regionExcluded,
     photcal: photcal?.label ?? null,
+    zero_rule: requestedZeroRule(measured.zeroRule),
   };
   const ownParams: LogRecord = { ...params, region_excluded_px: 0 };
   const pixelUnit = photcal?.bunit ?? measured.bunit ?? null;
@@ -934,6 +946,8 @@ export function lineEntry(
       errors_reliable: result.errors_reliable ?? null,
       width_errors_reliable: result.width_errors_reliable ?? null,
       flux_physical_basis: result.flux_physical_basis ?? null,
+      resolving_power: finiteOrNull(velocity?.resolving_power),
+      wavelength_unit_source: result.wavelength_unit_source ?? null,
     },
     values: {
       flux: finiteOrNull(result.flux),
@@ -988,6 +1002,15 @@ export function lineEntry(
       flux_cgs_err: finiteOrNull(result.flux_cgs_err),
       fit_amplitude_err: finiteOrNull(fit?.amplitude_err),
       fit_iterations: finiteOrNull(fit?.iterations),
+      sigma_inst_kms: finiteOrNull(velocity?.sigma_inst_kms),
+      sigma_corr_kms: finiteOrNull(velocity?.sigma_corr_kms),
+      sigma_corr_err_kms: finiteOrNull(velocity?.sigma_corr_err_kms),
+      fwhm_corr_kms: finiteOrNull(velocity?.fwhm_corr_kms),
+      source_sigma_corr_kms: finiteOrNull(velocity?.source_sigma_corr_kms),
+      source_sigma_corr_err_kms: finiteOrNull(velocity?.source_sigma_corr_err_kms),
+      source_fwhm_corr_kms: finiteOrNull(velocity?.source_fwhm_corr_kms),
+      unresolved: velocity?.unresolved ?? null,
+      fit_at_bound: fit?.at_bound ? fit.at_bound.join(";") : null,
     },
     notes: [...result.notes, lineUnitNote(result.flux_unit, result.axis_unit)],
   };
@@ -1136,6 +1159,8 @@ export function statisticsEntry(prov: MeasurementProvenance, input: StatisticsLo
     values[`${prefix}excluded`] = finiteOrNull(s.excluded);
     values[`${prefix}noise_sigma`] = finiteOrNull(noise?.sigma);
     values[`${prefix}noise_fraction`] = finiteOrNull(noise?.fraction);
+    values[`${prefix}padding`] = finiteOrNull(s.padding);
+    values[`${prefix}zero_rule`] = s.zero_rule?.applied ?? null;
   }
   return {
     kind: "statistics",
@@ -1144,7 +1169,7 @@ export function statisticsEntry(prov: MeasurementProvenance, input: StatisticsLo
     dq: input.composite ? "not_applied" : dqHandlingOf(input.excludeDq, input.masked),
     unit: input.unit,
     source: input.region ? regionSource(null, input.region, null) : IMAGE_SOURCE,
-    params: { noise: input.noise, region_kind: input.regionKind, dq_excluded_px: input.dqExcluded },
+    params: { noise: input.noise, region_kind: input.regionKind, dq_excluded_px: input.dqExcluded, zero_rule: requestedZeroRule(input.zeroRule) },
     values,
     notes: [
       ...input.channels.flatMap((c) => (c.body.noise_note ? [prefixed ? `${c.label}: ${c.body.noise_note}` : c.body.noise_note] : [])),

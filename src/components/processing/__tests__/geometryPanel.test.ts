@@ -148,14 +148,14 @@ describe("GeometryPanel", () => {
     expect(html).not.toContain('data-testid="geometry-result"');
   });
 
-  it("clicking rot90 transforms the displayed image and the result line names the written file", async () => {
+  it("clicking 90° CW transforms the displayed image and the result line names the written file", async () => {
     const file = fileOf("geom-displayed");
     showBackgroundOutput(file);
     withPreviewMock.mockResolvedValue(geometryResult("C:/out/jw02739_f444w_i2d_bg_rot90.fits"));
     render(file);
     click("geometry-op-rot90");
     await vi.waitFor(() => expect(ingest).toHaveBeenCalledTimes(1));
-    expect(withPreviewMock).toHaveBeenCalledWith("transform_geometry_cmd", "C:/out", { path: BG, op: "rot90" });
+    expect(withPreviewMock).toHaveBeenCalledWith("transform_geometry_cmd", "C:/out", { path: BG, op: "rot270" });
     expect(ingest).toHaveBeenCalledWith([{ name: "jw02739_f444w_i2d_bg_rot90.fits", path: "C:/out/jw02739_f444w_i2d_bg_rot90.fits", size: 0 }], { quiet: true });
     const html = render(file);
     expect(html).toMatch(/data-testid="geometry-result"[^>]*>Written jw02739_f444w_i2d_bg_rot90\.fits \(4177x7065\)\.</);
@@ -215,11 +215,47 @@ describe("GeometryPanel", () => {
     expect(inputLabel(render(file))).toBe("jw02739_f444w_i2d.fits");
     click("geometry-op-rot90");
     await vi.waitFor(() => expect(ingest).toHaveBeenCalledTimes(1));
-    expect(withPreviewMock).toHaveBeenCalledWith("transform_geometry_cmd", "C:/out", { path: RAW, op: "rot90" });
+    expect(withPreviewMock).toHaveBeenCalledWith("transform_geometry_cmd", "C:/out", { path: RAW, op: "rot270" });
     await vi.waitFor(() => expect(render(file)).toContain("Written jw02739_f444w_i2d_rot90.fits"));
     const html = render(file);
     expect(beforeSrc(html)).toBe("asset://C:/out/f444w.png");
     expect(html).not.toContain(DEBAYER_PNG);
+  });
+
+  it("on a standard image, rotates as the button says on screen: the viewer draws row 0 at the bottom, so 90° CW is the stored 270° and back", async () => {
+    const file = fileOf("geom-y-up");
+    withPreviewMock.mockResolvedValue({ ...geometryResult("C:/out/jw02739_f444w_i2d_rot270.fits"), op: "rot270" });
+    render(file);
+    const clickAndWait = async (shown: string, sent: string, calls: number) => {
+      hostProps.clear();
+      render(file);
+      click(`geometry-op-${shown}`);
+      await vi.waitFor(() => expect(withPreviewMock).toHaveBeenCalledTimes(calls));
+      expect(withPreviewMock).toHaveBeenLastCalledWith("transform_geometry_cmd", "C:/out", { path: RAW, op: sent });
+      await vi.waitFor(() => expect(render(file)).toContain("Written jw02739_f444w_i2d_rot270.fits"));
+      await vi.waitFor(() => expect(hostProps.get("geometry-op-rot90")?.disabled).toBe(false));
+    };
+    await clickAndWait("rot270", "rot90", 1);
+    await clickAndWait("rot90", "rot270", 2);
+    await clickAndWait("rot180", "rot180", 3);
+    await clickAndWait("flip_h", "flip_h", 4);
+    await clickAndWait("flip_v", "flip_v", 5);
+    const html = render(file);
+    expect(html).toContain("Rotate 90° clockwise");
+    expect(html).toMatch(/<img src="[^"]*" alt="Before"[^>]*style="transform:scaleY\(-1\)"/);
+    expect(html).toMatch(/<img src="[^"]*" alt="After"[^>]*style="transform:scaleY\(-1\)"/);
+  });
+
+  it("keeps the 0.9.x operations and thumbnails on a ROWORDER = 'TOP-DOWN' file", async () => {
+    const file = { ...fileOf("geom-top-down"), result: { ...fileOf("geom-top-down").result!, header: { ROWORDER: "TOP-DOWN" } } };
+    withPreviewMock.mockResolvedValue(geometryResult("C:/out/jw02739_f444w_i2d_rot90.fits"));
+    render(file);
+    click("geometry-op-rot90");
+    await vi.waitFor(() => expect(withPreviewMock).toHaveBeenCalledWith("transform_geometry_cmd", "C:/out", { path: RAW, op: "rot90" }));
+    await vi.waitFor(() => expect(render(file)).toContain("Written jw02739_f444w_i2d_rot90.fits"));
+    const html = render(file);
+    expect(html).toContain("Rotate 90° clockwise");
+    expect(html).not.toContain("scaleY(-1)");
   });
 
   it("says that it acts on the file in composite mode", () => {

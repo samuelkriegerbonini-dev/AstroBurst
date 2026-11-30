@@ -50,6 +50,21 @@ export interface StackFrameAlignment {
   confidence: number | null;
   included: boolean;
   star_match_rejection?: string | null;
+  matched_stars?: number | null;
+  inliers?: number | null;
+  residual_px?: number | null;
+}
+
+export type StackWeightKind = "frames" | "weights" | "ivar" | "weights_ivar" | "overlap" | "overlap_ivar" | "mixed";
+
+export interface StackCompanionPlanes {
+  error_extension: string | null;
+  weight_extension: string | null;
+  weight_kind: StackWeightKind;
+  dq_frames: number;
+  error_frames: number;
+  weight_frames: number;
+  excluded_pixels: number;
 }
 
 export interface StackResult {
@@ -72,6 +87,7 @@ export interface StackResult {
   rejection_low_fits?: string | null;
   rejection_high_fits?: string | null;
   weights_applied?: (number | null)[];
+  companion_planes?: StackCompanionPlanes | null;
 }
 
 export interface PipelineChannel {
@@ -115,6 +131,11 @@ export interface PipelineChannelStats {
   dark_temp_delta_max_c?: number | null;
   warnings?: string[];
   excluded_frames?: number[];
+  normalized?: boolean;
+  sky_reference?: number | null;
+  sky_levels?: (number | null)[];
+  dark_scales?: number[];
+  rejected_pixels_per_light?: (number | null)[];
 }
 
 export interface PipelineDarkGroup {
@@ -230,6 +251,7 @@ export interface DrizzleRgbResult {
   scale: number;
   warnings?: string[];
   elapsed_ms: number;
+  companion_planes?: StackCompanionPlanes | null;
 }
 
 export const STACK_PROGRESS_EVENT = "stack-progress";

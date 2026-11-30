@@ -28,6 +28,7 @@ const RESULT: PeriodogramResult = {
   false_alarm_probability: 0.4,
   fap_method: "baluev",
   notes: ["equal weights"],
+  warnings: [],
   elapsed_ms: 1,
 };
 

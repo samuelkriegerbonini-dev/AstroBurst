@@ -1,5 +1,7 @@
 import { useState, useCallback, useRef, useEffect, useMemo, memo } from "react";
 import { bustPreviewUrl } from "../../hooks/useProcessingRun";
+import { useSelectedRowOrder } from "../../context/PreviewContext";
+import { rasterFlip } from "../../utils/pixelMapping";
 
 interface CompareViewProps {
   originalUrl: string;
@@ -18,6 +20,7 @@ function CompareView({
   accent = "teal",
   height,
 }: CompareViewProps) {
+  const rasterTransform = rasterFlip(useSelectedRowOrder());
   const [position, setPosition] = useState(50);
   const containerRef = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
@@ -63,13 +66,14 @@ function CompareView({
           src={shownResultUrl}
           alt={resultLabel}
           className="absolute inset-0 w-full h-full object-contain"
+          style={{ transform: rasterTransform }}
           draggable={false}
         />
         <img
           src={shownOriginalUrl}
           alt={originalLabel}
           className="absolute inset-0 w-full h-full object-contain"
-          style={{ clipPath: `inset(0 ${100 - position}% 0 0)` }}
+          style={{ clipPath: `inset(0 ${100 - position}% 0 0)`, transform: rasterTransform }}
           draggable={false}
         />
         <div

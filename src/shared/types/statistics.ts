@@ -1,3 +1,12 @@
+export type ZeroRule = "auto" | "data" | "padding";
+
+export interface ZeroOutcome {
+  requested: ZeroRule;
+  applied: ZeroRule;
+  zeros_left_out: number;
+  nonfinite_left_out: number;
+}
+
 export interface ChannelStatistics {
   count: number;
   total: number;
@@ -15,6 +24,7 @@ export interface ChannelStatistics {
   nan_count: number;
   padding: number;
   excluded: number;
+  zero_rule?: ZeroOutcome;
 }
 
 export interface NoiseEvaluation {

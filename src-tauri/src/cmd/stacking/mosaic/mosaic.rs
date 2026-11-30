@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use tauri::Manager;
 
 use crate::cmd::stacking::output_name;
 use crate::cmd::astrometry::{
-    add_online_tier, offline_tiers, solve_credit_history, solve_from_header_hints, GaiaFetch, NovaSettings, NovaSolve,
+    add_online_tier, offline_tiers, solve_from_header_hints, solve_history_lines, GaiaFetch, NovaSettings, NovaSolve,
     SolveEnv, TierRequest, TierSet,
 };
 use crate::cmd::common::{
@@ -290,7 +291,12 @@ fn solve_message(error: &Value) -> String {
         .map_or_else(|| error.to_string(), str::to_string)
 }
 
-fn solve_tile(env: &dyn SolveEnv, tile: &UnsolvedTile<'_>, options: &TileSolveOptions, cancel: CancelCheck) -> Result<SolveResult> {
+fn solve_tile(
+    env: &dyn SolveEnv,
+    tile: &UnsolvedTile<'_>,
+    options: &TileSolveOptions,
+    cancel: CancelCheck,
+) -> Result<(SolveResult, Vec<String>)> {
     stop_if_cancelled(cancel)?;
     let solved = match solve_from_header_hints(env, tile.path, options.online, options.use_twomass, options.max_sip_order) {
         Ok(solved) => solved,
@@ -302,14 +308,21 @@ fn solve_tile(env: &dyn SolveEnv, tile: &UnsolvedTile<'_>, options: &TileSolveOp
             solve_message(&error)
         ),
     };
-    serde_json::from_value(solved)
-        .with_context(|| format!("Tile '{}' ({}): the solve answered in an unexpected form", tile.name, tile.path))
+    let history = solved
+        .get("history")
+        .and_then(Value::as_array)
+        .map(|lines| lines.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default();
+    let result = serde_json::from_value(solved)
+        .with_context(|| format!("Tile '{}' ({}): the solve answered in an unexpected form", tile.name, tile.path))?;
+    Ok((result, history))
 }
 
 struct MosaicPlan {
     tiles: Vec<TileGeometry>,
     config: MosaicConfig,
     estimate: MosaicEstimate,
+    solve_history: HashMap<String, Vec<String>>,
 }
 
 fn plan_mosaic(
@@ -322,11 +335,15 @@ fn plan_mosaic(
 ) -> Result<MosaicPlan> {
     stop_if_cancelled(cancel)?;
     let canvas = canvas_spec(&request.canvas)?;
+    let solve_history = RefCell::new(HashMap::new());
     let solve = |tile: &UnsolvedTile<'_>| -> Result<SolveResult> {
         solving(tile);
-        solve_tile(env, tile, &request.solve, cancel)
+        let (result, history) = solve_tile(env, tile, &request.solve, cancel)?;
+        solve_history.borrow_mut().insert(tile.path.to_string(), history);
+        Ok(result)
     };
     let tiles = load_tiles_with(paths, &solve)?;
+    let solve_history = solve_history.into_inner();
     let mut config = request.config(canvas);
     let automatic = request.reject == RejectRequest::Auto;
     if automatic {
@@ -336,7 +353,7 @@ fn plan_mosaic(
     if automatic {
         config.reject = estimate.default_reject;
     }
-    Ok(MosaicPlan { tiles, config, estimate })
+    Ok(MosaicPlan { tiles, config, estimate, solve_history })
 }
 
 fn reject_json(spec: Option<RejectSpec>) -> Value {
@@ -427,7 +444,8 @@ fn shared_metadata(tiles: &[TileGeometry]) -> HduHeader {
 fn history_lines(plan: &MosaicPlan, output: &MosaicOutput) -> Vec<String> {
     let mut lines = output.history.clone();
     for tile in &plan.tiles {
-        for line in solve_credit_history(tile.solve.as_ref().and_then(|solve| solve.catalog.as_deref())) {
+        let catalog = tile.solve.as_ref().and_then(|solve| solve.catalog.as_deref());
+        for line in solve_history_lines(catalog, plan.solve_history.get(&tile.path).map(Vec::as_slice)) {
             if !lines.contains(&line) {
                 lines.push(line);
             }
@@ -686,7 +704,7 @@ mod tests {
     use crate::core::astrometry::local_solve::synthetic::{
         catalog_row, random_in_cap, render_field, tan_cards, FrameStyle, SyntheticProvider, TruthField,
     };
-    use crate::core::astrometry::local_solve::CatalogTier;
+    use crate::core::astrometry::local_solve::{CatalogProvider, CatalogTier};
     use crate::core::astrometry::wcs::{angular_separation, WcsTransform};
     use crate::core::stacking::never_cancelled;
     use crate::infra::fits::reader::extract_header_by_index;
@@ -713,19 +731,44 @@ mod tests {
 
     struct MemorySky {
         rows: Vec<CatalogRow>,
+        frozen_epoch_year: Option<f64>,
         online_requested: Mutex<Vec<bool>>,
         online_fetches: Arc<AtomicUsize>,
         uploads: Arc<AtomicUsize>,
+    }
+
+    struct FrozenEpochSky {
+        inner: SyntheticProvider,
+        epoch_year: f64,
+    }
+
+    impl CatalogProvider for FrozenEpochSky {
+        fn label(&self) -> &'static str {
+            self.inner.label()
+        }
+
+        fn cone(&self, ra_deg: f64, dec_deg: f64, radius_deg: f64) -> Result<Vec<CatalogRow>, String> {
+            self.inner.cone(ra_deg, dec_deg, radius_deg)
+        }
+
+        fn fixed_epoch_year(&self) -> Option<f64> {
+            Some(self.epoch_year)
+        }
     }
 
     impl MemorySky {
         fn new(rows: Vec<CatalogRow>) -> Self {
             Self {
                 rows,
+                frozen_epoch_year: None,
                 online_requested: Mutex::new(Vec::new()),
                 online_fetches: Arc::new(AtomicUsize::new(0)),
                 uploads: Arc::new(AtomicUsize::new(0)),
             }
+        }
+
+        fn frozen_at(rows: Vec<CatalogRow>, epoch_year: f64) -> Self {
+            Self { frozen_epoch_year: Some(epoch_year), ..Self::new(rows) }
         }
 
         fn online_requested(&self) -> Vec<bool> {
@@ -745,7 +788,11 @@ mod tests {
         fn tiers(&self, request: &TierRequest<'_>) -> TierSet {
             self.online_requested.lock().unwrap().push(request.online);
             let mut set = TierSet::default();
-            set.push(CatalogTier::Tier0, Box::new(SyntheticProvider::new(TIER0_LABEL, self.rows.clone())));
+            let synthetic = SyntheticProvider::new(TIER0_LABEL, self.rows.clone());
+            match self.frozen_epoch_year {
+                Some(epoch_year) => set.push(CatalogTier::Tier0, Box::new(FrozenEpochSky { inner: synthetic, epoch_year })),
+                None => set.push(CatalogTier::Tier0, Box::new(synthetic)),
+            }
             let fetches = Arc::clone(&self.online_fetches);
             let fetch: GaiaFetch = Arc::new(move |_: &ConeQuery| {
                 fetches.fetch_add(1, Ordering::SeqCst);
@@ -1122,6 +1169,30 @@ mod tests {
         assert_eq!(env.online_requested(), vec![false, false, true]);
         assert!(env.online_fetches() >= 1, "the online tier was not offered when the settings allow it");
         assert_eq!(env.uploads(), 0);
+    }
+
+    #[test]
+    fn a_tile_solved_offline_on_a_frozen_epoch_catalogue_records_the_epoch_in_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = sky_rows(3);
+        let (w, h) = SKY_FRAME;
+        let west = TruthField::new(SKY_CENTRE, SKY_SCALE_ARCSEC, SKY_ROTATION_DEG, false, w, h);
+        let east = TruthField::new(east_of(SKY_CENTRE, 0.6), SKY_SCALE_ARCSEC, SKY_ROTATION_DEG, false, w, h);
+        let paths = vec![sky_tile(dir.path(), "west", &west, &rows, true, 1), sky_tile(dir.path(), "east", &east, &rows, false, 2)];
+        let env = MemorySky::frozen_at(rows, 2000.0);
+        let out_dir = text(&dir.path().join("out"));
+
+        let run =
+            run_mosaic_request(&paths, &out_dir, Some("frozen"), &MosaicRequest::default(), &env, None, &never_cancelled, &no_report)
+                .unwrap();
+
+        assert_eq!(run["tiles"][1]["solve"]["catalog"], TIER0_LABEL, "{}", run["tiles"][1]);
+        let written = history(&hdu(run["fits_path"].as_str().unwrap(), 1)).join(" ");
+        let epoch_line = format!(
+            "Plate solved against {TIER0_LABEL}, star positions at J2000.0 without proper motions: the WCS is tied to the sky of J2000.0"
+        );
+        assert!(written.contains(&epoch_line), "the epoch line of the tile solve is missing from HISTORY: {written}");
+        assert_eq!(written.matches(&epoch_line).count(), 1, "{written}");
     }
 
     #[test]

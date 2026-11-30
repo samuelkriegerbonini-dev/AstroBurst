@@ -37,7 +37,7 @@ const SECTION_TIPS = {
 function AstrometryTool() {
   const { publishProcessed } = useRenderActions();
   const { starOverlayRef } = useStarOverlayContext();
-  const { effectivePath, compositeOnScreen, rgbPath, regionKey, measureKey, targetWidth, targetHeight, filePath, fileKey, detectionScope, starsOnMeasuredImage } =
+  const { effectivePath, compositeOnScreen, rgbPath, regionKey, measureKey, targetWidth, targetHeight, filePath, fileKey, detectionScope, starsOnMeasuredImage, rowOrder } =
     useAnalysisMeasure();
   const { result: starResult, loading: starLoading, error: detectError } = useStarDetection(detectionScope);
   const sectionTip = useSectionTip(ASTROMETRY_SECTIONS, SECTION_TIPS);
@@ -100,6 +100,7 @@ function AstrometryTool() {
             imageHeight={starResult?.image_height || targetHeight}
             elapsed={starResult?.elapsed_ms || 0}
             overlayCanvasRef={starOverlayRef}
+            rowOrder={rowOrder}
             filePath={regionKey}
             solvePath={effectivePath}
             sourceBadge={compositeMeasurementBadge}

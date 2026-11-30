@@ -320,7 +320,11 @@ pub fn parse_gaia_tie_tsv(body: &str) -> Result<Vec<GaiaRow>, String> {
 }
 
 pub fn propagate_epoch(rows: &mut [CatalogRow], epoch_year: f64) {
-    let dt_years = epoch_year - GAIA_REFERENCE_EPOCH_YEAR;
+    propagate_epoch_from(rows, GAIA_REFERENCE_EPOCH_YEAR, epoch_year);
+}
+
+pub fn propagate_epoch_from(rows: &mut [CatalogRow], reference_epoch_year: f64, epoch_year: f64) {
+    let dt_years = epoch_year - reference_epoch_year;
     for row in rows.iter_mut() {
         row.ra_epoch = row.ra;
         row.dec_epoch = row.dec;
@@ -1237,6 +1241,34 @@ mag\tdeg\tdeg\t\tmas/yr\tmas/yr\tmas\tmag\tmag\tmag\n\
         propagate_epoch(&mut rows, GAIA_REFERENCE_EPOCH_YEAR);
         assert_eq!(rows[0].ra_epoch, 150.0);
         assert_eq!(rows[1].dec_epoch, 60.0);
+    }
+
+    #[test]
+    fn propagate_epoch_from_counts_the_years_from_the_epoch_of_the_catalogue() {
+        let mut star = row("star", 10.0, 0.0);
+        star.pm_ra_masyr = Some(100.0);
+        star.pm_dec_masyr = Some(-50.0);
+        let mut rows = vec![star, row("fixed", 10.0, 0.0)];
+
+        propagate_epoch_from(&mut rows, 2000.0, 2010.0);
+
+        let d_ra_mas = (rows[0].ra_epoch - 10.0) * 3_600_000.0;
+        let d_dec_mas = rows[0].dec_epoch * 3_600_000.0;
+        assert!(
+            (d_ra_mas - 1000.0).abs() < 1e-6 && (d_dec_mas + 500.0).abs() < 1e-6,
+            "10 years at (+100, -50) mas/yr from a J2000.0 catalogue is (+1000, -500) mas, got ({d_ra_mas}, {d_dec_mas}) mas"
+        );
+        assert_eq!((rows[0].ra, rows[0].dec), (10.0, 0.0), "the catalogue position is kept");
+        assert_eq!((rows[1].ra_epoch, rows[1].dec_epoch), (10.0, 0.0));
+
+        propagate_epoch_from(&mut rows, 2000.0, 2000.0);
+        assert_eq!((rows[0].ra_epoch, rows[0].dec_epoch), (10.0, 0.0));
+
+        let mut gaia = vec![rows[0].clone()];
+        let mut same = vec![rows[0].clone()];
+        propagate_epoch(&mut gaia, 2026.5);
+        propagate_epoch_from(&mut same, GAIA_REFERENCE_EPOCH_YEAR, 2026.5);
+        assert_eq!((gaia[0].ra_epoch.to_bits(), gaia[0].dec_epoch.to_bits()), (same[0].ra_epoch.to_bits(), same[0].dec_epoch.to_bits()));
     }
 
     #[test]

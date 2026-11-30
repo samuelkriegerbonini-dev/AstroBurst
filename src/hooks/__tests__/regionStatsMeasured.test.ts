@@ -78,8 +78,26 @@ describe("measuredOf", () => {
       notes: [note],
       bunit: "adu",
       summedUnit: "adu",
+      zeroRule: "auto",
+      zeroOutcome: null,
     });
     expect(measured.regions).toBe(regions);
+  });
+
+  it("keeps the requested zero rule and the rule the backend applied to the image", () => {
+    const r = region("a", { shape: "circle", x: 5, y: 5, r: 2 });
+    const outcome = { requested: "auto" as const, applied: "data" as const, zeros_left_out: 0, nonfinite_left_out: 1 };
+    const failed = { id: "b", stats: null, error: "circle region contains no finite pixels" };
+    const measured = measuredOf([r], false, { sigma: null, maxiters: null }, [
+      chunk({ regions: [failed] }),
+      chunk({ regions: [{ id: "a", stats: { zero_rule: outcome } as never, error: null }] }),
+    ], "auto");
+    expect(measured.zeroRule).toBe("auto");
+    expect(measured.zeroOutcome).toEqual(outcome);
+    expect(measuredOf([r], false, { sigma: null, maxiters: null }, [chunk({ regions: [failed] })], "padding")).toMatchObject({
+      zeroRule: "padding",
+      zeroOutcome: null,
+    });
   });
 });
 

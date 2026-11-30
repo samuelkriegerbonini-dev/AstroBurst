@@ -395,6 +395,11 @@ fn png_rgb_composite_only_when_no_real_path() {
     assert!(!png_rgb_uses_composite([a, b, c]));
 }
 
+fn fits_pixel_0_0(png: &str) -> [u8; 3] {
+    let img = image::open(png).unwrap().to_rgb8();
+    img.get_pixel(0, img.height() - 1).0
+}
+
 fn tmp_path(dir: &tempfile::TempDir, name: &str) -> String {
     dir.path().join(name).to_str().unwrap().to_string()
 }
@@ -515,7 +520,7 @@ async fn export_rgb_png_rejects_stf_values_outside_the_unit_range() {
     for bad in [2.0, -0.1, f64::NAN] {
         let err = export_rgb_png(
             None, None, None, out.clone(), Some(8), Some(true),
-            None, Some(bad), None, None, None, None, None, None, None, None,
+            None, Some(bad), None, None, None, None, None, None, None, None, None,
         )
         .await
         .unwrap_err();
@@ -537,9 +542,14 @@ async fn the_linear_composite_png_honours_a_neutral_midtone_stf_and_the_linked_f
     );
 
     let (s, m, h) = (Some(0.1), Some(0.5), Some(0.9));
-    let value = export_rgb_png(None, None, None, out.clone(), Some(8), Some(true), s, m, h, s, m, h, s, m, h, Some(false)).await;
+    let top_down = Some("top-down".to_string());
+    let value = export_rgb_png(None, None, None, out.clone(), Some(8), Some(true), s, m, h, s, m, h, s, m, h, Some(false), top_down).await;
+    let upright = tmp_path(&dir, "composite_linear_bottom_up.png");
+    export_rgb_png(None, None, None, upright.clone(), Some(8), Some(true), s, m, h, s, m, h, s, m, h, Some(false), None).await.unwrap();
     helpers::clear_composite();
     assert_eq!(value.unwrap()[RES_APPLY_STF], json!(true));
+    let flipped: Vec<Vec<[u8; 3]>> = png_rgb8_rows(&out).into_iter().rev().collect();
+    assert_eq!(png_rgb8_rows(&upright), flipped, "a composite has no header: by default its PNG has row 0 at the bottom, as the viewer shows it");
 
     let (er, eg, eb) = apply_each(ch.planes(), [stf(0.1, 0.5, 0.9); 3], ch.stats());
     render_rgb_png((&er, &eg, &eb), 8, &expected_path).unwrap();
@@ -587,7 +597,7 @@ async fn an_rgb_fits_given_for_all_three_channels_exports_its_own_planes() {
     let png_out = tmp_path(&dir, "osc_rgb.png");
     export_rgb_png(
         Some(src.clone()), Some(src.clone()), Some(src), png_out.clone(), Some(8), None,
-        None, None, None, None, None, None, None, None, None, None,
+        None, None, None, None, None, None, None, None, None, None, None,
     )
     .await
     .unwrap();
@@ -755,11 +765,11 @@ async fn png_export_of_display_referred_channels_skips_the_auto_stf() {
         async move {
             let res = export_rgb_png(
                 p.clone(), p.clone(), p, out.clone(), Some(8), None,
-                None, None, None, None, None, None, None, None, None, Some(true),
+                None, None, None, None, None, None, None, None, None, Some(true), None,
             )
             .await
             .unwrap();
-            let background = image::open(&out).unwrap().to_rgb8().get_pixel(0, 0).0;
+            let background = fits_pixel_0_0(&out);
             (res, background)
         }
     };
@@ -804,11 +814,11 @@ async fn png_export_of_a_display_referred_rgb_fits_skips_the_auto_stf() {
         async move {
             let res = export_rgb_png(
                 p.clone(), p.clone(), p, out.clone(), Some(8), None,
-                None, None, None, None, None, None, None, None, None, Some(true),
+                None, None, None, None, None, None, None, None, None, Some(true), None,
             )
             .await
             .unwrap();
-            let background = image::open(&out).unwrap().to_rgb8().get_pixel(0, 0).0;
+            let background = fits_pixel_0_0(&out);
             (res, background)
         }
     };
@@ -842,8 +852,8 @@ async fn export_as_png_of_a_display_referred_rgb_fits_writes_it_as_shown() {
         let out = tmp_path(&dir, name);
         let path = path.to_string();
         async move {
-            let res = export_png(path, out.clone(), Some(8), None, None, None, None).await.unwrap();
-            let background = image::open(&out).unwrap().to_rgb8().get_pixel(0, 0).0;
+            let res = export_png(path, out.clone(), Some(8), None, None, None, None, None).await.unwrap();
+            let background = fits_pixel_0_0(&out);
             (res, background)
         }
     };
@@ -1003,7 +1013,7 @@ async fn png_exports_carry_the_input_identity_as_text_chunks() {
     let key = calibrated_source(&dir);
     let file = key.trim_end_matches("#hdu=1").to_string();
     let out = tmp_path(&dir, "identified.png");
-    export_png(key.clone(), out.clone(), Some(16), Some(true), Some(0.0), Some(0.25), Some(1.0)).await.unwrap();
+    export_png(key.clone(), out.clone(), Some(16), Some(true), Some(0.0), Some(0.25), Some(1.0), None).await.unwrap();
     let text = png_text_chunks(&out);
     assert_eq!(text.get("ABOP").map(String::as_str), Some("export_png"), "{text:?}");
     assert_eq!(text.get("ABSRC"), Some(&key));
@@ -1018,7 +1028,7 @@ async fn png_exports_carry_the_input_identity_as_text_chunks() {
 
     let rgb_out = tmp_path(&dir, "identified_rgb.png");
     let p = Some(file.clone());
-    export_rgb_png(p.clone(), p.clone(), p, rgb_out.clone(), Some(8), None, None, None, None, None, None, None, None, None, None, None)
+    export_rgb_png(p.clone(), p.clone(), p, rgb_out.clone(), Some(8), None, None, None, None, None, None, None, None, None, None, None, None)
         .await
         .unwrap();
     let text = png_text_chunks(&rgb_out);
@@ -1027,4 +1037,79 @@ async fn png_exports_carry_the_input_identity_as_text_chunks() {
     assert_eq!(inputs.as_array().map(Vec::len), Some(3));
     assert_eq!(inputs[1]["ref"], json!(file));
     image::open(&rgb_out).expect("the RGB PNG with text chunks still decodes");
+}
+
+fn png_luma8_rows(path: &str) -> Vec<Vec<u8>> {
+    let img = image::open(path).unwrap().to_luma8();
+    (0..img.height()).map(|y| (0..img.width()).map(|x| img.get_pixel(x, y)[0]).collect()).collect()
+}
+
+fn png_rgb8_rows(path: &str) -> Vec<Vec<[u8; 3]>> {
+    let img = image::open(path).unwrap().to_rgb8();
+    (0..img.height()).map(|y| (0..img.width()).map(|x| img.get_pixel(x, y).0).collect()).collect()
+}
+
+fn linear_png_row(fits_row: usize) -> Vec<u8> {
+    (0..8).map(|x| (((8 * fits_row + x) as f64) * 255.0 / 47.0).round() as u8).collect()
+}
+
+#[tokio::test]
+async fn a_png_export_of_a_standard_fits_puts_fits_row_0_at_the_bottom_as_the_viewer_and_ds9_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = tmp_path(&dir, "standard_rows.fits");
+    crate::infra::fits::writer::write_fits_mono(&src, &ramp(1.0), None).unwrap();
+    let out = tmp_path(&dir, "standard_rows.png");
+    export_png(src, out.clone(), Some(8), None, None, None, None, None).await.unwrap();
+    let expected: Vec<Vec<u8>> = (0..6).map(|k| linear_png_row(5 - k)).collect();
+    assert_eq!(png_luma8_rows(&out), expected, "PNG rows from the top must be FITS rows 6 down to 1 (min-max scaling of 1 + 8y + x over 1..48)");
+}
+
+#[tokio::test]
+async fn a_png_export_of_a_roworder_top_down_fits_keeps_the_0_9_row_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = tmp_path(&dir, "top_down_rows.fits");
+    let header = header_with(&[("ROWORDER", "'TOP-DOWN'")]);
+    crate::infra::fits::writer::write_fits_mono(&src, &ramp(1.0), Some(&header)).unwrap();
+    let out = tmp_path(&dir, "top_down_rows.png");
+    export_png(src, out.clone(), Some(8), None, None, None, None, None).await.unwrap();
+    let expected: Vec<Vec<u8>> = (0..6).map(linear_png_row).collect();
+    assert_eq!(png_luma8_rows(&out), expected);
+}
+
+#[tokio::test]
+async fn an_rgb_png_export_of_a_standard_fits_is_the_top_down_export_turned_upside_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let (r, g, b) = (ramp(1.0), ramp(100.0), ramp(1000.0));
+    let standard = tmp_path(&dir, "standard_rgb.fits");
+    crate::infra::fits::writer::write_fits_rgb(&standard, &r, &g, &b, Some(&header_with(&[("OBJECT", "'NGC7000'")]))).unwrap();
+    let top_down = tmp_path(&dir, "top_down_rgb.fits");
+    crate::infra::fits::writer::write_fits_rgb(&top_down, &r, &g, &b, Some(&header_with(&[("OBJECT", "'NGC7000'"), ("ROWORDER", "'TOP-DOWN'")]))).unwrap();
+    let export = |src: String, name: &str| {
+        let out = tmp_path(&dir, name);
+        let s = Some(src);
+        async move {
+            export_rgb_png(s.clone(), s.clone(), s, out.clone(), Some(8), None, None, None, None, None, None, None, None, None, None, None, None)
+                .await
+                .unwrap();
+            png_rgb8_rows(&out)
+        }
+    };
+    let standard_rows = export(standard, "standard_rgb.png").await;
+    let top_down_rows = export(top_down, "top_down_rgb.png").await;
+    let flipped: Vec<Vec<[u8; 3]>> = top_down_rows.iter().rev().cloned().collect();
+    assert_eq!(standard_rows, flipped, "the standard RGB PNG must hold the same rows as the top-down one, in reverse order");
+    assert_ne!(standard_rows.first(), top_down_rows.first(), "the ramp makes the first and the last rows differ");
+}
+
+#[tokio::test]
+async fn a_png_export_follows_the_row_order_the_viewer_sends_and_refuses_an_unknown_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = tmp_path(&dir, "standard_asked_top_down.fits");
+    crate::infra::fits::writer::write_fits_mono(&src, &ramp(1.0), None).unwrap();
+    let out = tmp_path(&dir, "standard_asked_top_down.png");
+    export_png(src.clone(), out.clone(), Some(8), None, None, None, None, Some("top-down".to_string())).await.unwrap();
+    let expected: Vec<Vec<u8>> = (0..6).map(linear_png_row).collect();
+    assert_eq!(png_luma8_rows(&out), expected);
+    let err = export_png(src, out, Some(8), None, None, None, None, Some("sideways".to_string())).await.unwrap_err();
+    assert!(err.contains("row_order") && err.contains("sideways"), "{err}");
 }

@@ -129,6 +129,14 @@ fn frozen_epoch_warning(catalog: &dyn CatalogProvider, observed_year: Option<f64
     ))
 }
 
+pub fn frozen_epoch_history(catalog: &dyn CatalogProvider) -> Option<String> {
+    let epoch = catalog.fixed_epoch_year().filter(|year| year.is_finite())?;
+    Some(format!(
+        "Plate solved against {}, star positions at J{epoch:.1} without proper motions: the WCS is tied to the sky of J{epoch:.1}",
+        catalog.label()
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::core::astrometry::local_solve) fn solve_detections(
     started: Instant,

@@ -18,6 +18,8 @@ import {
   isBlankDraft,
   leftOutRows,
   onDifferentScales,
+  WHITE_LIGHT_B_ON_BOUND_NOTE,
+  whiteLightOriginText,
   whiteLightValues,
   type TransitDraft,
 } from "../tsoTransitSpectrum";
@@ -264,6 +266,42 @@ describe("tsoTransitSpectrum", () => {
     expect(whiteLightValues(entry("u1", { free: true, at_bound: true }))).toEqual(values);
     expect(whiteLightValues(entry("b", { free: false, at_bound: true }))).toEqual(values);
     expect(whiteLightValues(entry("t0", { free: true, at_bound: false }))).toEqual(values);
+  });
+
+  it("takes a white-light fit whose impact parameter is held at 0, with a note, and still refuses the other limits", () => {
+    const central = whiteLightValues(entry("b", { value: 0, err: null, free: true, at_bound: true }));
+    expect(central).toEqual({
+      periodDays: 1.4079405,
+      t0: 60061.507668411155,
+      aRs: 336,
+      b: 0,
+      rp: 7.72564861863833,
+      u1: 0.2,
+      u2: 0.25,
+      baselineOrder: 1,
+      note: WHITE_LIGHT_B_ON_BOUND_NOTE,
+    });
+    expect(WHITE_LIGHT_B_ON_BOUND_NOTE).toBe(
+      "b ended on its bound 0 in the white-light fit (a central transit): every bin is fitted with b fixed at 0",
+    );
+    expect(draftFromWhiteLight(central!, EMPTY_TRANSIT_DRAFT).bText).toBe("0");
+    expect(whiteLightOriginText(central)).toBe(`Values taken from the white-light fit. ${WHITE_LIGHT_B_ON_BOUND_NOTE}.`);
+
+    const ordinary = whiteLightValues(R);
+    expect(ordinary).not.toHaveProperty("note");
+    expect(whiteLightOriginText(ordinary)).toBe("Values taken from the white-light fit.");
+    expect(whiteLightOriginText(null)).toBe("Values taken from the white-light fit.");
+
+    expect(whiteLightValues(entry("b", { value: 101, err: null, free: true, at_bound: true }))).toBeNull();
+    expect(whiteLightValues(entry("b", { value: 0, err: null, free: true, at_bound: true }))).not.toBeNull();
+    expect(whiteLightValues({ ...entry("b", { value: 0, err: null, free: true, at_bound: true }), converged: false })).toBeNull();
+    expect(whiteLightValues(entry("t0", { value: 0, free: true, at_bound: true }))).toBeNull();
+    expect(whiteLightValues(entry("rp", { value: 0.00001, err: null, free: true, at_bound: true }))).toBeNull();
+    expect(whiteLightValues(entry("a_rs", { value: 1.000001, err: null, free: true, at_bound: true }))).toBeNull();
+    const twoLimits = entry("b", { value: 0, err: null, free: true, at_bound: true });
+    expect(
+      whiteLightValues({ ...twoLimits, parameters: twoLimits.parameters.map((p) => (p.name === "t0" ? { ...p, at_bound: true } : p)) }),
+    ).toBeNull();
   });
 
   it("reads a draft into the request of the command", () => {

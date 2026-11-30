@@ -320,6 +320,30 @@ describe("spectrumCsv", () => {
     expect(lines.indexOf(headerRow(csv))).toBe(lines.filter((line) => line.startsWith("#")).length);
   });
 
+  it("spectrumCsv ends a region spectrum with the per-channel aperture coverage and says how many channels were left out", () => {
+    const region = regionSpectrum({
+      sum: [5, NaN, 7],
+      sum_raw: [5, 3, 7],
+      coverage: [1, 0.5, 1],
+      used_weight: [28.27, 14.135, 28.27],
+      n_incomplete_channels: 1,
+    });
+    const csv = spectrumCsv(exportInput({ values: [5, NaN, 7], region }));
+    const header = headerRow(csv);
+    expect(header).toBe("channel,wavelength_vacuum_um,frequency_ghz,flux,flux_unit,flux_jy,npix,bg_subtracted,n_bg,coverage,used_weight");
+    const rows = dataRows(csv);
+    expect(rows[1].endsWith(",0.5,14.135")).toBe(true);
+    expect(rows[1].split(",")[3]).toBe("");
+    expect(csvLines(csv)).toContain(
+      "# incomplete_channels: 1 of 3 channels lost aperture spaxels that other channels kept; their sum and Jy are blank; coverage is the fraction of the aperture each channel kept, used_weight the pixels it kept",
+    );
+    const complete = spectrumCsv(exportInput({ region: regionSpectrum({ coverage: [1, 1, 1], n_incomplete_channels: 0 }) }));
+    expect(csvLines(complete)).toContain(
+      "# incomplete_channels: 0 of 3 channels lost aperture spaxels that other channels kept; their sum and Jy are blank; coverage is the fraction of the aperture each channel kept, used_weight the pixels it kept",
+    );
+    expect(headerRow(spectrumCsv(exportInput()))).toBe("channel,wavelength_vacuum_um,frequency_ghz,flux,flux_unit,flux_jy,npix,bg_subtracted,n_bg");
+  });
+
   it("spectrumCsv omits the displayed column on an unknown axis and the Jy column without calibration, blanks NaN flux and writes both notes", () => {
     const csv = spectrumCsv(
       exportInput({

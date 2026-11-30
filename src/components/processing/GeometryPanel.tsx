@@ -1,4 +1,4 @@
-import { geometryShowLabel } from "./geometryLabels";
+import { geometryOpAsShown, geometryShowLabel } from "./geometryLabels";
 import { useCallback, type ReactNode } from "react";
 import { ArrowLeftRight, RefreshCw, RotateCcw } from "lucide-react";
 import { ResultGrid, ErrorAlert, SectionHeader } from "../ui";
@@ -8,10 +8,11 @@ import { ingestUnlessLoaded, showWhenLoaded } from "../../hooks/useFileIngest";
 import { useSelectOnLoadPath } from "../../hooks/useFileStore";
 import { GEOMETRY_OPS, transformGeometry, type GeometryOp, type GeometryResult } from "../../services/imageGeometry";
 import { samePath } from "../../utils/processingChain";
+import { rasterFlip, rowOrderOf } from "../../utils/pixelMapping";
 import { fileOnlyNotice, type CompositeNoticeProps } from "./compositeProps";
 
 interface GeometryPanelProps extends CompositeNoticeProps {
-  selectedFile: { path: string; name?: string; result?: { previewUrl?: string | null } | null } | null;
+  selectedFile: { path: string; name?: string; result?: { previewUrl?: string | null; header?: Record<string, string> | null } | null } | null;
   outputDir: string;
   fileKey?: string | null;
 }
@@ -55,11 +56,14 @@ export default function GeometryPanel({ selectedFile, outputDir, fileKey, compos
   const canRun = inputPath !== null;
   const awaitedPath = useSelectOnLoadPath();
   const opening = result !== null && awaitedPath !== null && samePath(awaitedPath, result.res.fits_path);
+  const rowOrder = rowOrderOf(selectedFile?.result?.header);
+  const thumbnailTransform = rasterFlip(rowOrder);
 
   const handleOp = useCallback(
-    (op: GeometryOp) => {
+    (shownOp: GeometryOp) => {
       if (!inputPath) return;
       const path = inputPath;
+      const op = geometryOpAsShown(shownOp, rowOrder);
       const beforeUrl = displayed.previewOnly ? (selectedFile?.result?.previewUrl ?? null) : displayed.previewUrl;
       void run(async () => {
         const res = await transformGeometry(path, outputDir, op);
@@ -67,8 +71,9 @@ export default function GeometryPanel({ selectedFile, outputDir, fileKey, compos
         return { res, beforeUrl, afterUrl: bustPreviewUrl(res.previewUrl, Date.now()) };
       });
     },
-    [inputPath, displayed.previewOnly, displayed.previewUrl, selectedFile, outputDir, run],
+    [inputPath, rowOrder, displayed.previewOnly, displayed.previewUrl, selectedFile, outputDir, run],
   );
+  const shownResultOp = result ? geometryOpAsShown(result.res.op, rowOrder) : null;
 
   return (
     <div className="flex flex-col gap-3 p-3">
@@ -117,18 +122,18 @@ export default function GeometryPanel({ selectedFile, outputDir, fileKey, compos
             {opening ? OPENING_LABEL : geometryShowLabel(result.res.op)}
           </button>
           <ResultGrid items={[
-            { label: "Operation", value: OP_LABELS[result.res.op]?.title ?? result.res.op },
+            { label: "Operation", value: (shownResultOp && OP_LABELS[shownResultOp]?.title) ?? result.res.op },
             { label: "WCS", value: result.res.wcs_updated ? "updated" : "none" },
             { label: "Time", value: `${(result.res.elapsed_ms / 1000).toFixed(2)}s` },
           ]} />
           {result.beforeUrl && result.afterUrl && (
             <div className="grid grid-cols-2 gap-2">
               <figure className="flex flex-col gap-1">
-                <img src={result.beforeUrl} alt="Before" className="h-36 w-full rounded bg-zinc-900 object-contain" draggable={false} />
+                <img src={result.beforeUrl} alt="Before" className="h-36 w-full rounded bg-zinc-900 object-contain" draggable={false} style={{ transform: thumbnailTransform }} />
                 <figcaption className="text-center text-[10px] text-zinc-500">Before</figcaption>
               </figure>
               <figure className="flex flex-col gap-1">
-                <img src={result.afterUrl} alt="After" className="h-36 w-full rounded bg-zinc-900 object-contain" draggable={false} />
+                <img src={result.afterUrl} alt="After" className="h-36 w-full rounded bg-zinc-900 object-contain" draggable={false} style={{ transform: thumbnailTransform }} />
                 <figcaption className="text-center text-[10px] text-zinc-500">After</figcaption>
               </figure>
             </div>

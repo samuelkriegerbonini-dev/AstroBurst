@@ -3,6 +3,8 @@ import { Activity } from "lucide-react";
 import type { FftData } from "../../shared/types";
 import MeasurementBadge from "./MeasurementBadge";
 import { fftFrequencyReadout, fftGridTitle, fftSizeLabel } from "../../utils/analysisLabels";
+import { cyclesPerImagePixel } from "../../utils/fftHeader";
+import { DEFAULT_ROW_ORDER, rasterFlip, rowFromTop, type RowOrder } from "../../utils/pixelMapping";
 
 interface HoveredCoord {
   fx: string;
@@ -12,9 +14,10 @@ interface HoveredCoord {
 interface FFTPanelProps {
   filePath: string | null;
   computeFftSpectrum: (path: string) => Promise<FftData>;
+  rowOrder?: RowOrder;
 }
 
-function FFTPanel({ filePath, computeFftSpectrum }: FFTPanelProps) {
+function FFTPanel({ filePath, computeFftSpectrum, rowOrder = DEFAULT_ROW_ORDER }: FFTPanelProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [fftData, setFftData] = useState<FftData | null>(null);
   const [loading, setLoading] = useState(false);
@@ -76,15 +79,15 @@ function FFTPanel({ filePath, computeFftSpectrum }: FFTPanelProps) {
       if (!fftData) return;
       const rect = e.currentTarget.getBoundingClientRect();
       const x = ((e.clientX - rect.left) / rect.width) * fftData.width;
-      const y = ((e.clientY - rect.top) / rect.height) * fftData.height;
-      const fx = (x - fftData.width / 2) / fftData.width;
-      const fy = (y - fftData.height / 2) / fftData.height;
+      const y = rowFromTop(((e.clientY - rect.top) / rect.height) * fftData.height, fftData.height, rowOrder);
+      const fx = cyclesPerImagePixel(x, fftData.width, fftData.bin_cols);
+      const fy = cyclesPerImagePixel(y, fftData.height, fftData.bin_rows);
       const next = { fx: fx.toFixed(3), fy: fy.toFixed(3) };
       setHoveredCoord((prev) =>
         prev && prev.fx === next.fx && prev.fy === next.fy ? prev : next,
       );
     },
-    [fftData],
+    [fftData, rowOrder],
   );
 
   const handleMouseLeave = useCallback(() => setHoveredCoord(null), []);
@@ -147,6 +150,7 @@ function FFTPanel({ filePath, computeFftSpectrum }: FFTPanelProps) {
                 maxHeight: 512,
                 imageRendering: "pixelated",
                 border: "1px solid rgba(63,63,70,0.3)",
+                transform: rasterFlip(rowOrder),
               }}
               onMouseMove={handleMouseMove}
               onMouseLeave={handleMouseLeave}
@@ -169,6 +173,8 @@ function FFTPanel({ filePath, computeFftSpectrum }: FFTPanelProps) {
                 imageWidth: fftData.image_width ?? fftData.width,
                 imageHeight: fftData.image_height ?? fftData.height,
                 downsampled: fftData.downsampled === true,
+                binCols: fftData.bin_cols,
+                binRows: fftData.bin_rows,
               })}
             </span>
             {hoveredCoord && (

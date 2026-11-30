@@ -53,6 +53,7 @@ import {
 } from "../../../utils/blendWeights";
 import { usePointingOverlap } from "../../../hooks/usePointingOverlap";
 import { stfTripleOf } from "../../../utils/compositeStfResponse";
+import { blendWeightsChangedSinceBlend } from "../blendWeightsChanged";
 
 interface BlendStepProps {
   state: WizardState;
@@ -113,7 +114,7 @@ export default function BlendStep({
   onCompositeOp,
 }: BlendStepProps) {
   const { compositeStfR, compositeStfG, compositeStfB, compositeStfLinked } = useCompositeStf();
-  const { begin, beginComposite, discardLateComposite } = useWizardRunGuard();
+  const { begin, beginComposite, discardLateComposite, trackRun } = useWizardRunGuard();
   const [loading, setLoading] = useState(false);
   const [levelProgress, setLevelProgress] = useState<string | null>(null);
   const matchOn = useMemo(() => levelMatchEnabled(state, files, filterDetections), [state, files, filterDetections]);
@@ -306,9 +307,7 @@ export default function BlendStep({
   }, [filledBins, state, activeWeights, matchOn, files, onLevelScales, onCompositeReady, onCompositeOp, begin, beginComposite, discardLateComposite]);
 
   const lPath = useMemo(() => resolveChannelPath(state, "l"), [state]);
-  const blendedSignature = state.compositeHistory.signature;
-  const weightsChanged =
-    state.compositeReady && blendedSignature !== null && blendedSignature !== blendWeightsSignature(activeWeights, matchOn);
+  const weightsChanged = blendWeightsChangedSinceBlend(state, files, filterDetections);
 
   const handleApplyLrgb = useCallback(async () => {
     if (!lPath) return;
@@ -400,7 +399,7 @@ export default function BlendStep({
       )}
 
       <div className="flex flex-col gap-0.5">
-        <div className="grid grid-cols-[1fr_60px_60px_60px] gap-1 px-1 text-[9px] text-zinc-600 uppercase tracking-wider">
+        <div className="grid grid-cols-[minmax(0,1fr)_44px_44px_44px] gap-1 px-1 text-[9px] text-zinc-600 uppercase tracking-wider">
           <span>Channel</span>
           <span className="text-center text-red-400/90">R</span>
           <span className="text-center text-green-400/90">G</span>
@@ -411,7 +410,7 @@ export default function BlendStep({
           const bin = state.bins.find((b) => b.id === w.channelId);
           if (!bin) return null;
           return (
-            <div key={w.channelId} className="grid grid-cols-[1fr_60px_60px_60px] gap-1 items-center py-1 border-b border-zinc-800/20">
+            <div key={w.channelId} className="grid grid-cols-[minmax(0,1fr)_44px_44px_44px] gap-1 items-center py-1 border-b border-zinc-800/20">
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="w-2 h-2 rounded-full shrink-0" style={{ background: bin.color }} />
                 <span className="text-[10px] text-zinc-300">{bin.shortLabel}</span>
@@ -507,7 +506,7 @@ export default function BlendStep({
         runningLabel={levelProgress ?? "Blending..."}
         running={loading}
         accent="amber"
-        onClick={handleRunBlend}
+        onClick={() => trackRun(handleRunBlend())}
       />
       {weightsChanged && !loading && (
         <div className="text-[9px] text-amber-400/90" data-testid="blend-weights-changed">{BLEND_WEIGHTS_CHANGED}</div>
@@ -572,7 +571,7 @@ export default function BlendStep({
             runningLabel="Combining..."
             running={lrgbLoading}
             accent="sky"
-            onClick={handleApplyLrgb}
+            onClick={() => trackRun(handleApplyLrgb())}
           />
           <div className="text-[9px] text-zinc-600">
             Transfers the L channel structure onto the composite, keeping color ratios. Updates the composite cache; re-run Blend to undo.

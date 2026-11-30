@@ -1,0 +1,18 @@
+.ab-header-card-row[data-important] {
+  background: color-mix(in srgb, var(--ab-amber) 4%, transparent);
+}
+
+.ab-header-card-row:hover,
+.ab-header-card-row:focus-within {
+  background: var(--ab-bg-hover);
+}
+
+.ab-header-assign {
+  background: var(--ab-chip-edge);
+}
+
+.ab-header-assign:hover,
+.ab-header-assign:focus-visible {
+  background: var(--ab-chip-bg);
+  box-shadow: 0 0 12px var(--ab-chip-glow);
+}

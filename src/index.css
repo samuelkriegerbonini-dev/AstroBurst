@@ -42,6 +42,14 @@
   --ab-amber: #f59e0b;
   --ab-rose: #f43f5e;
   --ab-purple: #a855f7;
+  --ab-purple-soft: #c084fc;
+
+  --ab-readout-value: #fcd34d;
+  --ab-readout-wavelength: #a78bfa;
+  --ab-readout-sky: #6ee7b7;
+
+  --ab-bg-bar: rgba(5, 5, 16, 0.6);
+  --ab-bg-viewer: rgba(5, 5, 16, 0.9);
 
   --ab-radius-sm: 6px;
   --ab-radius-md: 8px;
@@ -59,8 +67,13 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   background-color: var(--ab-deep);
-  color: #fafafa;
+  color: var(--ab-text-1);
   overflow: hidden;
+}
+
+.ab-app-footer {
+  border-top: 1px solid var(--ab-border);
+  background: var(--ab-bg-bar);
 }
 
 button,

@@ -14,7 +14,8 @@ import { BACKGROUND_PROGRESS_EVENT } from "../../shared/types/processing";
 import { Slider, Toggle, RunButton, ResultGrid, ChainBanner, ErrorAlert, SectionHeader, CompareView } from "../ui";
 import { useRegionDoc } from "../../hooks/useRegionStore";
 import { useRegionKey } from "../../hooks/useRegionKey";
-import { useRenderContext } from "../../context/PreviewContext";
+import { useRenderContext, useSelectedRowOrder } from "../../context/PreviewContext";
+import { rasterFlip } from "../../utils/pixelMapping";
 import { useCompositeStf } from "../../context/CompositeContext";
 import { chainHoldsOutput } from "../../utils/processingChain";
 import { COMPOSITE_RUN_KEY, compositeChainHolds } from "../../utils/compositeChain";
@@ -212,6 +213,7 @@ export default function BackgroundPanel({
   const [lastAutoGrid, setLastAutoGrid] = useState(DBE_DEFAULT_AUTO_GRID);
   const { running: isRunning, blocked, busyTitle, result: runResult, error, run } = useProcessingRun<BackgroundRun>("background", compositeMode ? COMPOSITE_RUN_KEY : fileKey ?? null);
   const { chain } = useRenderContext();
+  const previewTransform = rasterFlip(useSelectedRowOrder());
   const compositeChain = useCompositeChain();
   const { compositeStfR, compositeStfG, compositeStfB, compositeStfLinked } = useCompositeStf();
   const displayStf = useMemo(
@@ -632,9 +634,9 @@ export default function BackgroundPanel({
                 <CompareView originalUrl={result.inputUrl} resultUrl={result.correctedUrl} originalLabel={result.inputLabel} resultLabel={resultLabel} accent="emerald" />
               ) : (
                 <div className="relative w-full aspect-square rounded-lg overflow-hidden bg-zinc-900 border border-zinc-700/50">
-                  <img src={showModel ? result.modelUrl : result.correctedUrl} alt={showModel ? modelLabel : "Corrected"} className="absolute inset-0 w-full h-full object-contain" draggable={false} />
+                  <img src={showModel ? result.modelUrl : result.correctedUrl} alt={showModel ? modelLabel : "Corrected"} className="absolute inset-0 w-full h-full object-contain" draggable={false} style={{ transform: previewTransform }} />
                   {canOverlay && showSamples && splineSamples && overlayDims && (
-                    <svg viewBox={`0 0 ${overlayDims[0]} ${overlayDims[1]}`} preserveAspectRatio="xMidYMid meet" className="absolute inset-0 w-full h-full pointer-events-none">
+                    <svg viewBox={`0 0 ${overlayDims[0]} ${overlayDims[1]}`} preserveAspectRatio="xMidYMid meet" className="absolute inset-0 w-full h-full pointer-events-none" style={{ transform: previewTransform }}>
                       {splineSamples.map((s, i) => (
                         <rect
                           key={i}

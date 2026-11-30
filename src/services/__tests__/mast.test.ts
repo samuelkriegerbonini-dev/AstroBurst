@@ -45,6 +45,7 @@ import { TauriCommandError } from "../../shared/types/errors";
 import type {
   MastDownloadInput,
   MastDownloadItem,
+  MastMission,
   MastFilterGroup,
   MastFilterOption,
   MastFootprint,
@@ -232,9 +233,18 @@ describe("MAST presets contract", () => {
       action: null,
       error: null,
       calibration: undefined,
+      partBytes: undefined,
     };
     expect(fields(rust, "MastDownloadInput")).toEqual(Object.keys(CAL_INPUT));
     expect(fields(rust, "MastDownloadItem")).toEqual(Object.keys(item));
+  });
+
+  it("mirror the download capability and note of a mission in core/mast/types.rs", () => {
+    const rust = rustSource("core/mast/contract/types.rs");
+    const capabilities: Required<MastMission["capabilities"]> = { search: true, images: false, products: true, downloads: true };
+    const extra: Required<Pick<MastMission, "downloadsNote">> = { downloadsNote: null };
+    expect(fields(rust, "MissionCapabilities")).toEqual(Object.keys(capabilities));
+    expect(fields(rust, "MastMission").slice(-1)).toEqual(Object.keys(extra));
   });
 
   it("mirror the object filter contract of core/mast/types.rs", () => {

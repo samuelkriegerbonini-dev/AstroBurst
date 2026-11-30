@@ -22,7 +22,14 @@ describe("readTilePyramid", () => {
   });
 
   it("falls back to the request and the known dimensions", () => {
-    expect(readTilePyramid(null, "/req/tiles", 5000, 4000)).toEqual({ dir: "/req/tiles", width: 5000, height: 4000, levelCount: null });
+    expect(readTilePyramid(null, "/req/tiles", 5000, 4000)).toEqual({ dir: "/req/tiles", width: 5000, height: 4000, levelCount: null, overlap: 0 });
+  });
+
+  it("reads the tile overlap the backend wrote, and no overlap when the result has none or an invalid one", () => {
+    expect(readTilePyramid({ base_dir: "/t", tile_overlap: 1 }, "/req", 10, 20).overlap).toBe(1);
+    expect(readTilePyramid({ base_dir: "/t" }, "/req", 10, 20).overlap).toBe(0);
+    expect(readTilePyramid({ base_dir: "/t", tile_overlap: -1 }, "/req", 10, 20).overlap).toBe(0);
+    expect(readTilePyramid({ base_dir: "/t", tile_overlap: 0.5 }, "/req", 10, 20).overlap).toBe(0);
   });
 });
 

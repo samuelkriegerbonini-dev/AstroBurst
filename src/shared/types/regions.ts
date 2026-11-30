@@ -1,4 +1,5 @@
 import type { PhotCal } from "../../services/analysis";
+import type { ZeroOutcome } from "./statistics";
 
 export type RegionSystem = "image" | "physical" | "fk5" | "icrs";
 
@@ -67,6 +68,7 @@ export interface RegionStats {
   n_nan: number;
   n_excluded: number;
   n_padding: number;
+  n_no_err?: number;
   area: number;
   bounds: PixelBounds;
   clipped: boolean;
@@ -91,6 +93,7 @@ export interface RegionStats {
   weighted_mean?: number | null;
   calibrated?: RegionCalibrated | null;
   sky?: RegionSky | null;
+  zero_rule?: ZeroOutcome;
 }
 
 export interface RegionSky {
@@ -155,6 +158,7 @@ export interface RadialProfile {
   max_radius: number;
   background: BackgroundEstimate | null;
   bins: RadialBin[];
+  zero_rule?: ZeroOutcome;
   masked: boolean;
   dq_excluded: number | null;
   region_excluded: number;
@@ -220,6 +224,7 @@ export interface SbProfile {
   bin_width: number;
   background: BackgroundEstimate | null;
   bins: SbBin[];
+  zero_rule?: ZeroOutcome;
   r50_px: number | null;
   r80_px: number | null;
   r90_px: number | null;

@@ -4,23 +4,33 @@
 
 Cube Prep uses the same recipe runner as the headless API. SAGUI runs in a separate R process with a private package library. Cube Prep itself does not require R.
 
+## Quick path to a SAGUI map
+
+1. Cube Prep: add one image per filter, keep **Cube for** on **Regional SEDs with SAGUI**, give a PSF file per filter, **Validate & run**.
+2. Check that the summary reads **SAGUI PSF target: <band>**.
+3. **Send to SAGUI**.
+4. In SAGUI, check the R runtime once, choose the number of regions.
+5. **Validate & segment**.
+
 ## Prepare a cube
 
-1. In **Cube Prep**, choose **Add FITS images** or **Use opened images**. Set the dataset and filter for every image. Filename suggestions are only suggestions: verify them against the observations. **Inspect inputs** reports the source unit and whether ERR and DQ extensions exist.
-2. Choose **Scientific MEF for regional SEDs / SAGUI** under **Apply defaults**. Keep **Units** at `Jy/pixel` for SAGUI. Select an alignment reference and a cube reference, and choose a persistent **Working folder**.
-3. Configure the enabled steps. For bands with different PSFs, enable and configure **PSFs**, **Kernels** and **Match**. Check the resulting PSFs, residuals and diagnostics before calling the cube suitable for regional photometry.
-4. Select **Validate** to resolve inputs, filters, parameters and dependencies without running the pipeline. Read its warnings and effective recipe. Then select **Validate & run**.
-5. Inspect the step reports and product list. Use **Open final cube** to load the FITS product in Files, or **Send to SAGUI** to check the current cube and open the SAGUI tool with its path selected. This does not start segmentation. The common PSF target is copied only when the final cube follows a complete matching step with no unmatched band and the kernel diagnostics put every matched band within 2 % of the target FWHM, the tolerance of the kernel warnings; otherwise it remains blank. In SAGUI, **Use Cube Prep result** performs the same input check and selection.
+1. In **Cube Prep**, choose **Add FITS images** or **Use selected image** (adds the image selected in Files). Check the dataset and filter of every image: the filter list shows the registry filters of the dataset with their pivot wavelength, and **Other filter…** allows any name. A check mark says when the file name gave both. Filename suggestions are only suggestions: verify them against the observations. **Inspect inputs** reports the source unit and whether ERR and DQ extensions exist.
+2. Under **Cube for**, keep **Regional SEDs with SAGUI**: it selects the scientific MEF defaults and enables **PSFs**, **Kernels** and **Match** with the automatic kernel choice. Keep **Units** at `Jy/pixel` for SAGUI. The **Reference band** on Inputs defaults to the broadest PSF (the longest pivot wavelength, or the broadest measured PSF after **Measure PSFs**) and applies to every step; a step can override it. Choose where to **Save runs in**; the **Input folder** field appears only when the recipe has relative paths.
+3. The steps are numbered in run order; **Add a step** adds Crop, Edit or Export. A dot marks a step that needs attention; selecting a problem in the list opens its step. In **PSFs** give one file per filter. **Kernels** shows the automatic choice first; the manual settings are folded. Repeated Edit steps each have their own card (**Add edit**, **Remove**). **Redshift** on the Cube step writes the `REDSHIFT` card through an Edit step. Check the resulting PSFs, residuals and diagnostics before calling the cube suitable for regional photometry.
+4. The **Run** button names the first problem until none is left, then reads **Validate & run**; **Validate** checks inputs, filters, parameters and dependencies without running. Read its warnings and effective recipe.
+5. The result starts with a summary of the final cube and states whether SAGUI receives a PSF target, or why not (for example F356W +21.3 % from the target FWHM). The FWHM table gives each band's deviation from the target. Step reports are under **Diagnostics**. Use **Open final cube** to load the FITS product in Files, or **Send to SAGUI** to check the current cube and open the SAGUI tool with its path selected. This does not start segmentation. The common PSF target is copied when the final cube follows a complete matching step, possibly followed by PSF-neutral edits (pixel or sky crop, header, common validity mask) and an export, with no unmatched band and every matched band within 2 % of the target FWHM in the kernel diagnostics, the tolerance of the kernel warnings; otherwise it remains blank. In SAGUI, **Use Cube Prep result** performs the same input check and selection.
+
+If the application ends in the middle of a preparation, the next preparation started beside that folder removes its temporary files and lock, keeps the finished step products, marks the folder with `failure.json` (`abandoned`) and says so in its warnings. A folder left by a run on another computer is refused instead of cleared.
 
 Changing an input or recipe parameter clears the displayed result associated with the previous settings. Its files remain in the previous run folder.
 
 ### Profiles and available steps
 
-The initial **LIGHTSTACK 0.4.0 compatibility** profile makes its choices explicit: conversion to Jy per pixel, bilinear alignment, a one-pixel border crop, the LIGHTSTACK area rule, wavelength ordering and the LIGHTSTACK cube layout. That layout stores SCI only. Use it for comparisons with the reference pipeline while accounting for its discarded ERR/DQ companions.
+The LIGHTSTACK comparison choice under **Cube for** makes its choices explicit: conversion to Jy per pixel, bilinear alignment, a one-pixel border crop, the LIGHTSTACK area rule, wavelength ordering and the LIGHTSTACK cube layout. That layout stores SCI only. Use it for comparisons with the reference pipeline while accounting for its discarded ERR/DQ companions.
 
 The scientific profile selects MEF output and the physical pixel-area rule: scale per-pixel flux for a change of pixel area, or keep surface brightness when the selected unit is `MJy/sr`. It also selects AstroBurst crop rounding and matching behavior, and enables DQ use for an existing invalid-pixel editing step. Applying a profile changes these settings on enabled steps; it does not add missing PSF inputs, enable every step, invent uncertainties or certify the result. SAGUI requires per-pixel flux, so convert a surface-brightness cube before segmentation.
 
-When the enabled steps differ from the selected profile, for example after **Import recipe** or a manual edit, the panel lists each difference and offers **Apply these defaults**. Import selects the profile closer to the imported recipe. A fixed kernel regularization in the recipe is not part of the profile and stays as saved; under the scientific profile the panel names it, and the automatic choice can be turned on in **Kernels**.
+When the enabled steps differ from the selected profile, for example after **Import recipe** or a manual edit, the panel lists each difference and offers **Apply these defaults**. Import selects the profile closer to the imported recipe. An unset key counts as the value the backend fills in, so the LIGHTSTACK D1 recipe shows no difference from its profile. A fixed kernel regularization in the recipe is not part of the profile and stays as saved; under the scientific profile the panel names it, and the automatic choice can be turned on in **Kernels**.
 
 | Step | Purpose and checks |
 |---|---|
@@ -44,10 +54,12 @@ This integration requires **R 4.6.2** and SAGUI commit **`56fd3ea776d7c00e056368
 
 Install R separately from the [R Project's CRAN distribution](https://cran.r-project.org/). On Windows, install [Rtools45](https://cran.r-project.org/bin/windows/Rtools/rtools45/rtools.html) before building SAGUI. The managed installer checks that a native R extension can be compiled. This feature does not install or bundle R or the system compiler.
 
+The panel numbers the steps: 1. Choose Rscript 4.6.2; 2. Choose the private SAGUI library, or install the pinned SAGUI into a new one; 3. Check the installation. **Install / repair** says which field it still needs, and each runtime issue is shown with its fix.
+
 1. Expand **R and SAGUI installation** and use **Browse** beside **Rscript executable** to select the installed executable.
 2. If a compatible private library already exists, select it under **Private R package library** and choose **Check R installation**. This check works before selecting a science cube.
 3. For a new or damaged library, choose a persistent **Library installation folder**, then **Install / repair SAGUI library**. An internet connection is required to retrieve the pinned SAGUI source and its dependencies.
-4. Wait for **Private SAGUI library installed and verified**. The app selects the returned library only after a separate runtime check succeeds. Use **Show installation files and logs** to inspect the installation record.
+4. Wait for **Private SAGUI library installed and verified**. The app selects the returned library only after a separate runtime check succeeds. Use **Show in folder** beside **Installation folder** to inspect the installation record.
 
 Every attempt creates a new `install-<run-id>/library` beneath the chosen installation folder. Choose a parent folder outside any existing SAGUI package library; a destination inside a previous library is rejected. Repair does not overwrite the previous library. A failure or cancellation preserves diagnostics and leaves the previous library selection intact. Keep successful private libraries unchanged while using them for analysis.
 
@@ -57,12 +69,12 @@ The installation records the dependency versions actually obtained. It is not a 
 
 ## Segment and inspect regional SEDs
 
-1. Select **Use Cube Prep result**, **Use selected FITS**, or browse to a prepared multiband cube. Select the whole file, rather than an individual HDU or plane. Browse lists FITS files; a Cube Prep recipe placed in this field is reported, and **Open this recipe in Cube Prep** imports it there.
-2. Enter the **Number of regions** and choose **Exact Ward** or **Sparse Ward (approximation)**. Exact Ward has quadratic memory demand in the pixel count. The displayed estimate uses the full footprint before masking; the runner checks memory for the selected mode before starting R. For large fields, crop the input or explicitly choose sparse mode and its nearest-neighbor count. Sparse mode is a different approximation and is never selected silently.
-3. Enter the **Verified common PSF target**. This field records a target already established by your preparation and diagnostics. A name such as `F444W` does not verify PSF matching, including for an external cube. When the cube states the PSF FWHM of its bands, the check names every band more than 2 % away from the target, or from the widest band while the field is empty.
-4. Configure **Use starlet morphology mask**, its scales and threshold. Choose **DQ bits to exclude (decimal mask)** according to the instrument and analysis. `4294967295` excludes every flagged bit; `0` ignores DQ flags. Non-finite science values remain excluded in either case.
-5. Select a persistent **Working folder**, then **Check cube and runtime**. Inspect dimensions, filters, pivot wavelengths, units, ERR/DQ availability, memory estimate and warnings. Select **Validate & segment** to execute the official package.
-6. Click a colored region or select its identifier in **Regions and SEDs** to inspect the regional fluxes and uncertainties. The map uses X to the right and Y upwards; label zero is background. The SED display retains negative fluxes and marks unknown uncertainties explicitly.
+1. Select **Use Cube Prep result**, **Use selected FITS**, or **Browse**: the cube is checked at once, without starting R. Select the whole file, rather than an individual HDU or plane. Choosing the Cube Prep cube in any of these ways brings its verified PSF target and the Cube Prep DQ mask of each table (0x3FFF on HST planes, DO_NOT_USE on the others). The warning that external cubes need aligned bands and a verified common PSF appears only for cubes that did not come from Cube Prep. Browse lists FITS files; a Cube Prep recipe placed in this field is reported, and **Open this recipe in Cube Prep** imports it there.
+2. Enter the **Number of regions** and choose **Exact Ward** or **Sparse Ward (approximation)**. Exact Ward has quadratic memory demand in the pixel count. The displayed estimate uses the full footprint before masking; the runner checks memory for the selected mode before starting R, and before the run the panel says whether exact Ward can take the full footprint (65,536 pixels). For large fields, crop the input or explicitly choose sparse mode and its nearest-neighbor count. Sparse mode is a different approximation and is never selected silently.
+3. Choose the **Verified common PSF target** among the bands of the checked cube; **External PSF** accepts a description of a PSF that is not a band of the cube, with a warning. A target is cleared when another cube is chosen. This field records a target already established by your preparation and diagnostics. A name such as `F444W` does not verify PSF matching, including for an external cube. When the cube states the PSF FWHM of its bands, the check names every band more than 2 % away from the target, or from the widest band while the field is empty.
+4. Configure **Use starlet morphology mask**, its scales and threshold. **DQ bits to exclude** offers DO_NOT_USE only (1), the Cube Prep masks for HST and JWST (16383), all flags, no flags, the Cube Prep mask of each DQ table (0x3FFF on HST planes, DO_NOT_USE on JWST, Roman and unknown planes), or a custom mask. A cube handed over from Cube Prep starts with the mask of each DQ table. The table lists the flagged finite pixels of each band, marks the flags the mask excludes and gives the finite pixels the mask removes from that band, each pixel counted once. `4294967295` excludes every flagged bit; `0` ignores DQ flags. Non-finite science values remain excluded in either case.
+5. Choose where to **Save runs in**, then **Check cube and runtime** to check again. Inspect dimensions, filters, pivot wavelengths, units, ERR/DQ availability, memory estimate and warnings. Select **Validate & segment** to execute the official package.
+6. Select a region on the map or in the region table (largest first, with components and minimum SNR) to inspect the regional fluxes and uncertainties; **Save the SED of region N as CSV** writes that region's SED. The map uses X to the right and Y upwards; label zero is background. It is read from `labels.bin` in the result folder (little-endian 32-bit labels, row 0 at the bottom); if it cannot be read, the panel says why, and **Open segmentation FITS** shows the same labels. The SED display retains negative fluxes and marks unknown uncertainties explicitly.
 
 The categorical preview may be reduced in resolution for display. The exported FITS maps preserve the full input grid.
 
@@ -88,7 +100,7 @@ SAGUI writes a separate `sagui-<run-id>` folder. The main products are:
 | `labels.fits` | Full-resolution region identifiers in the `LABELS` extension; zero is background. |
 | `support.fits` | Segmentation support in the `SUPPORT` extension. |
 | `regions.csv` | Region and band identifiers, pixel counts, pivot wavelengths, summed flux, independent-pixel uncertainty and, from 0.8.0, `error_correlated_jy`, all in Jy; unknown errors are empty. Results saved before 0.8.0 still reopen. |
-| `manifest.json` | Completion state, input/runtime/library identities, configuration, output hashes, platform and measurement limitations. |
+| `manifest.json` | Completion state, input/runtime/library identities, configuration, output hashes, platform and measurement limitations. `config.dq_exclude_by_table` (optional) maps a DQ table (`jwst`, `roman`, `hst`, `unknown`) to its mask; `dq_exclusion.bits_by_table` and `dq_exclusion.planes[].mask` appear when it is set. |
 | `config.json`, `bridge.R` | Parameters and the R bridge used for the job. |
 | `packages.tsv`, `session.txt` | Installed package and R session details. |
 | `stdout.log`, `stderr.log` | Runtime output and diagnostics. |
@@ -97,7 +109,7 @@ The SAGUI manifest is published with `status: complete` only after output and id
 
 Use **Cancel** to request cancellation of a running preparation, installation or segmentation. Progress remains associated with that run; partial files and logs are retained for diagnosis. Closing a dock panel does not cancel its active job. Restarting the app does not resume an interrupted job.
 
-Cube Prep saves its draft, working folder and latest report locally. SAGUI saves its settings and installation folder; its interactive result is held for the current app session. Editing settings clears the associated displayed results. Saved FITS products can always be reopened through Files. Use **Show photometry CSV**, **Save photometry as…** and **Show manifest** to inspect or copy completed outputs.
+Cube Prep saves its draft, working folder and latest report locally. SAGUI saves its settings and installation folder; its interactive result is held for the current app session. Editing settings clears the associated displayed results. Saved FITS products can always be reopened through Files. Use **Show in folder** beside each product and **Save photometry as…** to inspect or copy completed outputs. Opening a previous result restores its input and analysis settings and keeps the current Rscript, library and working folder.
 
 After restarting the app, choose **Open previous SAGUI result** and select the completed job's `manifest.json`. The backend verifies the saved products and their integrity before restoring the region map, SEDs and saved settings. A verification failure leaves the result unavailable and reports the problem. Opening a saved result does not execute R or require a current R installation; starting a new segmentation checks the configured runtime again. The restored working folder is the job's parent, so a new run creates a separate sibling directory. The interface identifies the loaded result with **Previous result opened and verified**.
 
@@ -117,11 +129,11 @@ Interactive Fit lines spaxel inspection and RAMP pixel inspection reopen their r
 
 ### Zero-valued samples
 
-The Cube tool's **Collapse zeros** selection applies to both full-cube Collapse and **Collapse range**. The desktop default, **Include measured zeros**, treats finite zero-valued science samples as measurements. **Exclude zero padding (legacy)** removes exact zeros and is appropriate only when those values are known to mark padding. Both choices exclude non-finite science values. Changing the choice clears earlier Collapse results and prevents pending results from the previous choice from appearing.
+The Cube tool's **Collapse zeros** selection applies to both full-cube Collapse and **Collapse range**. The default, **Automatic (data in a count cube)**, follows the zero rule of the Statistics tool: exact zeros are data when every finite sample of the cube is an integer (counts) and padding otherwise, decided once for the whole cube. **Zeros are data** treats finite zero-valued science samples as measurements. **Zeros are padding** removes exact zeros and is appropriate only when those values are known to mark padding. Every choice excludes non-finite science values, and the result says which rule was applied. Changing the choice clears earlier Collapse results and prevents pending results from the previous choice from appearing.
 
 The valid SCI samples determine the sample count used for the associated uncertainty calculation. With measured zeros included, a zero-valued SCI sample whose ERR is invalid leaves the uncertainty unknown. It does not silently disappear from the reduction.
 
-SUM, MEAN and MEDIAN reduce samples. They do not weight channels by wavelength or velocity width and should not be interpreted as integrated spectral line fluxes. The effective zero policy is recorded in the response, provenance and FITS `ABZERO`/HISTORY metadata. API callers that omit `zeroPolicy` retain the legacy exclusion behavior; the desktop passes its choice explicitly.
+SUM, MEAN and MEDIAN reduce samples. They do not weight channels by wavelength or velocity width and should not be interpreted as integrated spectral line fluxes. The effective zero policy is recorded in the response, provenance and FITS `ABZERO`/HISTORY metadata. API callers that omit `zeroPolicy` get the automatic rule; `auto`, `data` and `padding` and the older names `include_physical_zeros` and `exclude_zero_padding` are accepted.
 
 ### Shared DQ policy for spectral maps
 
@@ -161,6 +173,6 @@ This checkpoint does not certify clean-machine Windows installation, Linux deskt
 
 ## Implementation and attribution
 
-The desktop adapters are in [the Cube Prep service](../src/services/cubeprep.ts) and [the SAGUI service](../src/services/sagui.ts). Cube Prep calls [the shared recipe runner](../src-tauri/src/service/cubeprep_recipe.rs). SAGUI input validation, regional photometry and publication live in [the SAGUI service](../src-tauri/src/service/sagui/mod.rs), with the [R bridge](../src-tauri/src/service/sagui/bridge.R) and [managed installer](../src-tauri/src/service/sagui/install.rs) alongside it.
+The desktop adapters are in [the Cube Prep service](../src/services/cubeprep.ts) and [the SAGUI service](../src/services/sagui.ts). Cube Prep calls [the shared recipe runner](../src-tauri/src/service/cube_preparation/cubeprep_recipe.rs). SAGUI input validation, regional photometry and publication live in [the SAGUI service](../src-tauri/src/service/sagui/mod.rs), with the [R bridge](../src-tauri/src/service/sagui/r_runtime/bridge.R) and [managed installer](../src-tauri/src/service/sagui/r_runtime/install.rs) alongside it.
 
 LIGHTSTACK is by Andressa Wille and Thallis Pessi. SAGUI is by Rafael S. de Souza. See [LIGHTSTACK](https://github.com/AndressaWille/lightstack), the [SAGUI source at the pinned commit](https://github.com/RafaelSdeSouza/sagui/tree/56fd3ea776d7c00e056368498da9412bd58b84bb), its [package metadata](https://github.com/RafaelSdeSouza/sagui/blob/56fd3ea776d7c00e056368498da9412bd58b84bb/DESCRIPTION) and [copyright notice](https://github.com/RafaelSdeSouza/sagui/blob/56fd3ea776d7c00e056368498da9412bd58b84bb/LICENSE). Both projects use the MIT license. AstroBurst carries their credits and texts in [third-party notices](../src-tauri/licenses/THIRD-PARTY-NOTICES.md); R and each installed dependency retain their own licenses.

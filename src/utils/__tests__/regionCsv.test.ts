@@ -22,7 +22,7 @@ import type { Region, RegionCalibrated, RegionSky, RegionStats, RegionStatsEntry
 const EXPECTED_HEADER =
   "id,shape,text,include,n,n_excluded,area_px,mean,median,sigma,std,min,max,sum,sum_err,net_sum,net_err,net_snr,net_err_terms," +
   "flux_source,flux_jy,flux_err_jy,mag_ab,mag_ab_err,sb_mag_arcsec2,area_arcsec2,ra,dec,pa_sky_deg," +
-  "n_nan,n_padding,mad,clipped_mean,clipped_median,clipped_sigma,n_rejected,background,bg_median,bg_sigma,bg_n";
+  "n_nan,n_padding,mad,clipped_mean,clipped_median,clipped_sigma,n_rejected,background,bg_median,bg_sigma,bg_n,n_no_err";
 
 const CONTEXT: RegionCsvContext = {
   exportedUtc: "2026-11-12T18:00:00.000Z", fileName: "x_i2d.fits", image: "original",
@@ -124,8 +124,8 @@ describe("regionsTableCsv", () => {
     const rows = lines(regionsTableCsv(regions, table));
     expect(rows).toHaveLength(4);
     expect(rows[1].startsWith('a,"circle (10.0, 20.0) r=4.0",,true,49,2,50.27,4,4,0,0.5,3,5,196,,,,')).toBe(true);
-    expect(rows[2]).toBe('b,"circle (10.0, 20.0) r=4.0",,true' + ",".repeat(36));
-    expect(rows[3]).toBe('c,"circle (10.0, 20.0) r=4.0",,true' + ",".repeat(36));
+    expect(rows[2]).toBe('b,"circle (10.0, 20.0) r=4.0",,true' + ",".repeat(37));
+    expect(rows[3]).toBe('c,"circle (10.0, 20.0) r=4.0",,true' + ",".repeat(37));
   });
 
   it("leaves every calibrated field blank when the image is uncalibrated", () => {
@@ -154,7 +154,7 @@ describe("regionsTableCsv", () => {
     const rows = lines(regionsTableCsv([r], new Map([["box", entry("box", s)]])));
     expect(rows[1]).toBe(
       'box,"box (50.0, 50.0) 8.0×4.0 θ=30.0°","core, inner",false,49,2,50.27,4,4,0,0.5,3,5,196,3.5,147,3.568,41.2,' +
-        "err_plane+background_level,net,0.00000392,7e-8,22.417,0.02,18.967,0.04165,150.001,2.002,120,0,0,0,4,4,0,0,,,,",
+        "err_plane+background_level,net,0.00000392,7e-8,22.417,0.02,18.967,0.04165,150.001,2.002,120,0,0,0,4,4,0,0,,,,,",
     );
   });
 
@@ -215,8 +215,8 @@ describe("regionsTableCsv", () => {
 
   it("writes the statistics the row hides and the background that was subtracted", () => {
     const rows = lines(regionsTableCsv(regions, table));
-    expect(rows[1].endsWith(`,3,72,0.5,3.9,4,0.4,5,"${shapeSummary(ring.shape)}",6,1.4826,204`)).toBe(true);
-    expect(rows[2].endsWith(",0,0,0,4,4,0,0,,,,")).toBe(true);
+    expect(rows[1].endsWith(`,3,72,0.5,3.9,4,0.4,5,"${shapeSummary(ring.shape)}",6,1.4826,204,`)).toBe(true);
+    expect(rows[2].endsWith(",0,0,0,4,4,0,0,,,,,")).toBe(true);
   });
 
   it("leaves the body alone when no context is given", () => {
@@ -243,6 +243,24 @@ describe("regionsTableCsv", () => {
   });
 });
 
+describe("zero rule and pixels without a usable error in the region CSV (D-ZERO)", () => {
+  it("writes n_no_err as the last column", () => {
+    const header = REGION_CSV_COLUMNS.map((c) => c.header);
+    expect(header.at(-1)).toBe("n_no_err");
+    expect(cellsByHeader(regionsTableCsv([region("a")], new Map([["a", entry("a", stats({ n_no_err: 3 }))]]))).n_no_err).toBe("3");
+  });
+
+  it("names the requested rule and the rule applied in the provenance", () => {
+    const outcome = { requested: "auto" as const, applied: "padding" as const, zeros_left_out: 72, nonfinite_left_out: 3 };
+    const entries = regionCsvProvenance({ ...CONTEXT, zeroRule: "auto", zeroOutcome: outcome }, 1);
+    expect(entries).toContainEqual(["zero_rule_requested", "auto"]);
+    expect(entries).toContainEqual(["zero_rule_applied", "padding (column n_padding counts the exact zeros left out)"]);
+    const unmeasured = regionCsvProvenance({ ...CONTEXT, zeroRule: "data", zeroOutcome: null }, 1);
+    expect(unmeasured).toContainEqual(["zero_rule_requested", "data"]);
+    expect(unmeasured).toContainEqual(["zero_rule_applied", "not known: no region was measured"]);
+  });
+});
+
 describe("regionCsvProvenance", () => {
   it("lists the provenance of a region table in the order of the contract", () => {
     const entries = regionCsvProvenance(CONTEXT, 3);
@@ -254,6 +272,8 @@ describe("regionCsvProvenance", () => {
       ["calibration", "JWST MJy/sr"],
       ["dq_exclusion", "applied, 12 pixels excluded"],
       ["exclude_regions_px", 0],
+      ["zero_rule_requested", "auto"],
+      ["zero_rule_applied", "not known: no region was measured"],
       ["sigma_clip", "2.5 sigma, at most 10 iterations (columns clipped_mean, clipped_median, clipped_sigma, n_rejected)"],
       ["sigma", REGION_SIGMA_NOTE],
       ["net_sum", REGION_NET_NOTE],

@@ -22,7 +22,7 @@ use crate::cmd::pixelmath::recorded_output_header as pixelmath_header;
 use crate::cmd::science_provenance::{InputIdentity, ProductRecord, HEADER_ABINPUT, HEADER_ABMASK};
 use crate::core::pixelmath::OutputOptions;
 use crate::cmd::processing::{
-    abproc_for_mode, has_only_cube_planes, is_cube_header, source_header, ABPROC_BG_CORRECTED, ABPROC_HDRMT,
+    abproc_for_mode, has_only_cube_planes, is_cube_header, source_header, stamp_op_provenance, ABPROC_BG_CORRECTED, ABPROC_HDRMT,
     ABPROC_LHE, EVENT_HDR_PROGRESS, EVENT_LHE_PROGRESS, SUFFIX_DENOISED, TONE_CUBE_ERROR,
 };
 use crate::core::analysis::deconvolution::provided_psf_kernel;
@@ -248,13 +248,17 @@ fn set_text(header: &mut HduHeader, key: &str, value: &str) {
     }
 }
 
-fn node_header(op: &OpSpec, source: Option<&HduHeader>, out: &OpOutput, input_path: &str) -> HduHeader {
+fn node_header(op: &OpSpec, source: Option<&HduHeader>, out: &OpOutput, input_path: &str) -> anyhow::Result<HduHeader> {
     let mut header = match op {
         OpSpec::Pixelmath { expression, slots, truncate, rescale, .. } => {
             let opts = OutputOptions { truncate: *truncate, rescale: *rescale };
             pixelmath_header(source, expression, slots, &opts, &source_path(input_path))
         }
-        _ => derived_output_header(source, abproc(op), out.values),
+        _ => {
+            let mut header = derived_output_header(source, abproc(op), out.values);
+            stamp_op_provenance(&mut header, op)?;
+            header
+        }
     };
     for line in &out.history_lines {
         push_history(&mut header, line);
@@ -262,7 +266,7 @@ fn node_header(op: &OpSpec, source: Option<&HduHeader>, out: &OpOutput, input_pa
     if let Some(axis) = out.extras.get(RES_AXIS).and_then(Value::as_str) {
         header.set(HEADER_DEBAND, axis.to_string());
     }
-    header
+    Ok(header)
 }
 
 fn stamp(header: &mut HduHeader, image_id: &str, node_id: &str) {
@@ -330,7 +334,7 @@ fn compute(
         .map(|mask| masks::guarded_raster(doc, mask, &input.planes, scope.root_input(), mask_source.as_deref()))
         .transpose()?;
     let out = run_op(op, &input.with_mask(raster.as_deref()), progress)?;
-    let header = node_header(op, loaded.header(), &out, input_path);
+    let header = node_header(op, loaded.header(), &out, input_path)?;
     Ok((out, header))
 }
 
@@ -1404,6 +1408,31 @@ mod tests {
 
         let again = rehydrate(&fx.root(), &key, None, "n0004").unwrap();
         assert_eq!(again["rebuilt"], serde_json::json!([]), "a present node was rebuilt");
+    }
+
+    fn denoised_step(fx: &Fixture) -> String {
+        let key = fx.mono("m42.fits", &sky(17, 1.0));
+        path_of(&fx.run(&key, &key, wavelet([3.0, 2.5, 2.0, 1.5, 1.0])).unwrap(), RES_FITS_PATH)
+    }
+
+    #[test]
+    fn a_denoise_step_in_the_history_says_it_was_denoised() {
+        let fx = Fixture::new();
+        let header = cached_header(&denoised_step(&fx)).unwrap();
+        let history = header.cards.iter().filter(|(k, _)| k == "HISTORY").map(|(_, v)| v.as_str()).collect::<Vec<_>>().join(" ");
+        assert_eq!(text(&header, "ABDENOIS").as_deref(), Some("T"), "{:?}", header.cards);
+        assert!(history.contains("aperture fluxes are biased"), "history: {history}");
+        assert_eq!(text(&header, HEADER_ABPROC).as_deref(), Some("denoised"));
+    }
+
+    #[test]
+    fn a_denoise_step_warns_photometry_that_its_fluxes_are_biased() {
+        let fx = Fixture::new();
+        let warnings = crate::cmd::analysis::photometry_context(&denoised_step(&fx), false).unwrap().warnings;
+        assert!(
+            warnings.iter().any(|w| w.starts_with("photometry on processed data (denoised)") && w.contains("biases aperture fluxes") && w.contains("before denoising")),
+            "{warnings:?}"
+        );
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use crate::cmd::common::load_companions;
-use crate::core::imaging::dq_flags::exclusion_map;
+use crate::core::imaging::scale::dq_exclusion_for;
 use crate::core::imaging::region::{paint_exclusions, RegionShape};
 
 pub(crate) struct DqMask {
@@ -18,10 +18,8 @@ pub(crate) fn resolve_dq_mask(path: &str, exclude_dq: bool, dims: (usize, usize)
             return None;
         }
     };
-    let exclusion = comps.exclusion_mask();
-    let (entry, _) = comps.dq.filter(|_| exclusion != 0)?;
-    let plane = entry.int_plane().filter(|plane| plane.bits.dim() == dims)?;
-    let map = exclusion_map(&plane.bits, exclusion);
+    let (entry, _) = comps.dq.as_ref()?;
+    let map = dq_exclusion_for(&entry.int_plane()?.bits, comps.exclusion_mask(), dims)?;
     let excluded = map.iter().filter(|&&v| v != 0).count() as u64;
     Some(DqMask { map, excluded })
 }

@@ -4,6 +4,7 @@ import type {
   CompareBin,
   FlagConfusion,
   Histogram,
+  NoiseModel,
   QuickSlopeParams,
   RampInfo,
   RampPixelFit,
@@ -100,6 +101,7 @@ export interface QuickSlopeDraft {
   ref_correction: RefCorrection;
   ref_window_rows: string;
   whole_band: boolean;
+  gain_e_per_dn: string;
 }
 
 const DEFAULT_WINDOW_TEXT = String(DEFAULT_QUICK_SLOPE_PARAMS.ref_window_rows);
@@ -113,12 +115,17 @@ export function draftFromParams(p: QuickSlopeParams): QuickSlopeDraft {
     ref_correction: p.ref_correction,
     ref_window_rows: p.ref_window_rows === null ? DEFAULT_WINDOW_TEXT : String(p.ref_window_rows),
     whole_band: p.ref_window_rows === null,
+    gain_e_per_dn: p.gain_e_per_dn === null || p.gain_e_per_dn === undefined ? "" : String(p.gain_e_per_dn),
   };
 }
 
 function parseDraftNumber(text: string): number {
   const t = text.trim();
   return t === "" ? Number.NaN : Number(t);
+}
+
+function parseOptionalDraftNumber(text: string): number | null {
+  return text.trim() === "" ? null : parseDraftNumber(text);
 }
 
 export function paramsFromDraft(d: QuickSlopeDraft): QuickSlopeParams {
@@ -129,7 +136,30 @@ export function paramsFromDraft(d: QuickSlopeDraft): QuickSlopeParams {
     min_groups_ols: parseDraftNumber(d.min_groups_ols),
     ref_correction: d.ref_correction,
     ref_window_rows: d.whole_band ? null : parseDraftNumber(d.ref_window_rows),
+    gain_e_per_dn: parseOptionalDraftNumber(d.gain_e_per_dn),
   };
+}
+
+const QSLOPE_FIXED_PLANES = ["SCI", "NGOOD", "DQ"];
+
+function usableGain(gain: number | null | undefined): number | null {
+  return gain !== null && gain !== undefined && Number.isFinite(gain) && gain > 0 ? gain : null;
+}
+
+export function quickSlopePlanesNote(p: QuickSlopeParams): string {
+  const gain = usableGain(p.gain_e_per_dn);
+  if (gain === null) {
+    return `product planes: ${[...QSLOPE_FIXED_PLANES, "RNOISE"].join(", ")}; RNOISE is the read noise part of the slope error only, enter a gain to get NOISE with read and photon noise`;
+  }
+  return `product planes: ${[...QSLOPE_FIXED_PLANES, "NOISE"].join(", ")}; NOISE is the slope error with read and photon noise at ${gain} e-/DN`;
+}
+
+export function noisePlaneSummary(model: NoiseModel, extname: string): string {
+  return `noise plane ${extname}: ${model === "read_and_photon" ? "read and photon noise" : "read noise only"}`;
+}
+
+export function noiseValueLabel(model: NoiseModel | undefined): string {
+  return model === "read_noise_only" ? "read noise" : "noise";
 }
 
 export interface IntegrationOption {
@@ -212,6 +242,9 @@ export function validateQuickSlopeParams(p: QuickSlopeParams): string[] {
   if (!Number.isInteger(p.min_groups_ols) || p.min_groups_ols < 2) errors.push("min groups for OLS must be a whole number >= 2");
   if (p.ref_window_rows !== null && (!Number.isInteger(p.ref_window_rows) || p.ref_window_rows < MIN_REF_WINDOW_ROWS)) {
     errors.push(`reference window must be a whole number >= ${MIN_REF_WINDOW_ROWS} rows, or the whole band`);
+  }
+  if (p.gain_e_per_dn !== null && p.gain_e_per_dn !== undefined && usableGain(p.gain_e_per_dn) === null) {
+    errors.push("gain must be a positive number of electrons per DN, or empty for none");
   }
   return errors;
 }
@@ -561,9 +594,40 @@ export function cubePanelGates(): CubePanelGates {
   return { spectrum: gate, ramp: gate };
 }
 
-export function compareVerdictTitle(cmp: RateComparison, verdict: CompareVerdict): string {
+export interface QuickSlopeConfiguration {
+  instrument: string | null;
+  readpatt: string | null;
+  ngroups: number | null;
+}
+
+export const QSLOPE_VALIDATED_CONFIGURATION: QuickSlopeConfiguration = { instrument: "NIRSPEC", readpatt: "NRSIRS2RAPID", ngroups: 10 };
+
+function cardText(v: string | null): string | null {
+  const t = v?.trim().toUpperCase() ?? "";
+  return t === "" ? null : t;
+}
+
+export function isValidatedConfiguration(c: QuickSlopeConfiguration | null): boolean {
+  const v = QSLOPE_VALIDATED_CONFIGURATION;
+  return c !== null && cardText(c.instrument) === v.instrument && cardText(c.readpatt) === v.readpatt && c.ngroups === v.ngroups;
+}
+
+export function configurationLabel(c: QuickSlopeConfiguration | null): string {
+  if (!c) return "an unknown configuration";
+  const name = [cardText(c.instrument), cardText(c.readpatt)].filter((v): v is string => v !== null).join(" ");
+  const parts = [name, c.ngroups !== null && Number.isFinite(c.ngroups) ? `${c.ngroups} groups` : ""].filter((v) => v !== "");
+  return parts.length > 0 ? parts.join(", ") : "an unknown configuration";
+}
+
+const VALIDATED_LABEL = configurationLabel(QSLOPE_VALIDATED_CONFIGURATION);
+
+export function compareVerdictTitle(cmp: RateComparison, verdict: CompareVerdict, configuration: QuickSlopeConfiguration | null = null): string {
+  if (!isValidatedConfiguration(configuration)) {
+    const rows = cmp.science_rows === null ? "" : `Science rows ${cmp.science_rows[0]}..${cmp.science_rows[1]}: `;
+    return `${rows}G1-G3 ${verdict.passed ? "met" : "not met"} for ${configurationLabel(configuration)}: the tolerances were validated on ${VALIDATED_LABEL} only, so this is no verdict`;
+  }
   if (cmp.science_rows === null) {
-    return verdict.passed ? "Within the published tolerances (G1-G3)" : "Outside the published tolerances";
+    return `${verdict.passed ? "Within" : "Outside"} the published tolerances (G1-G3) for ${VALIDATED_LABEL}`;
   }
   const [s0, s1] = cmp.science_rows;
   return `Science rows ${s0}..${s1} ${verdict.passed ? "within" : "outside"} the full-frame tolerances (G1-G3 are full-frame gates)`;
@@ -602,4 +666,4 @@ export function rampFrameFromPlotChannel(channel: number, n: number, ramp: RampI
 }
 
 export const QSLOPE_ACCURACY_NOTE =
-  "Decision aid, not a rate: no superbias, linearity, dark, FFT refpix or weighted fit. Measured against the official rates of 8 program-1266 NIRSpec IRS2 exposures: faint additive offset within 0.011 DN/s full frame and 0.021 DN/s per amplifier; +1.2 to +2.7 % at 1-30 DN/s (AstroBurst 0.6.6 kernel, release build, 2026-10-03).";
+  "Decision aid, not a rate: no superbias, linearity, dark, FFT refpix or weighted fit. Measured against the official rates of 8 program-1266 NIRSpec IRS2 exposures (NRSIRS2RAPID, 10 groups): faint additive offset within 0.011 DN/s full frame and 0.021 DN/s per amplifier; +1.2 to +2.7 % excess at 1-30 DN/s, cause not identified (AstroBurst 0.6.6 kernel, release build, 2026-10-03). Other instruments, read patterns and group counts are not validated.";

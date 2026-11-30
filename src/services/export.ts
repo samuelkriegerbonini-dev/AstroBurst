@@ -1,4 +1,5 @@
 import { typedInvoke } from "../infrastructure/tauri";
+import type { RowOrder } from "../utils/pixelMapping";
 
 export const DEFAULT_QUANTIZE_LEVEL = 16;
 
@@ -46,6 +47,7 @@ export interface ExportPngOptions {
   shadow?: number;
   midtone?: number;
   highlight?: number;
+  rowOrder?: RowOrder;
 }
 
 export interface ExportRgbPngOptions {
@@ -61,6 +63,7 @@ export interface ExportRgbPngOptions {
   midtoneB?: number;
   highlightB?: number;
   linked?: boolean;
+  rowOrder?: RowOrder;
 }
 
 export interface ExportResult {
@@ -148,6 +151,7 @@ export function exportPng(
     shadow: options.shadow,
     midtone: options.midtone,
     highlight: options.highlight,
+    rowOrder: options.rowOrder,
   });
 }
 
@@ -175,6 +179,7 @@ export function exportRgbPng(
     midtoneB: options.midtoneB,
     highlightB: options.highlightB,
     linked: options.linked,
+    rowOrder: options.rowOrder,
   });
 }
 

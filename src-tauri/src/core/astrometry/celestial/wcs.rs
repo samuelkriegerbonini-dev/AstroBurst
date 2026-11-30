@@ -8,9 +8,10 @@ use serde_json::{Map, Number, Value};
 use wcs::{ImgXY, LonLat, WCSParams};
 
 use crate::core::astrometry::celestial::header_rules::{
-    celestial_unit_factors, refuse_unsupported_projection_cards, tan_pole_cards_change_the_projection,
-    ORIGIN_FIDUCIAL_PROJECTIONS,
+    celestial_unit_factors, is_pole_or_fiducial_card, refuse_unsupported_projection_cards, tan_pole_cards_change_the_projection,
 };
+use crate::core::astrometry::celestial::native_rotation::{NativeRotation, ENGINE_FIDUCIAL_CARDS};
+use crate::core::astrometry::celestial::north::{north_turn_deg, turned_by};
 use crate::core::astrometry::frames::{convert_from_icrs, convert_to_icrs, SkyFrame};
 use crate::core::astrometry::legacy_pc::with_modern_matrix_cards;
 pub use crate::core::astrometry::gwcs::GWCS_INVERSE_ACCEPT_PX;
@@ -99,7 +100,7 @@ impl SipPoly {
     }
 
     #[inline]
-    fn eval(&self, u: f64, v: f64) -> f64 {
+    pub fn eval(&self, u: f64, v: f64) -> f64 {
         let mut sum = 0.0;
         for &(p, q, c) in &self.terms {
             sum += c * u.powi(p) * v.powi(q);
@@ -137,79 +138,10 @@ impl std::fmt::Display for CelestialCoord {
 
 pub const SIP_RESIDUAL_KEYS: [&str; 2] = ["SIPMXERR", "SIPIVERR"];
 
-#[derive(Debug, Clone, Copy)]
-struct DefaultPoleRotation {
-    native_to_sky: [[f64; 3]; 3],
-}
-
-fn rotation_about_z(angle: f64) -> [[f64; 3]; 3] {
-    let (sin, cos) = angle.sin_cos();
-    [[cos, -sin, 0.0], [sin, cos, 0.0], [0.0, 0.0, 1.0]]
-}
-
-fn rotation_about_y(angle: f64) -> [[f64; 3]; 3] {
-    let (sin, cos) = angle.sin_cos();
-    [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]]
-}
-
-fn matrix_product(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
-    let mut out = [[0.0; 3]; 3];
-    for (i, row) in out.iter_mut().enumerate() {
-        for (j, cell) in row.iter_mut().enumerate() {
-            *cell = (0..3).map(|k| a[i][k] * b[k][j]).sum();
-        }
-    }
-    out
-}
-
-impl DefaultPoleRotation {
-    fn for_fiducial_point_at_the_native_origin(alpha0_deg: f64, delta0_deg: f64) -> Self {
-        let (lonpole_deg, native_pole_dec_deg, native_pole_ra_deg): (f64, f64, f64) = if delta0_deg >= 90.0 {
-            (0.0, 0.0, alpha0_deg)
-        } else if delta0_deg >= 0.0 {
-            (0.0, 90.0 - delta0_deg, alpha0_deg + 180.0)
-        } else {
-            (180.0, 90.0 + delta0_deg, alpha0_deg)
-        };
-        let first = rotation_about_z(native_pole_ra_deg.to_radians());
-        let second = rotation_about_y((90.0 - native_pole_dec_deg).to_radians());
-        let third = rotation_about_z((180.0 - lonpole_deg).to_radians());
-        DefaultPoleRotation { native_to_sky: matrix_product(&matrix_product(&first, &second), &third) }
-    }
-
-    fn unit_vector(lonlat: &LonLat) -> [f64; 3] {
-        let (sin_lon, cos_lon) = lonlat.lon().sin_cos();
-        let (sin_lat, cos_lat) = lonlat.lat().sin_cos();
-        [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat]
-    }
-
-    fn lonlat_of(v: [f64; 3]) -> LonLat {
-        let lon = v[1].atan2(v[0]);
-        let lon = if lon < 0.0 { lon + std::f64::consts::TAU } else { lon };
-        LonLat::new(lon, v[2].atan2(v[0].hypot(v[1])))
-    }
-
-    fn native_to_sky(&self, native: &LonLat) -> LonLat {
-        let n = Self::unit_vector(native);
-        let m = &self.native_to_sky;
-        Self::lonlat_of([0, 1, 2].map(|i| m[i][0] * n[0] + m[i][1] * n[1] + m[i][2] * n[2]))
-    }
-
-    fn sky_to_native(&self, sky: &LonLat) -> LonLat {
-        let v = Self::unit_vector(sky);
-        let m = &self.native_to_sky;
-        Self::lonlat_of([0, 1, 2].map(|j| m[0][j] * v[0] + m[1][j] * v[1] + m[2][j] * v[2]))
-    }
-}
-
-fn is_pole_or_fiducial_card(key: &str) -> bool {
-    matches!(key, "LONPOLE" | "LATPOLE") || key.strip_prefix("PV1_").is_some_and(|m| m.parse::<u32>().is_ok())
-}
-
 #[derive(Debug)]
 struct HeaderBackend {
     engine: wcs::WCS,
-    default_pole_rotation: Option<DefaultPoleRotation>,
+    native_rotation: Option<NativeRotation>,
     differential_tan: bool,
     sip_a: Option<SipPoly>,
     sip_b: Option<SipPoly>,
@@ -475,15 +407,18 @@ impl WcsTransform {
         let naxis1 = header.get_i64("NAXIS1").context("Missing NAXIS1")?;
         let naxis2 = header.get_i64("NAXIS2").context("Missing NAXIS2")?;
 
-        let default_pole_rotation = ORIGIN_FIDUCIAL_PROJECTIONS
-            .contains(&projection.as_str())
-            .then(|| DefaultPoleRotation::for_fiducial_point_at_the_native_origin(crval1, crval2));
-        let (engine_crval1, engine_crval2) = if default_pole_rotation.is_some() { (0.0, 0.0) } else { (crval1, crval2) };
+        let native_rotation = NativeRotation::for_header(header, &projection, (crval1, crval2))?;
+        let (engine_crval1, engine_crval2) = if native_rotation.is_some() { (0.0, 0.0) } else { (crval1, crval2) };
         let mut map: Map<String, Value> = Map::new();
         for (key, val) in &header.cards {
             let ku = key.to_uppercase();
-            if is_projection_param_key(&ku) && !(default_pole_rotation.is_some() && is_pole_or_fiducial_card(&ku)) {
+            if is_projection_param_key(&ku) && !(native_rotation.is_some() && is_pole_or_fiducial_card(&ku)) {
                 insert_numeric_card(&mut map, &ku, val);
+            }
+        }
+        if native_rotation.is_some() {
+            for key in ENGINE_FIDUCIAL_CARDS {
+                map.insert(key.into(), number(0.0)?);
             }
         }
         map.insert("NAXIS".into(), Value::Number(2.into()));
@@ -508,7 +443,7 @@ impl WcsTransform {
         Ok(WcsTransform {
             backend: Backend::Header(HeaderBackend {
                 engine,
-                default_pole_rotation,
+                native_rotation,
                 differential_tan: projection == "TAN"
                     && crval2.abs() < 90.0
                     && !tan_pole_cards_change_the_projection(header),
@@ -701,6 +636,10 @@ impl WcsTransform {
         )
     }
 
+    pub fn frame(&self) -> SkyFrame {
+        self.frame
+    }
+
     pub fn pixel_to_world(&self, x: f64, y: f64) -> CelestialCoord {
         let header = match &self.backend {
             Backend::Header(h) => h,
@@ -717,8 +656,8 @@ impl WcsTransform {
             };
         }
 
-        let sky = header.engine.unproj(&ImgXY::new(ix, iy)).map(|native| match &header.default_pole_rotation {
-            Some(rotation) => rotation.native_to_sky(&native),
+        let sky = header.engine.unproj(&ImgXY::new(ix, iy)).map(|native| match &header.native_rotation {
+            Some(rotation) => rotation.to_sky(&native),
             None => native,
         });
         match sky {
@@ -756,8 +695,8 @@ impl WcsTransform {
             self.tan_plane_from_world(lon, lat)
         } else {
             let sky = LonLat::new(lon.to_radians(), lat.to_radians());
-            let native = match &header.default_pole_rotation {
-                Some(rotation) => rotation.sky_to_native(&sky),
+            let native = match &header.native_rotation {
+                Some(rotation) => rotation.from_sky(&sky),
                 None => sky,
             };
             header.engine.proj(&native).map(|xy| (xy.x(), xy.y()))
@@ -933,7 +872,7 @@ impl WcsTransform {
         let (cd11, cd12, cd21, cd22) = (cd[0][0], cd[0][1], cd[1][0], cd[1][1]);
         let pixel_scale_x_arcsec = (cd11 * cd11 + cd21 * cd21).sqrt() * 3600.0;
         let pixel_scale_y_arcsec = (cd12 * cd12 + cd22 * cd22).sqrt() * 3600.0;
-        let rotation_deg = (-cd12).atan2(cd22).to_degrees();
+        let rotation_deg = turned_by((-cd12).atan2(cd22).to_degrees(), north_turn_deg(self));
         let flipped = cd11 * cd22 - cd12 * cd21 > 0.0;
         let (sip_a, sip_b) = self.sip_forward_terms();
         let sip_present = sip_a.is_some() || sip_b.is_some();
@@ -2975,14 +2914,20 @@ mod gwcs_tests {
     }
 
     #[test]
-    fn a_car_header_with_a_non_default_lonpole_is_refused_by_name() {
-        for lonpole in ["30.0", "330.0", "180.0"] {
-            let err = WcsTransform::from_header(&pole_header("CAR", "40.0", &[("LONPOLE", lonpole)]))
-                .map(|wcs| wcs.pixel_to_world(0.0, 0.0))
-                .expect_err("astropy gives (30.866994282067935, 39.80547672731594) for LONPOLE 30 and (30.247276062934333, 39.333693743807515) for 330")
-                .to_string();
-            assert!(err.contains("LONPOLE") && err.contains("CAR"), "LONPOLE {lonpole}: {err}");
+    fn a_car_header_with_a_non_default_lonpole_agrees_with_astropy_and_one_that_leaves_no_pole_is_refused_by_name() {
+        for (what, header, origin, inner) in [
+            ("CAR LONPOLE 30", pole_header("CAR", "40.0", &[("LONPOLE", "30.0")]), (30.866994282067935, 39.80547672731594), (29.861909768039197, 39.55229961356487)),
+            ("CAR LONPOLE 330", pole_header("CAR", "40.0", &[("LONPOLE", "330.0")]), (30.247276062934333, 39.333693743807515), (29.432197091450007, 39.85135308561181)),
+        ] {
+            let wcs = WcsTransform::from_header(&header).unwrap_or_else(|e| panic!("{what}: {e:#}"));
+            assert_sky(&wcs, (0.0, 0.0), origin, what);
+            assert_sky(&wcs, (80.0, 15.0), inner, what);
         }
+        let err = WcsTransform::from_header(&pole_header("CAR", "40.0", &[("LONPOLE", "180.0")]))
+            .map(|wcs| wcs.pixel_to_world(0.0, 0.0))
+            .expect_err("astropy 8.0.2 raises InvalidTransformError for LONPOLE 180 on CAR at CRVAL2 40")
+            .to_string();
+        assert!(err.contains("LONPOLE") && err.contains("CAR"), "{err}");
     }
 
     #[test]
@@ -3072,6 +3017,67 @@ mod gwcs_tests {
             let wcs = WcsTransform::from_header(&header).unwrap_or_else(|e| panic!("{what}: {e:#}"));
             assert_sky(&wcs, (0.0, 0.0), origin, what);
             assert_sky(&wcs, (80.0, 15.0), inner, what);
+        }
+    }
+
+    fn owns_the_native_rotation(wcs: &WcsTransform) -> bool {
+        matches!(&wcs.backend, Backend::Header(header) if header.native_rotation.is_some())
+    }
+
+    #[test]
+    fn a_stated_pole_or_fiducial_point_and_every_conic_use_the_own_native_rotation() {
+        let none: &[(&str, &str)] = &[];
+        let conic: &[(&str, &str)] = &[("PV2_1", "45.0"), ("PV2_2", "25.0")];
+        for (projection, extra) in [
+            ("ZEA", &[("PV1_1", "0.0"), ("PV1_2", "90.0")][..]),
+            ("ZEA", &[("LONPOLE", "150.0")][..]),
+            ("ZEA", &[("LONPOLE", "180.0")][..]),
+            ("ARC", &[("LATPOLE", "40.0")][..]),
+            ("SIN", &[("PV1_3", "180.0")][..]),
+            ("COD", conic),
+            ("COE", conic),
+            ("COO", conic),
+            ("COP", conic),
+            ("CAR", none),
+            ("CAR", &[("LATPOLE", "-90.0")][..]),
+        ] {
+            let wcs = WcsTransform::from_header(&pole_header(projection, "40.0", extra)).unwrap_or_else(|e| panic!("{projection} {extra:?}: {e:#}"));
+            assert!(owns_the_native_rotation(&wcs), "{projection} with {extra:?} is rotated to the sky by the wcs crate");
+        }
+        for (projection, extra) in [
+            ("ZEA", none),
+            ("ARC", none),
+            ("TAN", none),
+            ("TAN", &[("LONPOLE", "180.0"), ("LATPOLE", "40.0")][..]),
+            ("TAN", &[("LONPOLE", "170.0")][..]),
+        ] {
+            let wcs = WcsTransform::from_header(&pole_header(projection, "40.0", extra)).unwrap_or_else(|e| panic!("{projection} {extra:?}: {e:#}"));
+            assert!(!owns_the_native_rotation(&wcs), "{projection} with {extra:?} left the rotation of the wcs crate");
+        }
+    }
+
+    #[test]
+    fn headers_that_state_no_pole_keep_agreeing_with_astropy_within_1e_12_degree() {
+        let tan = || unit_header("deg", ("-6.944444444444444e-05", "6.944444444444444e-05"), ("54.68", "-30.0"));
+        for (what, header, pixel, expected) in [
+            ("CAR", pole_header("CAR", "40.0", &[]), (0.0, 0.0), (30.635081300868904, 39.50825442110024)),
+            ("CAR", pole_header("CAR", "40.0", &[]), (80.0, 15.0), (29.597331521106582, 39.65929979713886)),
+            ("CAR south", pole_header("CAR", "-20.0", &[]), (0.0, 0.0), (30.52307361255919, -20.489235010197394)),
+            ("CAR south", pole_header("CAR", "-20.0", &[]), (80.0, 15.0), (29.66939125099845, -20.339694103736683)),
+            ("ZEA", pole_header("ZEA", "40.0", &[]), (0.0, 0.0), (30.635100682116374, 39.50825730133813)),
+            ("ZEA", pole_header("ZEA", "40.0", &[]), (80.0, 15.0), (29.59732570827283, 39.65930052222981)),
+            ("TAN", tan(), (0.0, 0.0), (54.6992081336624, -30.016630549331804)),
+            ("TAN", tan(), (479.0, 100.0), (54.66079321059297, -30.00968610565234)),
+        ] {
+            let sky = WcsTransform::from_header(&header).unwrap_or_else(|e| panic!("{what}: {e:#}")).pixel_to_world(pixel.0, pixel.1);
+            assert!(
+                (sky.ra - expected.0).abs() < 1e-12 && (sky.dec - expected.1).abs() < 1e-12,
+                "{what} at {pixel:?}: ({}, {}) vs ({}, {}) from {REVIEW_ORACLE}",
+                sky.ra,
+                sky.dec,
+                expected.0,
+                expected.1
+            );
         }
     }
 }

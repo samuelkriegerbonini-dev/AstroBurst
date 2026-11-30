@@ -366,6 +366,18 @@ describe("RegionProfilesPanel notes (PHOT-PANELS request)", () => {
   });
 });
 
+describe("RegionProfilesPanel zero rule (D-ZERO)", () => {
+  it("names the zero rule the profile applied to the image and shows none for a line cut", () => {
+    const zeroRule = { requested: "auto" as const, applied: "data" as const, zeros_left_out: 0, nonfinite_left_out: 0 };
+    select(CIRCLE, { kind: "radial", requestKey: CIRCLE_KEY, excludeDq: false, data: { ...RADIAL, zero_rule: zeroRule } });
+    expect(markup()).toMatch(/data-zero-rule[^>]*>zeros: data \(auto\)</);
+    select(ELLIPSE, { kind: "sb", requestKey: KEY, excludeDq: false, data: { ...SB, zero_rule: { ...zeroRule, applied: "padding" as const, zeros_left_out: 12 } } });
+    expect(markup()).toMatch(/data-zero-rule[^>]*>zeros: padding \(auto\)</);
+    select(LINE, { kind: "cut", requestKey: LINE_KEY, excludeDq: false, data: CUT });
+    expect(markup()).not.toContain("data-zero-rule");
+  });
+});
+
 describe("RegionProfilesPanel radial error bars (trust-9)", () => {
   it("the radial mean carries the error of the mean", () => {
     select(CIRCLE, { kind: "radial", requestKey: CIRCLE_KEY, excludeDq: false, data: RADIAL });

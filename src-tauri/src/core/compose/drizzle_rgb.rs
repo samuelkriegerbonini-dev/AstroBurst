@@ -1,6 +1,6 @@
 use ndarray::{Array2, Zip, s};
 
-use crate::core::alignment::pair::align_pair_with_label;
+use crate::core::alignment::pair::{align_pair_recorded, log_alignment, AlignReference};
 use crate::core::compose::white_balance;
 use crate::core::imaging::scnr;
 use crate::core::imaging::stats;
@@ -20,6 +20,13 @@ pub struct DrizzleRgbChannels {
     pub rejected_pixels: u64,
     pub input_dims: (usize, usize),
     pub scale: f64,
+    pub planes: [Option<ProductPlanes>; 3],
+}
+
+pub struct RgbProductPlanes {
+    pub error: Option<[Array2<f32>; 3]>,
+    pub weight: [Array2<f32>; 3],
+    pub weight_kinds: [Option<WeightKind>; 3],
 }
 
 pub struct ProcessedDrizzleRgb {
@@ -38,9 +45,103 @@ pub struct ProcessedDrizzleRgb {
     pub stats_b: ChannelStats,
     pub scnr_applied: bool,
     pub warnings: Vec<String>,
+    pub planes: Option<RgbProductPlanes>,
+    pub plane_notes: Vec<String>,
 }
 
 const CHANNEL_LABELS: [&str; 3] = ["R", "G", "B"];
+
+pub const WEIGHT_KIND_SYNTHESISED: &str = "synthesised";
+pub const W_RGB_NO_PLANES: &str = "No ERR or WHT extension was written: the frames of channel(s) {list} have no data quality, error or weight planes.";
+pub const W_RGB_NO_ERROR: &str = "No ERR extension was written: channel(s) {list} have no error plane.";
+
+struct ChannelCompanions {
+    error: Option<Array2<f32>>,
+    weight: Array2<f32>,
+    kind: Option<WeightKind>,
+}
+
+fn rgb_product_planes(
+    mut companions: [Option<ChannelCompanions>; 3],
+    missing: Option<usize>,
+    factors: [f64; 3],
+    dims: (usize, usize),
+) -> (Option<RgbProductPlanes>, Vec<String>) {
+    let drizzled: Vec<usize> = (0..CHANNEL_LABELS.len()).filter(|&idx| Some(idx) != missing).collect();
+    let labels = |wanted: &dyn Fn(Option<&ChannelCompanions>) -> bool| -> Vec<&'static str> {
+        drizzled.iter().filter(|&&idx| wanted(companions[idx].as_ref())).map(|&idx| CHANNEL_LABELS[idx]).collect()
+    };
+    let without_planes = labels(&|channel| channel.is_none());
+    if without_planes.len() == drizzled.len() {
+        return (None, Vec::new());
+    }
+    if !without_planes.is_empty() {
+        return (None, vec![W_RGB_NO_PLANES.replace("{list}", &without_planes.join(", "))]);
+    }
+    let without_error = labels(&|channel| channel.is_some_and(|planes| planes.error.is_none()));
+    let propagate = without_error.is_empty();
+    let notes: Vec<String> =
+        if propagate { Vec::new() } else { vec![W_RGB_NO_ERROR.replace("{list}", &without_error.join(", "))] };
+    if let Some(idx) = missing {
+        let sources: Vec<&Array2<f32>> = drizzled
+            .iter()
+            .filter_map(|&source| companions[source].as_ref().and_then(|planes| planes.error.as_ref()))
+            .collect();
+        let error = match sources.as_slice() {
+            [first, second] if propagate => {
+                let mut combined = Array2::<f32>::zeros(dims);
+                Zip::from(&mut combined)
+                    .and(*first)
+                    .and(*second)
+                    .par_for_each(|out, &a, &b| *out = (0.5 * (a as f64).hypot(b as f64)) as f32);
+                Some(combined)
+            }
+            _ => None,
+        };
+        companions[idx] = Some(ChannelCompanions { error, weight: Array2::zeros(dims), kind: None });
+    }
+    let mut errors: Vec<Array2<f32>> = Vec::with_capacity(CHANNEL_LABELS.len());
+    let mut weights: Vec<Array2<f32>> = Vec::with_capacity(CHANNEL_LABELS.len());
+    let mut weight_kinds = [None; 3];
+    for (idx, channel) in companions.into_iter().enumerate() {
+        let Some(channel) = channel else {
+            return (None, notes);
+        };
+        let factor = factors[idx];
+        weight_kinds[idx] = channel.kind;
+        if let Some(error) = channel.error.filter(|_| propagate) {
+            errors.push(error.mapv(|value| value * factor.abs() as f32));
+        }
+        let inverse_variance = channel.kind.is_some_and(WeightKind::is_inverse_variance);
+        weights.push(if inverse_variance {
+            channel.weight.mapv(|value| (value as f64 / (factor * factor)) as f32)
+        } else {
+            channel.weight
+        });
+    }
+    let Ok(weight) = <[Array2<f32>; 3]>::try_from(weights) else {
+        return (None, notes);
+    };
+    (Some(RgbProductPlanes { error: <[Array2<f32>; 3]>::try_from(errors).ok(), weight, weight_kinds }), notes)
+}
+
+fn rgb_planes_summary(
+    channels: &[Option<ProductPlanes>; 3],
+    written: Option<&RgbProductPlanes>,
+) -> Option<CompanionPlanesSummary> {
+    let present: Vec<&ProductPlanes> = channels.iter().flatten().collect();
+    let first = present.first()?;
+    let one_kind = present.iter().all(|planes| planes.weight_kind == first.weight_kind);
+    Some(CompanionPlanesSummary {
+        error_extension: written.and_then(|planes| planes.error.as_ref()).map(|_| PRODUCT_ERROR_EXTNAME),
+        weight_extension: written.map(|_| PRODUCT_WEIGHT_EXTNAME),
+        weight_kind: if one_kind { first.weight_kind.name() } else { WEIGHT_KIND_MIXED },
+        dq_frames: present.iter().map(|planes| planes.dq_frames).sum(),
+        error_frames: present.iter().map(|planes| planes.error_frames).sum(),
+        weight_frames: present.iter().map(|planes| planes.weight_frames).sum(),
+        excluded_pixels: present.iter().map(|planes| planes.excluded_pixels).sum(),
+    })
+}
 
 fn channel_warnings(results: [Option<&DrizzleResult>; 3]) -> Vec<String> {
     CHANNEL_LABELS
@@ -103,6 +204,13 @@ pub fn process_drizzle_rgb(
         channels.g.as_ref().map(|img| crop(img)),
         channels.b.as_ref().map(|img| crop(img)),
     ];
+    let mut companions: [Option<ChannelCompanions>; 3] = [0, 1, 2].map(|idx| {
+        channels.planes[idx].as_ref().map(|product| ChannelCompanions {
+            error: product.error.as_ref().map(|plane| crop(plane)),
+            weight: crop(&product.weight),
+            kind: Some(product.weight_kind),
+        })
+    });
 
     let mut warnings = Vec::new();
     if config.align {
@@ -110,20 +218,32 @@ pub fn process_drizzle_rgb(
         let reference = planes[reference_idx].clone();
         if let Some(reference) = reference {
             let ref_label = CHANNEL_LABELS[reference_idx];
+            let align_reference = AlignReference::new(&reference);
             for idx in (reference_idx + 1)..planes.len() {
                 if let Some(img) = planes[idx].as_mut() {
                     let label = CHANNEL_LABELS[idx];
-                    match align_pair_with_label(&reference, img, config.align_method, out_rows, out_cols, label) {
-                        Ok(res) if res.registered => {
+                    let outcome = align_pair_recorded(&align_reference, img, config.align_method, out_rows, out_cols);
+                    if let Ok((res, _)) = &outcome {
+                        log_alignment(label, config.align_method, res);
+                    }
+                    match outcome {
+                        Ok((res, transform)) if res.registered => {
                             if let Some(reason) = res.rejection.as_deref() {
                                 warnings.push(format!(
                                     "channel {label} was registered to channel {ref_label} on a {} shift (confidence {:.2}) after its star match was refused: {reason}",
                                     res.method_used, res.confidence
                                 ));
                             }
+                            if let Some(channel) = companions[idx].as_mut() {
+                                channel.error = channel
+                                    .error
+                                    .take()
+                                    .map(|sigma| resampled_sigma(img, &sigma, &transform, out_rows, out_cols));
+                                channel.weight = resampled_weight(&channel.weight, &res.aligned, &transform);
+                            }
                             *img = res.aligned;
                         }
-                        Ok(res) => warnings.push(format!(
+                        Ok((res, _)) => warnings.push(format!(
                             "channel {label} could not be registered to channel {ref_label} ({}, confidence {:.2}{}); it is combined without registration",
                             res.method_used,
                             res.confidence,
@@ -141,6 +261,7 @@ pub fn process_drizzle_rgb(
         log::warn!("Drizzle RGB: {}", w);
     }
 
+    let missing = planes.iter().position(|plane| plane.is_none());
     let [r_plane, g_plane, b_plane] = planes;
     let (r_img, g_img, b_img) = match (r_plane, g_plane, b_plane) {
         (Some(r), Some(g), Some(b)) => (r, g, b),
@@ -185,6 +306,7 @@ pub fn process_drizzle_rgb(
     let r_wb = r_img.mapv(|v| v * wb_r as f32);
     let g_wb = g_img.mapv(|v| v * wb_g as f32);
     let b_wb = b_img.mapv(|v| v * wb_b as f32);
+    let (product_planes, plane_notes) = rgb_product_planes(companions, missing, [wb_r, wb_g, wb_b], (out_rows, out_cols));
 
     let stf_cfg = AutoStfConfig::default();
 
@@ -244,6 +366,8 @@ pub fn process_drizzle_rgb(
         stats_b: stats_b_raw,
         scnr_applied,
         warnings,
+        planes: product_planes,
+        plane_notes,
     })
 }
 
@@ -257,8 +381,13 @@ use crate::core::stacking::memory::{drizzle_channels_memory_check, effective_mem
 use crate::core::stacking::{
     never_cancelled, no_stage, stop_if_cancelled, CancelCheck, StageCallback, STAGE_LOW_MEMORY,
 };
+use crate::core::stacking::planes::{resampled_sigma, resampled_weight};
 use crate::infra::fits::writer as fits_writer;
-use crate::types::stacking::{DrizzleConfig, DrizzleResult};
+use crate::types::header::HduHeader;
+use crate::types::stacking::{
+    CompanionPlanesSummary, DrizzleConfig, DrizzleResult, ProductPlanes, WeightKind, PRODUCT_ERROR_EXTNAME,
+    PRODUCT_WEIGHT_EXTNAME, WEIGHT_KIND_CARD, WEIGHT_KIND_MIXED,
+};
 
 fn drizzle_channel(
     paths: &[String],
@@ -359,10 +488,12 @@ pub fn drizzle_rgb_with(
             )
         },
     );
-    let r_result = r_result?;
-    let g_result = g_result?;
-    let b_result = b_result?;
+    let mut r_result = r_result?;
+    let mut g_result = g_result?;
+    let mut b_result = b_result?;
     stop_if_cancelled(cancelled)?;
+    let channel_planes = [r_result.as_mut(), g_result.as_mut(), b_result.as_mut()]
+        .map(|result| result.and_then(|result| result.planes.take()));
 
     if r_result.is_none() && g_result.is_none() && b_result.is_none() {
         bail!("All channels failed or have fewer than 2 frames");
@@ -388,6 +519,7 @@ pub fn drizzle_rgb_with(
             + b_result.as_ref().map(|r| r.rejected_pixels).unwrap_or(0),
         input_dims,
         scale,
+        planes: channel_planes,
     };
 
     let processed = process_drizzle_rgb(&channels, config)?;
@@ -419,18 +551,47 @@ pub fn drizzle_rgb_with(
     img.save(output_png)
         .map_err(|e| anyhow::anyhow!("Failed to save RGB PNG: {}", e))?;
 
+    let written_planes = processed.planes.as_ref().filter(|_| output_fits.is_some());
     let fits_path = if let Some(fits_out) = output_fits {
-        fits_writer::write_fits_rgb(
-            fits_out,
-            &processed.r_wb,
-            &processed.g_wb,
-            &processed.b_wb,
-            None,
-        )?;
+        match written_planes {
+            Some(planes) => {
+                let mut weight_header = HduHeader::empty();
+                for (idx, kind) in planes.weight_kinds.iter().enumerate() {
+                    let name = kind.map_or(WEIGHT_KIND_SYNTHESISED, WeightKind::name);
+                    weight_header.set(&format!("{WEIGHT_KIND_CARD}{}", idx + 1), name.to_string());
+                }
+                let mut extensions = Vec::with_capacity(2);
+                if let Some(error) = planes.error.as_ref() {
+                    extensions.push(fits_writer::ImageHdu {
+                        data: fits_writer::HduData::F32Cube(error),
+                        header: None,
+                        extname: PRODUCT_ERROR_EXTNAME,
+                        extver: 1,
+                    });
+                }
+                extensions.push(fits_writer::ImageHdu {
+                    data: fits_writer::HduData::F32Cube(&planes.weight),
+                    header: Some(&weight_header),
+                    extname: PRODUCT_WEIGHT_EXTNAME,
+                    extver: 1,
+                });
+                fits_writer::write_fits_rgb_with_extensions(
+                    fits_out,
+                    &processed.r_wb,
+                    &processed.g_wb,
+                    &processed.b_wb,
+                    None,
+                    &extensions,
+                )?;
+            }
+            None => fits_writer::write_fits_rgb(fits_out, &processed.r_wb, &processed.g_wb, &processed.b_wb, None)?,
+        }
+        warnings.extend(processed.plane_notes.iter().cloned());
         Some(fits_out.to_string())
     } else {
         None
     };
+    let companion_planes = rgb_planes_summary(&channels.planes, written_planes);
 
     Ok(crate::types::compose::DrizzleRgbResult {
         png_path: output_png.to_string(),
@@ -450,6 +611,7 @@ pub fn drizzle_rgb_with(
         stats_b: processed.stats_b,
         scnr_applied: processed.scnr_applied,
         warnings,
+        companion_planes,
     })
 }
 
@@ -487,6 +649,7 @@ mod tests {
             rejected_pixels: 0,
             input_dims: (2, 2),
             scale: 2.0,
+            planes: [None, None, None],
         }
     }
 
@@ -597,6 +760,7 @@ mod tests {
             rejected_pixels: 0,
             alignment: Vec::new(),
             warnings: warnings.iter().map(|w| w.to_string()).collect(),
+            planes: None,
         }
     }
 

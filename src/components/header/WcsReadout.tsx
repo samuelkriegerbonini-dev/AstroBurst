@@ -186,7 +186,7 @@ function WcsReadoutInner({ filePath, imageWidth, imageHeight, mouseX, mouseY }: 
   const sexagesimal = pref.format === "sexagesimal";
 
   return (
-    <div className="flex flex-col gap-1 text-[10px] font-mono" style={{ color: "#6ee7b7" }}>
+    <div className="flex flex-col gap-1 text-[10px] font-mono" style={{ color: "var(--ab-readout-sky)" }}>
       <div className="flex items-center gap-2 flex-wrap">
         <Globe size={10} />
         <select

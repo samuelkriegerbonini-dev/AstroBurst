@@ -6,6 +6,155 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-11-30
+
+### Added
+- Stacking:
+  - Stack, Drizzle and Drizzle RGB read the data quality, error and inverse variance planes that come with each frame. The product gains an `ERR` extension with the propagated one-sigma error in the unit of the image and a `WHT` extension with the weight of each pixel, both with the WCS of the image; `WHTTYPE` says what the weight counts (`frames`, `weights`, `ivar`, `weights_ivar`, `overlap`, `overlap_ivar`; `WHTTYPE1` to `WHTTYPE3` in the Drizzle RGB cube).
+  - The results of Stack, Drizzle and Drizzle RGB carry `companion_planes` (the extensions written, the weight kind, how many frames had DQ, error and weight planes, how many pixels were left out), and their result cards say the same in one line. Warnings say when no ERR could be written, when weight planes were not used, when a DQ plane has no known flag table and when a `WEIGHT`, `WGT` or `STAT` plane was used by assumption.
+  - The memory check of Stack and Drizzle counts the companion planes of the frames.
+  - The Pipeline result shows per channel whether the sky normalization was applied and to which level, and per light the sky level, dark scale and rejected pixels.
+- Server: `POST /v2/sessions/:sid/stack/jobs`, `/drizzle/jobs` and `/pipeline/jobs` run the desktop's Stack, Drizzle and Pipeline and return the same FITS product, its header cards, the frames combined, the frames left out with the reason and every warning; the pipeline applies the desktop's per channel memory check and X-Trans refusal. They write no PNG preview (`png_path` is `null`); `/v2/sessions/:sid/render` draws the product.
+- Spectra and cubes:
+  - Moments: the M1/M2 weight threshold in units of the per-pixel noise is in the interface (off by default), with the note on the M2 bias of positive weights, and the coverage map (channels used per pixel) is shown beside M0, M1 and M2.
+  - Region spectrum CSV: per-channel `coverage` and `used_weight` columns at the end, and a header line with the number of channels that lost aperture spaxels.
+  - Line measurement takes an optional resolving power R (the R field of the Line section, shared with Fit lines) and shows sigma and FWHM with the instrumental width removed, or says that the line is unresolved at that R; the copied CSV row and the measurement log carry R, the instrumental sigma and the corrected widths.
+  - The line card, its CSV row and the measurement log say when the wavelength unit of the spectrum file was assumed or set by the user.
+- Ramps: the quick slope panel has an optional gain (e-/DN): with it the product carries `NOISE` with read and photon noise, without it `RNOISE` with the read noise part only, and the panel names the planes before and after the run.
+- Photometry and regions:
+  - The photometry table shows a masked column, and its CSV ends with `masked_fraction`: the share of each aperture beyond the image edge or on masked or non-finite pixels.
+  - The region table shows and exports `n_no_err`, the pixels left out because their error is not a finite positive number.
+- Cube Prep and SAGUI: the SAGUI panel shows, for each band, how many pixels the DQ mask removes before the run.
+- Interface:
+  - Keyboard zoom and pan in the image viewer: + or = and - zoom about the centre, 0 fits, 1 shows one FITS pixel per screen pixel, the arrows pan (on a cube frame ArrowLeft and ArrowRight still step frames).
+  - After a session that ended with an internal error, the next start says so, shows where the log of that session is and offers a Copy diagnostics button (version, system, GPU adapter and the end of the log).
+  - Copy error details on the error screen.
+
+### Changed
+- Display orientation:
+  - The viewer now draws the first row of a FITS image (row 0 in the readouts) at the bottom with y growing upwards, as DS9, CARTA and Jdaviz do, so a north-up JWST image shows North up and East to the left; files with `ROWORDER = 'TOP-DOWN'` are drawn as before. Pixel coordinates, regions and measurements are unchanged.
+  - Regions, contours, the compass, catalogue markers, apertures, masks, DQ and depth overlays, plate solve stars, Deep Zoom, the FFT, the compose wizard previews and the processing previews follow the same orientation.
+  - Exported PNG pictures (Export tab and compose wizard) are written as the viewer shows them, first row at the bottom; `ROWORDER = 'TOP-DOWN'` files keep their row order. FITS exports are unchanged.
+  - The crop step of the compose wizard names its margin fields by the edge seen on screen.
+- Statistics and zeros:
+  - Statistics of count images change: in the Statistics tool, the region statistics and profiles, the cube collapse and `/v2/stats`, exact zeros of an image whose finite pixels are all integers are now data (they were left out as padding on the desktop); in a floating point product such as a drizzled mosaic the 0.0 border is still left out. The rule is chosen once per image, can be forced to data or padding in each tool and with `zero_rule` on the server, and every result names it with the count of zeros left out, on screen and in the CSV.
+  - The cube collapse uses the automatic zero rule by default, on screen and when a request names none (the desktop included every zero before); `include_physical_zeros` and `exclude_zero_padding` stay accepted.
+  - `/v2/stats` takes `zero_rule` and answers with `zero_rule` and, for a selection with no usable pixel, `null` numbers and `empty_reason` (it kept every zero before).
+- Stacking:
+  - In frames that carry a DQ plane (JWST, Roman, HST ACS and WFC3), pixels flagged as not to be used are left out of Stack, Drizzle and Drizzle RGB before the rejection, and so are pixels of zero or missing inverse variance. HST frames, whose flagged pixels keep finite values, change the most.
+  - When every frame has an inverse variance plane, the mean of Stack and the drops of Drizzle are weighted by it. Frames with only an ERR plane keep the weights they had, and frames without companion planes give the same products as before.
+  - Drizzle no longer resamples a frame registered through the star transform (a rotated frame, the second half of a meridian flip, any frame under Star-based (affine)) before scattering it: every input pixel is carried by the frame's own transform, and with the square kernel its drop is added with the area it covers in each output pixel. Stars of such sets are as sharp as in a set of pure shifts and the background noise is no longer smoothed, so drizzle products of rotated or star-registered sets change; sets registered by phase correlation keep their numbers. A frame that the star-based method could only register by phase correlation is drizzled on that shift instead of being interpolated first.
+  - The sigma clipping hint for 3 to 5 frames explains the small-sample test and how strong an outlier must be to be rejected.
+  - The Drizzle Pixfrac control is disabled with the Lanczos3 kernel, which does not use it.
+  - The Stacking result card names the last stack (frames, rejection, combine) and dims once the selection or a setting changes; in Stacking and Compose Stack, Cancel is a text button that shows "Cancelling..." until the run stops.
+  - The Stack, Drizzle, Drizzle RGB, Calibrate and Pipeline requests run through one service shared by the desktop and the headless server, so both apply the same defaults, memory checks and refusals; desktop results are unchanged.
+- Compose:
+  - Compose Stack: an out of date stack says "Stack built from N frames, M selected: Re-stack" on its channel line, the last result names its rejection and combine and dims when the stack or its settings no longer match, and Analyze waits for the stack of its channel.
+  - The "composite ready" chip says when the Blend weights or Match levels changed after the last Blend, and Reset asks "A step is running: reset anyway?" while any step runs.
+  - Compose Stretch no longer shows the star-mask chip and the sentence about importing a .segm mask, which had no entry point; Compose Stretch and RGB STF keep the histogram's height while it loads and say "Histogram unavailable" when it cannot be read.
+  - Compose Export: Download ZIP looks like the other action buttons; Compose Blend: the weight matrix leaves room for the channel and stage labels in a narrow dock.
+- Server: the v1 routes are legacy: they keep their behaviour, including the 0.05 to 20 limit of the v1 pipeline dark scale, and get security fixes only.
+- Spectra, cubes and ramps:
+  - The FFT size label says when and by which factor the image was block-averaged before the transform.
+  - The Ramp inspector reads one resultant or one pixel series of a Roman level 1 ramp straight from the file instead of decoding the whole ramp to 32-bit floats (about 0.5 GB for 8 resultants of a WFI detector); the values shown are unchanged.
+  - The quick slope Compare verdict says "Within the published tolerances" only for NIRSpec `NRSIRS2RAPID` ramps of 10 groups, the configuration the tolerances were measured on; other configurations show whether the gates are met and that this is no verdict. The accuracy note no longer suggests a cause for the 1.2 to 2.7 % excess, which is not identified.
+- WCS:
+  - The offline solver moves catalogue stars with proper motions from the epoch of their own catalogue instead of a fixed J2016.0.
+  - The astrometry.net offer says exactly what is uploaded (the pixels of one plane, no header, no other extension).
+  - A `CAR`, `CEA`, `CYP`, `MER`, `SFL`, `MOL`, `AIT`, HEALPix or conic (`COD`, `COE`, `COO`, `COP`) header that states a `LONPOLE` other than the default of its projection now opens with sky coordinates, the same ones astropy gives (1e-10 degree), with or without `LATPOLE`; before it opened without a sky WCS. A `LONPOLE` that leaves no celestial pole for the header's CRVAL (astropy refuses it too), an explicit fiducial point (`PV1_0`, `PV1_1`, `PV1_2`) and a conic header without `PV2_1` are still refused, and the note names the cards. Rotate, flip and crop exports of such an image keep the pole cards.
+- Cube Prep and SAGUI:
+  - The Cube Prep run lock records the computer name; a folder left by a run on another computer is refused instead of cleared.
+  - SAGUI applies the DQ mask of each plane's table to a cube from Cube Prep (0x3FFF on HST planes, DO_NOT_USE on JWST planes) instead of one mask for every plane (0x3FFF for a cube that mixes HST and JWST planes).
+  - SAGUI warns that a cube needs aligned bands and a verified common PSF only when the cube does not come from Cube Prep.
+- MAST archive:
+  - The archive reads from the mission capabilities which missions list products, show previews and download (`capabilities.downloads`, with a downloads note for Roman); missions MAST does not publish show the engine's note ("MAST does not publish this mission today") instead of an HTTP status.
+  - The More menu shows the status word of each mission, and the missions MAST does not publish are folded into one line with one Check again; from such a mission the archive offers the same search in JWST and HST, and past 2,000 rows it offers Narrow by date.
+  - The Products tab reads the count and total size of the files; a finished Roman download shows the calibration software version and CRDS context of the product, and Resume or Retry keeps them.
+  - The downloads drawer labels a running stop Pause and announces finished files; Discard deletes the partial file of an interrupted download, and a partial file another AstroBurst window is writing is left alone.
+  - Roman CGI probes ask the CGI `auth_check` first; an `auth_check` answer without `authorized` is a decode error instead of "not authorized".
+- Interface:
+  - The file actions are named "Open files..." and "Open folder..." on the empty screen, in the command palette and in the footer.
+  - In a narrow viewer the display bar keeps Grid, Compass and the display memory under a More button, so stretch, limits and colormap stay on one or two rows.
+  - The RGB view's per channel STF uses the same sliders as the rest of the app, with a typed value field, and its bar matches the mono display bar.
+  - Larger zoom presets and DQ menu text, readable empty viewer text, and names and pressed states on the viewer toolbar buttons for screen readers; Deep Zoom follows the system's reduced motion setting.
+  - Value, wavelength and sky position have the same colour in the status strip and in the readout panels; the muted GPU button text and the footer version are easier to read.
+  - Header panels highlight a row also while its copy button has keyboard focus, and use the colour tokens of the app for the HDU type, layer and filter chips; failed reads in the FITS extensions panel use the app's error alert with a Retry button.
+  - Settings, Catalogs and Regions section titles use the same header style as Masks, Export and History; region and profile panel text is at least 10 px.
+  - Settings shows, at the top, every setting that could not be read as saved and the settings file version.
+  - The History tool warns when the AstroBurst version that rebuilt a step differs from the version that first computed it, and shows the SHA-256 recorded for the source.
+  - A panic in the desktop app writes its message, location, thread and backtrace to the application log.
+
+### Fixed
+- WCS:
+  - Images in a conic projection (`COD`, `COE`, `COO`, `COP`) now get the right sky coordinates, as astropy gives them. Before, the reference pixel landed 20 to 45 degrees from CRVAL, or the image opened without a sky WCS.
+  - A `ZEA`, `ARC`, `STG` or `SIN` header that states the default fiducial point (`PV1_1 = 0`, `PV1_2 = 90`) or its pole no longer opens rotated by 180 degrees, without a sky WCS or off by about 1.5e-8 degree depending on its CRVAL and on the operating system; such headers agree with astropy to 1e-10 degree.
+  - `LATPOLE` now selects the celestial pole on `CAR`, `CEA`, `MER`, `SFL`, `MOL`, `AIT`, `CYP` and HEALPix headers, as astropy does; before it was ignored and such an image could come out upside down.
+  - Rotate and Flip of an image whose WCS matrix uses the old `PC001001` or `CD001001` spelling (Pan-STARRS cutouts) no longer export those cards next to the new `CDi_j`, and the FITS writer treats `PC00i00j` and `CD00i00j` as WCS cards, so "metadata only" copies do not carry a stale matrix.
+  - The rotation of an image and the angle of boxes and ellipses converted between image and sky coordinates now follow a non default `LONPOLE` or `LATPOLE`; they were off by the turn of the pole (29 degrees on a `CAR` header at declination 40 with `LONPOLE = 30`) while positions and the compass were right. Headers with the default pole are unchanged.
+  - A plate solve against a catalogue without proper motions (Tycho-2, 2MASS) records the epoch of the catalogue in the HISTORY of the file written by Write WCS, and a mosaic of tiles solved that way records it in the HISTORY of the product.
+- FITS and ASDF:
+  - Numeric header values copied from a source file with a lower case exponent (for example `1.5e-5`) are written with an upper case exponent letter, as the FITS standard asks, so astropy no longer reports the card as non standard.
+  - GZIP tile-compressed images are decompressed once instead of twice; the guard against decompression bombs is kept and corrupt tiles still report the decoder's error.
+  - The FITS Extensions panel says where and why the HDU list stops when a later header of the file cannot be read (new `walk_warning` field of `get_fits_extensions`).
+  - On network drives (or with `ASTROBURST_IO_MODE=read`) the compressed MEF export and the Cube Prep noise maps read only the HDUs they need instead of the whole file.
+  - Reading the header of an ASDF image (astrometry, companions, photometric calibration, mosaics) no longer decodes its pixels; in 0.9.1 this held only inside the ASDF reader and the app still decoded the whole array.
+- Viewer and server display:
+  - With Exclude DQ on, pixels flagged in DQ no longer set the display limits under linear and the other non mtf stretches.
+  - The server render route `/v2/sessions/:sid/render` can leave DQ flagged pixels out of its display limits (`scale.exclude_dq`), giving the same limits as the desktop with Exclude DQ on; the resolved header reports `masked` and `dq_excluded`.
+  - Deep Zoom tiles overlap by one pixel, so no seam shows between tiles at fractional zoom.
+  - The pointer readout under the viewer no longer hides its RA/Dec part in a narrow viewer; the colorbar strip is sharp at display scaling above 100 percent; the keyboard focus ring of the image viewer is drawn above the image instead of under it.
+  - The completion confetti no longer stays frozen on screen when the system asks for reduced motion.
+  - Unused render bitmaps of the CPU fallback display are released at once.
+- Statistics: a selection with no usable pixel gives the counts and the zero rule as its reason.
+- Stacking:
+  - Drizzle RGB refuses an unknown alignment method with the accepted names instead of running phase correlation.
+  - Server pipeline (v2): the dark is scaled by the true exposure ratio below 0.05 too, and a ratio above 20 is reported in a warning.
+- Spectra and cubes:
+  - Moment maps now receive the redshift of the line list, as Fit lines and Measure line do; with a redshift, M1 and M2 are in the source frame and the panel says so (the 0.9.1 entry was true only in the engine).
+  - The Inspect row of Fit lines shows a spaxel held at a bound (mask bit 256) as at a bound, no longer as "below S/N threshold".
+  - Previews of cube collapse, moment and line-fit maps in very small physical units (such as erg/s/cm2/A per pixel) are no longer black.
+  - A Gaussian fit parameter that ended on a limit of the fit is shown as "on bound" instead of "± --", and the CSV names it in `fit_at_bound`.
+  - Sigma clipped statistics ignore NaN and infinite values even when they are the majority of the sample; the median of an even sample whose lower half is negative infinity is negative infinity.
+  - The sub pixel refinement of a correlation peak no longer shifts towards a negative neighbour, and a one row or one column surface gets no half pixel shift.
+- Photometry and processing:
+  - Geometry rotations turn the picture in the direction their button names on the y-up screen, and rotating or flipping a `ROWORDER = 'TOP-DOWN'` colour (CFA) frame keeps the card, so the result is not drawn upside down.
+  - The FFT frequency readout of an image larger than 4096 px is in cycles per image pixel; it read the frequency of the block-averaged image, too high by the bin factor.
+  - A wavelet denoise run from the Processing panel writes `ABDENOIS = T` and the HISTORY line about biased aperture fluxes (0.9.1 wrote them only from the legacy command), and photometry, time series, catalogue crossmatch and region statistics on a denoised file say how much the denoising biases aperture fluxes.
+- Time series:
+  - Transit fit: a free impact parameter that ends at 0 no longer makes the fit report "did not converge" with every error missing; b is flagged on its limit and the other parameters keep their errors (those of the fit with b fixed at 0). A fit started at b = 0 for a transit that is not central is restarted from b = 0.001 instead of returning the typed values.
+  - Transit fit: a free parameter that stops on a limit of its range has no error instead of a formal error that was not meaningful; the derived quantities that depend on it have no error either, a note says what the other errors assume, and the result table shows it as "on bound" instead of "free".
+  - Eclipse fit: with a flux ratio of 0 the baseline is fitted with its errors and a warning names the geometry that could not be fitted.
+  - Depth spectrum: the per bin model fit takes a white-light fit whose impact parameter ended on its bound 0 and says that every bin holds b at 0.
+  - Period search: the warnings of the periodogram (capped grid with less than one sample per peak, best period longer than the series) are shown in the interface and carried by the measurement log entry.
+- Cube Prep and SAGUI:
+  - Cube Prep alignment no longer spreads a DQ flag or an unknown ERR to neighbouring pixels through overlaps that exist only by rounding, on grids that share pixel edges (exact, bilinear and bicubic).
+  - Cutting an already cut cube writes `XMINPIX`, `XMAXPIX`, `YMINPIX` and `YMAXPIX` in the pixel frame of the original cube.
+  - A preparation that starts beside the folder of a run interrupted by a crash removes that run's lock and temporary files, keeps its finished step products and marks it with `failure.json` (`abandoned`).
+  - The SAGUI region map is drawn again and clicking it selects a region; the map is read from the verified `labels.bin` instead of travelling as a JSON array.
+  - Changing the kernel window or method keeps the automatic choice, and Hanning with the automatic choice is reported before the run; a new Edit operation takes the defaults of the current profile; clearing an input filter before retyping it keeps the step references.
+  - The Cube Prep Run button is disabled with the missing input folder or working folder as its reason, and the Cube Prep draft is saved under its own key, so a large report no longer stops it from being saved.
+  - SAGUI names the fix of each runtime issue, reports an installed library when Cancel is pressed during its verification, and names the run folder only once it exists.
+- MAST archive: Roman downloads send the URI MAST lists and follow MAST's hand-over to the Roman storage bucket (`roman-hlpp-arch-stor-<n>-ops`); the token stays with MAST (not verified live).
+- Compose:
+  - A discarded composite run clears the planes it left in the backend, and star removal and the stretch can no longer run at the same time on the composite.
+  - Compose Export: a chain reset removes the Processing tab steps from the composite FITS HISTORY, and the Export banner lists what the file holds.
+  - Compose Adjust treats a curve as modified with the same tolerance the tone command uses.
+- Interface and data:
+  - A same-list cross-match fetches again a cone searched with other parameters.
+  - The history stores the full inline mask recipe of a step.
+  - Opening a second AstroBurst window no longer renames the log of the window already open, so the crash notice of the first window points to its own log; a second window writes `astroburst.second-instance.log`.
+
+### Limitations
+- The display orientation, the visual polish of the interface, the Deep Zoom seam fix and the crash notice were covered by automated tests but not yet checked by eye in the running app. The PSF kernel stamps, the Pipeline result thumbnails and the channel thumbnails of the smart channel mapper still show the stored row order (they carry no coordinates).
+- The release binary is stripped, so the backtrace of a panic in the log has addresses only.
+- The photometry and WCS fixes are confirmed on Windows; on Linux and macOS they are confirmed only by the CI.
+- The Roman download and its hand-over to the storage bucket were checked against a local server only; MAST features that need a token were not checked live.
+- Partial downloads left by 0.9.1 or earlier have no `.item.json` record and are not listed after a restart; delete them by hand from the `mast` folder.
+- The v2 stacking routes write no PNG preview (`png_path` is `null`); draw the product with `/v2/sessions/:sid/render`.
+- The Pipeline masters still read the image only, and the v1 server stack and drizzle routes do not read DQ, ERR or weight planes; the `ERR` of a resampled stack or drizzle is the error of each pixel taken alone, without the correlation between neighbouring pixels.
+- WCS headers with an explicit fiducial point (`PV1_0`, `PV1_1`, `PV1_2`) are still refused, and the relative rotation in the alignment report of Compose and Cube Prep is taken from the CD matrices alone, without the turn of a non default pole.
+- The cause of the 1.2 to 2.7 % excess of the quick slope over the pipeline rate at 1 to 30 DN/s is not identified.
+
 ## [0.9.1] - 2026-11-25
 
 ### Added

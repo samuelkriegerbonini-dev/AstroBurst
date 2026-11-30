@@ -9,7 +9,7 @@ use crate::core::imaging::pixel_probe::data_unit;
 use crate::infra::asdf::converter::is_asdf_file;
 use crate::infra::fits::band_planes::{list_band_planes, HduBandPlanes};
 use crate::infra::fits::dispatcher::resolve_single_image;
-use crate::infra::fits::reader::{extract_header_by_index, HduInfo};
+use crate::infra::fits::reader::{extract_header_by_index, list_extensions_with_warning, HduInfo};
 use crate::infra::image_source::{is_dq_name, is_err_name, list_planes, plane_ref};
 use crate::types::constants::{
     RES_BITPIX, RES_EXTENSIONS, RES_EXTNAME, RES_EXTVER, RES_HAS_DATA, RES_INDEX, RES_IS_DQ, RES_IS_ERR, RES_KIND,
@@ -22,6 +22,7 @@ const RES_ROLE_BASIS: &str = "role_basis";
 const RES_ROLE_ASSUMED: &str = "role_assumed";
 const RES_BUNIT: &str = "bunit";
 const RES_BANDS: &str = "bands";
+const RES_WALK_WARNING: &str = "walk_warning";
 const NO_IMAGE_DATA: &str = "no image data";
 
 fn asdf_layers(extensions: &[HduInfo], file_name: &str) -> Vec<(LayerGuess, Option<String>)> {
@@ -42,10 +43,12 @@ fn listed_band_planes(source: &str) -> Vec<HduBandPlanes> {
     })
 }
 
-fn fits_layers(source: &str, extensions: &[HduInfo], file_name: &str) -> anyhow::Result<Vec<(LayerGuess, Option<String>)>> {
+type FitsLayers = (Vec<(LayerGuess, Option<String>)>, Option<String>);
+
+fn fits_layers(source: &str, extensions: &[HduInfo], file_name: &str) -> anyhow::Result<FitsLayers> {
     let (readable, _tmp) = resolve_single_image(source)?;
     let file = File::open(&readable)?;
-    extensions
+    let layers = extensions
         .iter()
         .map(|ext| {
             let header = extract_header_by_index(&file, ext.index)?;
@@ -56,17 +59,19 @@ fn fits_layers(source: &str, extensions: &[HduInfo], file_name: &str) -> anyhow:
             };
             Ok((layer, data_unit(&header)))
         })
-        .collect()
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok((layers, list_extensions_with_warning(&file)?.walk_warning))
 }
 
 pub(crate) fn extensions_json(path: &str) -> anyhow::Result<serde_json::Value> {
     let source = source_path(path);
     let (extensions, is_asdf) = list_planes(&source)?;
     let file_name = Path::new(&source).file_name().and_then(|n| n.to_str()).unwrap_or("");
-    let (layers, band_planes) = if is_asdf {
-        (asdf_layers(&extensions, file_name), Vec::new())
+    let (layers, walk_warning, band_planes) = if is_asdf {
+        (asdf_layers(&extensions, file_name), None, Vec::new())
     } else {
-        (fits_layers(&source, &extensions, file_name)?, listed_band_planes(&source))
+        let (layers, walk_warning) = fits_layers(&source, &extensions, file_name)?;
+        (layers, walk_warning, listed_band_planes(&source))
     };
     let ext_json: Vec<serde_json::Value> = extensions
         .iter()
@@ -97,7 +102,7 @@ pub(crate) fn extensions_json(path: &str) -> anyhow::Result<serde_json::Value> {
             })
         })
         .collect();
-    Ok(json!({ RES_EXTENSIONS: ext_json }))
+    Ok(json!({ RES_EXTENSIONS: ext_json, RES_WALK_WARNING: walk_warning }))
 }
 
 #[tauri::command]

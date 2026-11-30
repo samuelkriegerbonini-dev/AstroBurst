@@ -20,6 +20,31 @@ export interface Transform {
 }
 
 const ZOOM_STEP = 1.15;
+const KEY_PAN_FRACTION = 0.1;
+
+type PanKeyAction = "pan-left" | "pan-right" | "pan-up" | "pan-down";
+type ViewerKeyAction = "zoom-in" | "zoom-out" | "fit" | "one-to-one" | PanKeyAction;
+
+const VIEWER_KEY_ACTIONS: Partial<Record<string, ViewerKeyAction>> = {
+  "+": "zoom-in",
+  "=": "zoom-in",
+  "-": "zoom-out",
+  "0": "fit",
+  "1": "one-to-one",
+  ArrowLeft: "pan-left",
+  ArrowRight: "pan-right",
+  ArrowUp: "pan-up",
+  ArrowDown: "pan-down",
+};
+
+const KEY_PAN_FRACTIONS: Record<PanKeyAction, [number, number]> = {
+  "pan-left": [KEY_PAN_FRACTION, 0],
+  "pan-right": [-KEY_PAN_FRACTION, 0],
+  "pan-up": [0, KEY_PAN_FRACTION],
+  "pan-down": [0, -KEY_PAN_FRACTION],
+};
+
+export const VIEWER_KEY_SHORTCUTS = "+ = - 0 1 ArrowLeft ArrowRight ArrowUp ArrowDown";
 
 let keptView: KeptView | null = null;
 
@@ -135,6 +160,30 @@ export function useViewerTransform({ containerRef, renderW, renderH, fitsW, fits
     });
   }, [containerRef, renderW, renderH, hasRenderDims, fitsPerRender]);
 
+  const panByContainerFraction = useCallback((fx: number, fy: number) => {
+    const container = containerRef.current;
+    if (!container) return;
+    const dx = fx * container.clientWidth;
+    const dy = fy * container.clientHeight;
+    setTransform((prev) => ({ ...prev, x: prev.x + dx, y: prev.y + dy }));
+  }, [containerRef, setTransform]);
+
+  const onKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLElement>) => {
+      if (e.defaultPrevented || e.target !== e.currentTarget) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const action = VIEWER_KEY_ACTIONS[e.key];
+      if (!action) return;
+      e.preventDefault();
+      if (action === "zoom-in") zoomIn();
+      else if (action === "zoom-out") zoomOut();
+      else if (action === "fit") fitToWindow();
+      else if (action === "one-to-one") setOneToOne();
+      else panByContainerFraction(...KEY_PAN_FRACTIONS[action]);
+    },
+    [zoomIn, zoomOut, fitToWindow, setOneToOne, panByContainerFraction],
+  );
+
   const wheelRafRef = useRef<number | null>(null);
   const pendingWheelRef = useRef<{ factor: number; clientX: number; clientY: number } | null>(null);
 
@@ -227,6 +276,7 @@ export function useViewerTransform({ containerRef, renderW, renderH, fitsW, fits
     zoomIn,
     zoomOut,
     setOneToOne,
+    onKeyDown,
     hasRenderDims,
     fitsPerRender,
     isPresetActive: (preset: number) => isZoomPresetActive(transform.scale, preset, fitsPerRender),

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -212,5 +214,37 @@ describe("ViewerStatusStrip over a cube frame shown before its FITS", () => {
     expect(html).not.toContain(`${FRAME_37_VALUE} MJy/sr`);
     expect(html).not.toContain(`${PLANE_0_VALUE} MJy/sr`);
     expect(html).toContain(`title="Pixel value of the image being measured">${CUBE_FRAME_VALUE_PENDING}</span>`);
+  });
+});
+
+const LAYOUT_CSS = readFileSync(fileURLToPath(new URL("../preview-layout.css", import.meta.url)), "utf8");
+
+function layoutRules(selector: string): string[] {
+  return [...LAYOUT_CSS.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter((match) => match[1].split(",").map((part) => part.trim()).includes(selector))
+    .map((match) => match[2]);
+}
+
+describe("ViewerStatusStrip layout", () => {
+  it("grows to a second visible row instead of hiding the wrapped part behind a scroll", () => {
+    const [base, ...narrow] = layoutRules(".ab-viewer-status-strip");
+    expect(base).toMatch(/height:\s*auto/);
+    expect(base).toMatch(/min-height:\s*18px/);
+    expect(base).toMatch(/max-height:\s*36px/);
+    expect(base).toMatch(/overflow:\s*hidden/);
+    expect(base).not.toMatch(/overflow:\s*auto/);
+    for (const rule of narrow) expect(rule).not.toMatch(/(^|[^-])height:\s*54px/);
+  });
+
+  it("lets the sky part shrink with an ellipsis rather than wrap out of sight", async () => {
+    view.pixel = { x: 3, y: 4 };
+    const html = await settle();
+    const skyAt = html.indexOf("RA ");
+    expect(html.slice(html.lastIndexOf("<span", skyAt), skyAt)).toContain('class="ab-viewer-status-sky"');
+    const [sky] = layoutRules(".ab-viewer-status-strip > .ab-viewer-status-sky");
+    expect(sky).toMatch(/min-width:\s*0/);
+    expect(sky).toMatch(/overflow:\s*hidden/);
+    expect(sky).toMatch(/text-overflow:\s*ellipsis/);
+    expect(sky).toMatch(/white-space:\s*nowrap/);
   });
 });

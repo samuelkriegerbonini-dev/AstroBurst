@@ -297,6 +297,33 @@ describe("transitFitReport", () => {
     expect(transitResultRows(RESULT, 0, "BJD_TDB", "Jy")[1].value).toBe(F(0.09982, 0.00048));
   });
 
+  it("a free parameter that ended on a bound reads on bound in the table, and the CSV keeps what was asked", () => {
+    const central = withParameter(RESULT, { name: "b", value: 0, err: null, free: true, at_bound: true });
+    const rows = transitResultRows(central, OFFSET, "BJD_TDB - 2460310", "Jy");
+    expect(rows[3]).toEqual({ key: "b", label: "Impact parameter b", value: "0", unit: "", fit: "on bound" });
+    expect(rows.map((row) => row.fit).filter((fit) => fit === "on bound")).toHaveLength(1);
+    expect(rows[0].fit).toBe("free");
+    expect(rows[2].fit).toBe("fixed");
+
+    const limited = withParameter(ECL, { name: "flux_ratio", value: 10, err: null, free: true, at_bound: true });
+    expect(transitResultRows(limited, OFFSET, "BJD_TDB - 2460310", "Jy")[4]).toEqual({
+      key: "flux_ratio",
+      label: "Planet/star flux ratio",
+      value: F(10, null),
+      unit: "",
+      fit: "on bound",
+    });
+
+    const typedOnTheEdge = withParameter(RESULT, { name: "b", value: 0, err: null, free: false, at_bound: true });
+    expect(transitResultRows(typedOnTheEdge, OFFSET, "BJD_TDB - 2460310", "Jy")[3].fit).toBe("fixed");
+
+    const lines = transitFitCsvText(central, INPUT, CONTEXT).split("\n");
+    expect(headerKeys(lines)).toEqual(HEADER_KEYS);
+    expect(lines).toContain("# b: 0");
+    expect(lines).toContain("# b_err:");
+    expect(lines).toContain("# b_fit: free");
+  });
+
   it("an eclipse result names its time, its flux ratio and its depth in ppm", () => {
     const rows = transitResultRows(ECL, OFFSET, "BJD_TDB - 2460310", "Jy");
     expect(rows.map((row) => row.key)).toEqual(["t0", "rp", "a_rs", "b", "flux_ratio", "depth", "inclination", "t14", "t23", "density", "c0", "c1"]);

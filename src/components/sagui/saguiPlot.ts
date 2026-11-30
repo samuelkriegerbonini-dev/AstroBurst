@@ -1,7 +1,7 @@
 import type { SaguiRegionalBand } from "../../shared/types/sagui";
 
-export function regionAt(result: { width: number; height: number; labels: number[]; labels_width?: number; labels_height?: number }, x: number, y: number): number | null {
-  if (x < 0 || y < 0 || x >= 1 || y >= 1 || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+export function regionAt(result: { width: number; height: number; labels?: ArrayLike<number> | null; labels_width?: number; labels_height?: number }, x: number, y: number): number | null {
+  if (!result.labels || x < 0 || y < 0 || x >= 1 || y >= 1 || !Number.isFinite(x) || !Number.isFinite(y)) return null;
   const width = result.labels_width ?? result.width;
   const height = result.labels_height ?? result.height;
   const col = Math.floor(x * width);

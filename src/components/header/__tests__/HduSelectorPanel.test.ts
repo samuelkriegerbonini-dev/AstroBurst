@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import type { ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { FitsExtension } from "../../../services/header";
@@ -18,6 +20,8 @@ import HduSelectorPanel from "../HduSelectorPanel";
 import CompanionAssign from "../CompanionAssign";
 import { hooks } from "../../../test/hookRuntime";
 import { elementsOf, textOf } from "../../../test/elementTree";
+import ErrorAlert from "../../ui/ErrorAlert";
+import { hduTypeChipStyle } from "../hduPalette";
 
 const FILE = "C:/d/a.fits";
 const SHOWN = `${FILE}#hdu=1`;
@@ -89,7 +93,8 @@ const elements = (tree: ReactNode) => elementsOf<Props>(tree);
 const rowOf = (tree: ReactNode, index: number) => elements(tree).find((e) => e.key === `${FILE}#hdu=${index}`)!;
 const markup = (node: ReactNode) => renderToStaticMarkup(node as ReactElement);
 const block = (tree: ReactNode) => elements(tree).find((e) => e.type === CompanionAssign);
-const alertText = (tree: ReactNode) => elements(tree).filter((e) => e.type === "p" && e.props.role === "alert").map(textOf);
+const alertText = (tree: ReactNode) =>
+  elements(tree).flatMap((e) => (e.type === ErrorAlert ? [String(e.props.message)] : e.type === "p" && e.props.role === "alert" ? [textOf(e)] : []));
 
 beforeEach(() => {
   hooks.mount();
@@ -183,6 +188,32 @@ describe("HduSelectorPanel layer roles", () => {
     await settle();
     expect(alertText(render({ activePlane: BASE }))).toEqual(["Failed to read HDU header: gone"]);
   });
+
+  it("says above the HDU list where and why the walk of the file stopped", async () => {
+    const stop = "the HDU list stops at offset 8640, after HDU 1: not an HDU header (JUNKJUNK); the rest of the file was not read";
+    mocks.extensions.mockResolvedValue({ extensions: AFW.slice(0, 2), walk_warning: stop });
+    render({ activePlane: BASE });
+    const tree = await vi.waitFor(() => {
+      const next = render({ activePlane: BASE });
+      expect(alertText(next)).toEqual([`Not every HDU could be read: ${stop}`]);
+      return next;
+    });
+    const order = elements(tree);
+    const warning = order.find((e) => e.type === "p" && e.props.role === "alert")!;
+    const list = order.find((e) => String(e.props.className).includes("max-h-[240px]"))!;
+    expect(order.indexOf(warning)).toBeLessThan(order.indexOf(list));
+
+    hooks.mount();
+    mocks.extensions.mockResolvedValue({ extensions: AFW.slice(0, 1), walk_warning: stop });
+    render({ activePlane: null });
+    await vi.waitFor(() => expect(alertText(render({ activePlane: null }))).toEqual([`Not every HDU could be read: ${stop}`]));
+
+    hooks.mount();
+    mocks.extensions.mockResolvedValue({ extensions: AFW, walk_warning: null });
+    render({ activePlane: BASE });
+    await vi.waitFor(() => expect(textOf(render({ activePlane: BASE }))).toContain("5 HDUs"));
+    expect(alertText(render({ activePlane: BASE }))).toEqual([]);
+  });
 });
 
 const CUT = "C:/d/cut.fits";
@@ -261,5 +292,74 @@ describe("HduSelectorPanel band planes", () => {
     const idle = await loaded({ filePath: CUT, activePath: `${CUT}#hdu=0`, activePlane: CUT_PLANE, onActivate: undefined });
     expect(bandButtons(idle)).toHaveLength(8);
     expect(bandButtons(idle).every((b) => b.props.disabled === true)).toBe(true);
+  });
+});
+
+const PANEL_CSS = readFileSync(fileURLToPath(new URL("../header-panels.css", import.meta.url)), "utf8");
+const cssRule = (selector: string) =>
+  [...PANEL_CSS.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find((m) => m[1].split(",").some((s) => s.trim() === selector))?.[2] ?? "";
+const errorAlerts = (tree: ReactNode) => elements(tree).filter((e) => e.type === ErrorAlert);
+
+describe("HduSelectorPanel shell", () => {
+  it("shows a failed read of the extensions in the shared error alert, with a Retry that reads the file again", async () => {
+    mocks.extensions.mockRejectedValue(new Error("locked"));
+    const tree = await loaded({ activePlane: BASE });
+    const alerts = errorAlerts(tree);
+    expect(alerts.map((a) => a.props.message)).toEqual(["Failed to read extensions: locked"]);
+    const action = alerts[0].props.action as { label: string; onClick: () => void };
+    expect(action.label).toBe("Retry");
+    mocks.extensions.mockResolvedValue({ extensions: AFW });
+    action.onClick();
+    render({ activePlane: BASE });
+    await vi.waitFor(() => expect(textOf(render({ activePlane: BASE }))).toContain("5 HDUs"));
+    expect(mocks.extensions).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows a failed HDU header and a failed display in the shared error alert", async () => {
+    mocks.header.mockRejectedValueOnce(new Error("gone"));
+    const tree = await loaded({ activePlane: BASE, activateError: "bad plane" });
+    const open = elements(rowOf(tree, 2)).find((e) => e.type === "button" && e.props.title === "Show this HDU's header")!;
+    (open.props.onClick as () => void)();
+    const failed = await vi.waitFor(() => {
+      const next = render({ activePlane: BASE, activateError: "bad plane" });
+      expect(errorAlerts(next).map((a) => a.props.message)).toEqual(["Failed to display plane: bad plane", "Failed to read HDU header: gone"]);
+      return next;
+    });
+    const [display, header] = errorAlerts(failed);
+    expect(display.props.action).toBeUndefined();
+    mocks.header.mockResolvedValue({ index: { EXTNAME: "MASK" } });
+    (header.props.action as { label: string; onClick: () => void }).onClick();
+    await vi.waitFor(() => expect(textOf(render({ activePlane: BASE }))).toContain("1 keys"));
+    expect(mocks.header).toHaveBeenLastCalledWith(FILE, 2);
+  });
+
+  it("highlights a header key row from the stylesheet on hover and on keyboard focus, with no mouse handlers", async () => {
+    mocks.header.mockResolvedValue({ index: { EXTNAME: "MASK", BITPIX: "32" } });
+    const tree = await loaded({ activePlane: BASE });
+    const open = elements(rowOf(tree, 2)).find((e) => e.type === "button" && e.props.title === "Show this HDU's header")!;
+    (open.props.onClick as () => void)();
+    const rows = await vi.waitFor(() => {
+      const found = elements(render({ activePlane: BASE })).filter((e) => e.key === "EXTNAME" || e.key === "BITPIX");
+      expect(found).toHaveLength(2);
+      return found;
+    });
+    for (const row of rows) {
+      expect(String(row.props.className)).toContain("ab-header-card-row");
+      expect(row.props.onMouseOver).toBeUndefined();
+      expect(row.props.onMouseOut).toBeUndefined();
+    }
+    expect(cssRule(".ab-header-card-row:hover")).toContain("background: var(--ab-bg-hover)");
+    expect(cssRule(".ab-header-card-row:focus-within")).toContain("background: var(--ab-bg-hover)");
+  });
+
+  it("colours the HDU type chips from the shared token palette", async () => {
+    const tree = await loaded({ activePlane: BASE });
+    const chip = (index: number, label: string) =>
+      elements(rowOf(tree, index)).find((e) => e.type === "span" && textOf(e) === label)!.props.style as Record<string, string>;
+    expect(chip(0, "PRIMARY")).toEqual(hduTypeChipStyle("PRIMARY"));
+    expect(chip(1, "IMAGE")).toEqual(hduTypeChipStyle("IMAGE"));
+    expect(hduTypeChipStyle("IMAGE").background).toBe("color-mix(in srgb, var(--ab-blue) 10%, transparent)");
+    expect(hduTypeChipStyle("PRIMARY").border).toBe("1px solid color-mix(in srgb, var(--ab-violet) 25%, transparent)");
+    expect(hduTypeChipStyle("BINTABLE").color).toBe("color-mix(in srgb, var(--ab-amber) 55%, var(--ab-text-1))");
   });
 });

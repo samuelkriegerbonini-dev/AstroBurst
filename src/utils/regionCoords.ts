@@ -4,6 +4,7 @@ import {
   imageCoordToScreen,
   screenPxPerImagePx,
   screenToImageCoord,
+  type RowOrder,
   type ViewerRect,
   type ViewerTransform,
 } from "./pixelMapping";
@@ -15,6 +16,7 @@ export interface RegionMapping {
   renderH: number;
   fitsW: number;
   fitsH: number;
+  rowOrder: RowOrder;
 }
 
 export function resolveRegionHost(container: HTMLElement | null, canvas: HTMLElement | null): HTMLElement | null {
@@ -45,12 +47,13 @@ export function regionPointToScreen(p: Pt, m: RegionMapping): Pt {
     m.renderH,
     m.fitsW,
     m.fitsH,
+    m.rowOrder,
   );
 }
 
 export function screenToRegionPoint(clientX: number, clientY: number, rect: ViewerRect, m: RegionMapping): Pt | null {
   if (!isRegionMappingUsable(m)) return null;
-  const c = screenToImageCoord(clientX, clientY, rect, m.transform, m.renderW, m.renderH, m.fitsW, m.fitsH);
+  const c = screenToImageCoord(clientX, clientY, rect, m.transform, m.renderW, m.renderH, m.fitsW, m.fitsH, m.rowOrder);
   return c ? { x: edgeToCentre(c.x), y: edgeToCentre(c.y) } : null;
 }
 

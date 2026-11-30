@@ -50,6 +50,7 @@ import type { CutoutExportResult, CutoutSizeUnit } from "../../shared/types/cuto
 import type { StfParams } from "../../shared/types";
 import { decimalFieldState, firstFieldError, type DecimalFieldOptions } from "../../utils/decimalText";
 import { revealInFolder } from "../../utils/revealInFolder";
+import { DEFAULT_ROW_ORDER, type RowOrder } from "../../utils/pixelMapping";
 
 interface AlignedExportState {
   channels?: AlignedChannelOut[];
@@ -134,6 +135,7 @@ interface ExportPanelProps {
   alignMethod?: string;
   isLoading?: boolean;
   lastResult?: ExportResult | null;
+  rowOrder?: RowOrder;
 }
 
 const ICON = <Save size={14} className="text-amber-400" />;
@@ -167,6 +169,7 @@ export default function ExportPanel({
                                       alignMethod,
                                       isLoading = false,
                                       lastResult = null,
+                                      rowOrder = DEFAULT_ROW_ORDER,
                                     }: ExportPanelProps) {
   const fieldId = useId();
   const [applyStf, setApplyStf] = useState(false);
@@ -388,6 +391,7 @@ export default function ExportPanel({
         shadow: stfParams?.shadow,
         midtone: stfParams?.midtone,
         highlight: stfParams?.highlight,
+        rowOrder,
       });
       setPngExported(true);
       showSaved("png", outputPath, () => setPngExported(false));
@@ -397,7 +401,7 @@ export default function ExportPanel({
     } finally {
       setPngExporting(false);
     }
-  }, [exportPath, pngBitDepth, pngApplyStf, pngSourceRgb, stfParams, showSaved]);
+  }, [exportPath, pngBitDepth, pngApplyStf, pngSourceRgb, stfParams, rowOrder, showSaved]);
 
   const handleExportRgbPng = useCallback(async () => {
     if (!rgbFilePath && !rgbChannels && !compositeStf) return;
@@ -413,6 +417,7 @@ export default function ExportPanel({
         await exportRgbPng(planes.r, planes.g, planes.b, filePngPath, {
           bitDepth: pngBitDepth,
           ...fileStf,
+          rowOrder,
         });
         setPngExported(true);
         showSaved("png", filePngPath, () => setPngExported(false));
@@ -428,6 +433,7 @@ export default function ExportPanel({
         outputPath, {
           bitDepth: pngBitDepth,
           ...stfArgs,
+          rowOrder,
         });
       setPngExported(true);
       showSaved("png", outputPath, () => setPngExported(false));
@@ -437,7 +443,7 @@ export default function ExportPanel({
     } finally {
       setPngExporting(false);
     }
-  }, [rgbFilePath, rgbChannels, pngBitDepth, pngApplyStf, compositeStf, showSaved]);
+  }, [rgbFilePath, rgbChannels, pngBitDepth, pngApplyStf, compositeStf, rowOrder, showSaved]);
 
   const handleExportCutout = useCallback(async () => {
     if (!filePath || cutoutFieldError) return;

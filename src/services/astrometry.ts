@@ -82,6 +82,8 @@ export interface PlateSolveResult {
   parity?: WcsParity | null;
   warnings?: string[];
   credit?: SolveCredit | null;
+  catalog_host?: string | null;
+  history?: string[];
 }
 
 export const LOCAL_NO_SOLUTION_CODE = "local_no_solution";
@@ -125,10 +127,12 @@ export function writeSolvedWcs(
   outputDir?: string,
   gaiaHistory?: readonly string[] | null,
   solveCatalog?: string | null,
+  solveHistory?: readonly string[] | null,
 ): Promise<WriteSolvedWcsResult> {
   const tie = gaiaHistory && gaiaHistory.length > 0 ? { gaiaHistory } : {};
   const credit = solveCatalog ? { solveCatalog } : {};
-  return withPreview<WriteSolvedWcsResult>("write_solved_wcs_cmd", outputDir, { path, wcsCards, ...tie, ...credit });
+  const solve = solveHistory && solveHistory.length > 0 ? { solveHistory } : {};
+  return withPreview<WriteSolvedWcsResult>("write_solved_wcs_cmd", outputDir, { path, wcsCards, ...tie, ...credit, ...solve });
 }
 
 export type GaiaRefineDecision = "applied" | "no_significant_correction" | "refused";
@@ -171,6 +175,7 @@ export interface GaiaRefineResult {
   epoch_systematic_mas?: number | null;
   catalog: string;
   catalog_source: string;
+  catalog_host?: string | null;
   attribution: string;
   citation?: string | null;
   warnings?: string[];

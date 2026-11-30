@@ -826,3 +826,30 @@ describe("PreviewPanel with a table selected", () => {
     expect(html).not.toContain("data-table-note");
   });
 });
+
+describe("PreviewPanel GPU toggle tones", () => {
+  function toneRule(tone: string): string {
+    return [...previewLayoutCss.matchAll(/\.ab-gpu-toggle\[data-tone="([a-z]+)"\]\s*\{([^}]*)\}/g)].find((m) => m[1] === tone)?.[2] ?? "";
+  }
+
+  it("styles the GPU toggle by a tone attribute and a stylesheet rule instead of an inline colour map", () => {
+    const html = render({ isCube: false, isSpectralCube: false });
+    const at = html.indexOf('data-testid="gpu-toggle"');
+    expect(at).toBeGreaterThan(-1);
+    const tag = html.slice(html.lastIndexOf("<", at), html.indexOf(">", at) + 1);
+    expect(tag).toMatch(/class="ab-gpu-toggle /);
+    expect(tag).toMatch(/data-tone="(failed|gpu|muted|off)"/);
+    expect(tag).not.toContain("style=");
+  });
+
+  it("draws every tone from the colour tokens and keeps the muted text readable", () => {
+    for (const tone of ["failed", "gpu", "muted", "off"]) {
+      const rule = toneRule(tone);
+      expect(rule, tone).not.toBe("");
+      expect(rule, tone).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(/i);
+    }
+    expect(toneRule("failed")).toContain("var(--ab-amber)");
+    expect(toneRule("gpu")).toContain("var(--ab-purple)");
+    expect(toneRule("muted")).toMatch(/color:\s*color-mix\(in srgb, var\(--ab-purple-soft\) 80%, transparent\)/);
+  });
+});

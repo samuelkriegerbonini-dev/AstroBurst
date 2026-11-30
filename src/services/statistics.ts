@@ -4,12 +4,14 @@ import type {
   StatisticsResult,
   CompositeStatisticsResult,
   NoiseBatchResult,
+  ZeroRule,
 } from "../shared/types/statistics";
 
 export interface StatisticsOptions {
   excludeDq?: boolean;
   region?: RegionShape | null;
   noise?: boolean;
+  zeroRule?: ZeroRule;
 }
 
 export function computeStatistics(path: string, opts: StatisticsOptions = {}): Promise<StatisticsResult> {
@@ -18,11 +20,20 @@ export function computeStatistics(path: string, opts: StatisticsOptions = {}): P
     excludeDq: opts.excludeDq ?? false,
     region: opts.region ?? null,
     noise: opts.noise ?? false,
+    ...(opts.zeroRule ? { zeroRule: opts.zeroRule } : {}),
   });
 }
 
-export function computeStatisticsComposite(noise = false, rgbPath: string | null = null): Promise<CompositeStatisticsResult> {
-  return typedInvoke<CompositeStatisticsResult>("compute_statistics_composite_cmd", { noise, path: rgbPath });
+export function computeStatisticsComposite(
+  noise = false,
+  rgbPath: string | null = null,
+  zeroRule?: ZeroRule,
+): Promise<CompositeStatisticsResult> {
+  return typedInvoke<CompositeStatisticsResult>("compute_statistics_composite_cmd", {
+    noise,
+    path: rgbPath,
+    ...(zeroRule ? { zeroRule } : {}),
+  });
 }
 
 export function evaluateNoiseBatch(paths: string[]): Promise<NoiseBatchResult> {

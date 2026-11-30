@@ -24,7 +24,10 @@ vi.mock("../../context/PreviewContext", async (importOriginal) => {
   return {
     ...actual,
     useFileContext: () => (viewerContext.current ? { file: viewerContext.current.file } : actual.useFileContext()),
-    useRenderContext: () => (viewerContext.current ? { processed: viewerContext.current.processed, chain: viewerContext.current.chain } : actual.useRenderContext()),
+    useRenderContext: () => {
+      if (viewerContext.current) return { processed: viewerContext.current.processed, chain: viewerContext.current.chain };
+      return hooks.run.active ? { processed: null, chain: EMPTY_CHAIN } : actual.useRenderContext();
+    },
   };
 });
 
@@ -55,12 +58,12 @@ describe("GPU viewer toolbar", () => {
 
   it("shows Pan and Crosshair as two always-visible buttons with Pan pressed by default", () => {
     const html = renderViewport(null);
-    expect(html).toMatch(/title="Pan" aria-pressed="true"/);
-    expect(html).toMatch(/title="Crosshair" aria-pressed="false"/);
+    expect(html).toMatch(/<button[^>]*title="Pan"[^>]*aria-pressed="true"/);
+    expect(html).toMatch(/<button[^>]*title="Crosshair"[^>]*aria-pressed="false"/);
   });
 
   it("labels 1:1 as text so it differs from the box region icon", () => {
-    expect(renderViewport(null)).toMatch(/title="1:1 Pixel[^"]*">1:1<\/button>/);
+    expect(renderViewport(null)).toMatch(/title="1:1 Pixel[^"]*"[^>]*>1:1<\/button>/);
   });
 
   it("names the icon-only zoom buttons with aria-labels", () => {
@@ -414,15 +417,15 @@ describe("viewer canvas focus and region hint", () => {
     vi.unstubAllGlobals();
   });
 
-  it("keeps the GPU and CPU canvases out of the tab order and free of an inset focus outline, which the image layers would paint over", () => {
+  it("makes the GPU and CPU canvases the keyboard target of the view, with no inset focus outline that the image layers would paint over", () => {
     const gpu = canvasOf(hooks.render(gpuViewport, { renderW: 64, renderH: 64, children: null }) as ReactNode);
     hooks.mount();
     const frame = pngOnly({ kind: "cube", dimensions: null, frameIndex: 4, label: "ch 4 (0–39)" });
     const cpu = canvasOf(loadedCpuViewer(lightFile("frame-canvas", LIGHT_1), frame, [1024, 768])());
     for (const canvas of [gpu, cpu]) {
       expect(canvas).toBeDefined();
-      expect(canvas?.tabIndex).toBeUndefined();
-      expect(canvas?.onKeyDown).toBeUndefined();
+      expect(canvas?.tabIndex).toBe(0);
+      expect(canvas?.onKeyDown).toBeTypeOf("function");
       expect(canvas?.style).not.toHaveProperty("outlineOffset");
     }
   });

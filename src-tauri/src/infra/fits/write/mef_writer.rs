@@ -11,10 +11,10 @@ use crate::types::constants::BLOCK_SIZE;
 use crate::types::HduHeader;
 
 use crate::infra::fits::compress::is_compressed_image_hdu;
-use crate::infra::fits::file_bytes::read_file_bytes;
+use crate::infra::fits::file_bytes::{io_mode, FileView, IoMode};
 #[cfg(test)]
 use crate::infra::fits::reader::parse_header_at;
-use crate::infra::fits::reader::{decode_pixels, scaling, walk_hdus};
+use crate::infra::fits::reader::{decode_pixels, scaling, walk_file_hdus, walk_hdus, HduWalk};
 use super::writer::{
     validate_quantize_level, write_partial_then_rename, write_planes_gzip2_lossless, write_planes_lossless_int,
     write_planes_quantized, write_primary_hdu_stub,
@@ -46,8 +46,7 @@ fn truncation_error(index: usize, hdu: &SourceHdu, file_len: usize) -> anyhow::E
     )
 }
 
-fn scan_source_hdus(mmap: &[u8]) -> Result<(Vec<SourceHdu>, Option<String>)> {
-    let walk = walk_hdus(mmap)?;
+fn scan_source_hdus(walk: HduWalk, file_len: usize) -> (Vec<SourceHdu>, Option<String>) {
     let hdus = walk
         .hdus
         .into_iter()
@@ -56,7 +55,7 @@ fn scan_source_hdus(mmap: &[u8]) -> Result<(Vec<SourceHdu>, Option<String>)> {
             let data_end = parsed
                 .data_start
                 .checked_add(data_bytes)
-                .filter(|&end| end <= mmap.len());
+                .filter(|&end| end <= file_len);
             SourceHdu {
                 header: parsed.header,
                 header_start: parsed.header_start,
@@ -67,7 +66,7 @@ fn scan_source_hdus(mmap: &[u8]) -> Result<(Vec<SourceHdu>, Option<String>)> {
             }
         })
         .collect();
-    Ok((hdus, walk.stopped))
+    (hdus, walk.stopped)
 }
 
 fn read_raw_ints_be(data: &[u8], bitpix: i64) -> Result<Vec<i64>> {
@@ -98,15 +97,15 @@ fn is_ascii_table(header: &HduHeader) -> bool {
         .is_some_and(|x| x.trim().eq_ignore_ascii_case("TABLE"))
 }
 
-fn copy_verbatim(mmap: &[u8], writer: &mut BufWriter<File>, hdu: &SourceHdu) -> Result<()> {
+fn copy_verbatim(view: &FileView, writer: &mut BufWriter<File>, hdu: &SourceHdu) -> Result<()> {
     if hdu.data_end.is_none() {
         bail!("HDU data at offset {} runs past the end of the source file", hdu.data_start);
     }
-    let available_end = hdu.padded_end.min(mmap.len());
-    let bytes = mmap
-        .get(hdu.header_start..available_end)
+    let available_end = hdu.padded_end.min(view.len());
+    let bytes = view
+        .range(hdu.header_start..available_end)
         .context("HDU lies outside the source file")?;
-    writer.write_all(bytes)?;
+    writer.write_all(&bytes)?;
     let missing_padding = hdu.padded_end - available_end;
     if missing_padding > 0 {
         let fill = if is_ascii_table(&hdu.header) { b' ' } else { 0u8 };
@@ -227,18 +226,21 @@ fn plan_hdu(
 }
 
 fn compress_image(
-    mmap: &[u8],
+    view: &FileView,
     writer: &mut BufWriter<File>,
     hdu: &SourceHdu,
     geometry: &ImageGeometry,
     mode: &CompressMode,
 ) -> Result<()> {
     let header = &hdu.header;
-    let raw = hdu
+    let unit = hdu
         .data_start
         .checked_add(geometry.bytes)
-        .and_then(|end| mmap.get(hdu.data_start..end))
+        .filter(|&end| end <= view.len())
+        .map(|end| view.range(hdu.data_start..end))
+        .transpose()?
         .with_context(|| format!("HDU data exceeds file size (EXTNAME={:?})", header.get("EXTNAME")))?;
+    let raw: &[u8] = &unit;
     let (ncols, nrows) = (geometry.naxis1, geometry.naxis2);
     let plane_len = ncols * nrows;
     let (bzero, bscale) = scaling(header)?;
@@ -284,6 +286,15 @@ pub fn write_compressed_mef(
     output_path: &str,
     opts: &CompressOptions,
 ) -> Result<MefReport> {
+    write_compressed_mef_with_mode(source_path, output_path, opts, io_mode())
+}
+
+fn write_compressed_mef_with_mode(
+    source_path: &str,
+    output_path: &str,
+    opts: &CompressOptions,
+    mode: IoMode,
+) -> Result<MefReport> {
     if let CompressMode::Lossy { quantize_level } = opts.mode {
         validate_quantize_level(quantize_level)?;
     }
@@ -291,15 +302,19 @@ pub fn write_compressed_mef(
         bail!("The output {output_path} is the source file itself; choose a different output file");
     }
     let file = File::open(source_path).with_context(|| format!("Failed to open {source_path}"))?;
-    let mmap = read_file_bytes(&file)?;
-    let (hdus, walk_warning) = scan_source_hdus(&mmap)?;
+    let view = FileView::open_with_mode(&file, mode)?;
+    let walk = match view.whole() {
+        Some(bytes) => walk_hdus(bytes)?,
+        None => walk_file_hdus(&file)?,
+    };
+    let (hdus, walk_warning) = scan_source_hdus(walk, view.len());
 
     let drop_set: Vec<String> = opts.drop_extnames.iter().map(|s| normalize_extname(s)).collect();
     let raw_set: Vec<String> = opts.raw_extnames.iter().map(|s| normalize_extname(s)).collect();
     let plans = hdus
         .iter()
         .enumerate()
-        .map(|(index, hdu)| plan_hdu(index, hdu, &drop_set, &raw_set, mmap.len()))
+        .map(|(index, hdu)| plan_hdu(index, hdu, &drop_set, &raw_set, view.len()))
         .collect::<Result<Vec<_>>>()?;
     let (Some(primary), Some(primary_plan)) = (hdus.first(), plans.first()) else {
         bail!("No HDUs found in source file");
@@ -325,14 +340,14 @@ pub fn write_compressed_mef(
                 HduPlan::Drop(name) => report.dropped.push(name.clone()),
                 HduPlan::KeepRaw(name) => {
                     report.kept_raw.push(name.clone());
-                    copy_verbatim(&mmap, writer, hdu)?;
+                    copy_verbatim(&view, writer, hdu)?;
                 }
-                HduPlan::Verbatim => copy_verbatim(&mmap, writer, hdu)?,
+                HduPlan::Verbatim => copy_verbatim(&view, writer, hdu)?,
                 HduPlan::Uncompressed(label) => {
                     report.uncompressed.push(label.clone());
-                    copy_verbatim(&mmap, writer, hdu)?;
+                    copy_verbatim(&view, writer, hdu)?;
                 }
-                HduPlan::Compress(geometry) => compress_image(&mmap, writer, hdu, geometry, &opts.mode)?,
+                HduPlan::Compress(geometry) => compress_image(&view, writer, hdu, geometry, &opts.mode)?,
             }
         }
         Ok(())
@@ -644,6 +659,51 @@ mod tests {
         assert!(!names.iter().any(|n| n == "FLAGS"), "FLAGS should be dropped, got {names:?}");
         assert!(names.iter().any(|n| n == "SCI"), "SCI should remain, got {names:?}");
         assert!(names.iter().any(|n| n == "AUX"), "AUX should remain, got {names:?}");
+    }
+
+    #[test]
+    fn a_read_mode_mef_copy_reads_each_kept_unit_in_one_pass_and_skips_dropped_ones() {
+        use crate::infra::fits::file_bytes::bytes_read_on_this_thread;
+
+        let dir = tempfile::tempdir().unwrap();
+        let source_path = dir.path().join("ab_mef_weighted_source.fits");
+        let side = 256usize;
+        let weights: Vec<f32> = (0..side * side).map(|i| (i % 97) as f32).collect();
+        let mut source = synthetic_source_bytes();
+        source.extend_from_slice(&header_block(&[
+            ("XTENSION", "'IMAGE   '".into()),
+            ("BITPIX", "-32".into()),
+            ("NAXIS", "2".into()),
+            ("NAXIS1", side.to_string()),
+            ("NAXIS2", side.to_string()),
+            ("PCOUNT", "0".into()),
+            ("GCOUNT", "1".into()),
+            ("EXTNAME", "'WHT     '".into()),
+        ]));
+        source.extend_from_slice(&f32_data_block(&weights));
+        std::fs::write(&source_path, &source).unwrap();
+        let opts = CompressOptions {
+            mode: CompressMode::Lossless,
+            drop_extnames: vec!["WHT".into()],
+            raw_extnames: vec![],
+        };
+        let source = source_path.to_str().unwrap();
+
+        let mapped_path = dir.path().join("ab_mef_weighted_mapped.fits");
+        write_compressed_mef_with_mode(source, mapped_path.to_str().unwrap(), &opts, IoMode::Mmap).unwrap();
+        let read_path = dir.path().join("ab_mef_weighted_read.fits");
+        let before = bytes_read_on_this_thread();
+        let report = write_compressed_mef_with_mode(source, read_path.to_str().unwrap(), &opts, IoMode::Read).unwrap();
+        let fetched = bytes_read_on_this_thread() - before;
+
+        assert_eq!(report.dropped, vec!["WHT".to_string()]);
+        assert_eq!(std::fs::read(&read_path).unwrap(), std::fs::read(&mapped_path).unwrap());
+        let file_len = std::fs::metadata(&source_path).unwrap().len() as usize;
+        let dropped_unit = BLOCK + (side * side * 4).next_multiple_of(BLOCK);
+        assert!(
+            fetched + dropped_unit <= file_len,
+            "the copy read {fetched} bytes of a {file_len}-byte file whose dropped WHT unit is {dropped_unit} bytes"
+        );
     }
 
     #[test]

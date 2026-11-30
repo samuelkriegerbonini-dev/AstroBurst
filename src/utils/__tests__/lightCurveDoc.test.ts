@@ -617,6 +617,7 @@ const PERIODOGRAM: PeriodogramResult = {
   false_alarm_probability: 6.64610294915559e-14,
   fap_method: "baluev",
   notes: ["note a", "note b"],
+  warnings: [],
   elapsed_ms: 3,
 };
 
@@ -732,5 +733,29 @@ describe("the period-search log entry", () => {
       fold: null,
     });
     expect(fromTso.file).toBe("jw_x1dints.fits");
+  });
+
+  it("the period-search entry carries the warnings of the search, so a logged best period that is a trend says so", () => {
+    const trend =
+      "the highest peak is at a period of 50.0000 d, longer than the 10.0000 d the series spans: it cannot be told from a trend and is not a measured period; remove the trend or set a longest period (a minimum frequency) inside the series";
+    const sparse = "the frequency grid has fewer than one sample per peak";
+    const entry = periodogramEntry({
+      doc: PERIOD_DOC,
+      valueName: "normalised flux",
+      result: { ...PERIODOGRAM, best_period: 50, baseline_days: 10, warnings: [trend, sparse] },
+      minFrequency: null,
+      maxFrequency: null,
+      fold: null,
+    });
+    expect(entry.values.best_period_days).toBe(50);
+    expect(entry.notes).toEqual([
+      "note a",
+      "note b",
+      `warning: ${trend}`,
+      `warning: ${sparse}`,
+      "periods in days, frequencies in cycles per day",
+    ]);
+    const row = measurementLogCsv([{ ...entry, id: "m-1", timestamp_utc: "2026-11-29T12:00:00Z" }]);
+    expect(row).toContain("warning: the highest peak is at a period of 50.0000 d");
   });
 });

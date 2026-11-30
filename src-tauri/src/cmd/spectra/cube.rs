@@ -22,7 +22,7 @@ use crate::core::cube::noise_factor::{noise_factor, NoiseFactor};
 use crate::core::cubeprep::cube::{plane_text, planes_from_header, planes_from_table, remove_plane_keys, CubePlane, CTYPE_FILTER, FILTERS_EXTNAME};
 use crate::core::imaging::push_history;
 use crate::core::imaging::region::RegionShape;
-use crate::core::imaging::stats::percentile;
+use crate::core::imaging::stats::{is_degenerate_range, percentile, ZeroOutcome};
 use crate::core::astrometry::wcs::WcsTransform;
 use crate::core::metadata::photcal::{FluxConvention, PhotCal, JY_PER_MJY};
 use crate::core::metadata::units::{classify_unit, UnitClass};
@@ -224,7 +224,10 @@ pub fn linear_preview(arr: &Array2<f32>) -> Array2<f32> {
         lo = finite.iter().copied().fold(f32::INFINITY, f32::min);
         hi = finite.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     }
-    let range = (hi - lo).max(1e-10);
+    if is_degenerate_range(lo as f64, hi as f64) {
+        return Array2::zeros(arr.dim());
+    }
+    let range = hi - lo;
     arr.mapv(|v| if v.is_finite() { ((v - lo) / range).clamp(0.0, 1.0) } else { 0.0 })
 }
 
@@ -501,6 +504,7 @@ pub struct CollapseRangeResponse {
     pub err_source: String,
     pub notes: Vec<String>,
     pub elapsed_ms: u64,
+    pub zero_rule: ZeroOutcome,
 }
 
 pub(crate) fn collapse_range_files(
@@ -512,7 +516,17 @@ pub(crate) fn collapse_range_files(
     mode: CollapseMode,
     t0: Instant,
 ) -> anyhow::Result<CollapseRangeResponse> {
-    collapse_range_files_with_policy(input, path, output_dir, z0, z1, mode, CollapseZeroPolicy::default(), None, t0)
+    collapse_range_files_with_policy(input, path, output_dir, z0, z1, mode, CollapseZeroPolicy::Auto, None, t0)
+}
+
+fn zero_rule_note(outcome: &ZeroOutcome) -> String {
+    format!(
+        "Zero rule {} (requested {}): {} exact-zero SCI samples left out as padding, {} nonfinite samples left out",
+        outcome.applied.name(),
+        outcome.requested.name(),
+        outcome.zeros_left_out,
+        outcome.nonfinite_left_out
+    )
 }
 
 fn collapse_range_files_with_policy(
@@ -534,6 +548,7 @@ fn collapse_range_files_with_policy(
     let output_dir = run.output_dir.clone();
     let cube = &set.sci;
     let collapsed = cube.collapse_range_with_dq(z0, z1, mode, set.err.as_deref(), dq, zero_policy)?;
+    let zero_policy = CollapseZeroPolicy::from_zero_rule(collapsed.zero_rule.applied);
     let arr = &collapsed.value;
     let name = format!("{}_collapse_{}_{}-{}", output_stem(path), mode.name(), z0, z1);
     let (png_path, _) = render_named_and_save(arr, &output_dir, &name, false, None)?;
@@ -546,6 +561,7 @@ fn collapse_range_files_with_policy(
     let mut err_header = header.clone();
     let mut notes = set.notes.clone();
     notes.push(zero_policy.note().to_string());
+    notes.push(zero_rule_note(&collapsed.zero_rule));
     if let (Some(err), Some(_)) = (&set.err, &collapsed.err) {
         notes.push(format!("ERR extension propagated from the ERR cube (HDU {})", err.hdu_index));
         if mode == CollapseMode::Median {
@@ -564,7 +580,7 @@ fn collapse_range_files_with_policy(
     write_value_with_error(&fits_path, arr, &header, collapsed.err.as_ref().map(|e| (e, &err_header)))?;
     let (rows, cols) = arr.dim();
     let provenance_path = run.finish(
-        json!({ "z0": z0, "z1": z1, "mode": mode.name(), "zero_policy": zero_policy, "err_hdu": set.err.as_ref().map(|cube| cube.hdu_index), "dq_policy": dq_policy, "dq_hdu": dq_hdu, "dq_applied": dq_hdu.is_some(), "dq_excluded_samples": collapsed.dq_excluded_samples, "unit": header.get(CARD_BUNIT), "median_error_approximation": mode == CollapseMode::Median && collapsed.err.is_some() }),
+        json!({ "z0": z0, "z1": z1, "mode": mode.name(), "zero_policy": zero_policy, "zero_rule": collapsed.zero_rule, "err_hdu": set.err.as_ref().map(|cube| cube.hdu_index), "dq_policy": dq_policy, "dq_hdu": dq_hdu, "dq_applied": dq_hdu.is_some(), "dq_excluded_samples": collapsed.dq_excluded_samples, "unit": header.get(CARD_BUNIT), "median_error_approximation": mode == CollapseMode::Median && collapsed.err.is_some() }),
         json!({ "fits_path": fits_path, "png_path": png_path }),
         &notes,
     )?;
@@ -586,6 +602,7 @@ fn collapse_range_files_with_policy(
         err_source: err_source(set.err.as_deref()),
         notes,
         elapsed_ms: t0.elapsed().as_millis() as u64,
+        zero_rule: collapsed.zero_rule,
     })
 }
 
@@ -812,7 +829,7 @@ fn collapse_range_json(path: &str, output_dir: &str, z0: usize, z1: usize, mode:
     let input = VerifiedCubeSet::open(path)?;
     let response = match (zero_policy, dq_policy) {
         (None, None) => collapse_range_files(&input, path, &out_dir, z0, z1, mode, t0)?,
-        _ => collapse_range_files_with_policy(&input, path, &out_dir, z0, z1, mode, zero_policy.unwrap_or_default(), dq_policy, t0)?,
+        _ => collapse_range_files_with_policy(&input, path, &out_dir, z0, z1, mode, zero_policy.unwrap_or(CollapseZeroPolicy::Auto), dq_policy, t0)?,
     };
     Ok(serde_json::to_value(&response)?)
 }
@@ -1082,7 +1099,7 @@ mod tests {
     }
 
     #[test]
-    fn collapse_zero_policy_is_explicit_in_products_and_manifests_and_omission_preserves_legacy() {
+    fn collapse_zero_policy_is_explicit_in_products_and_manifests_and_omission_applies_the_automatic_rule() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("zero-policy.fits");
         write_cube(&path, 4, 2, 3, &[("BUNIT", "'Jy'")], |z, _, x| match x {
@@ -1093,14 +1110,20 @@ mod tests {
         });
         let key = path.to_str().unwrap();
         for requested in [None, Some(CollapseZeroPolicy::ExcludeZeroPadding), Some(CollapseZeroPolicy::IncludePhysicalZeros)] {
-            let policy = requested.unwrap_or_default();
+            let asked = requested.unwrap_or(CollapseZeroPolicy::Auto);
+            let policy = if asked == CollapseZeroPolicy::Auto { CollapseZeroPolicy::IncludePhysicalZeros } else { asked };
             for mode in [CollapseMode::Sum, CollapseMode::Mean, CollapseMode::Median] {
                 let response = collapse_range_json(key, dir.path().to_str().unwrap(), 0, 2, mode.name(), requested, None).unwrap();
                 assert_eq!(response["zero_policy"], policy.name());
+                assert_eq!(response["zero_rule"]["requested"], asked.zero_rule().name());
+                assert_eq!(response["zero_rule"]["applied"], policy.zero_rule().name());
+                assert_eq!(response["zero_rule"]["zeros_left_out"], if policy == CollapseZeroPolicy::IncludePhysicalZeros { 0 } else { 8 });
+                assert_eq!(response["zero_rule"]["nonfinite_left_out"], 2);
                 assert!(response["notes"].as_array().unwrap().iter().any(|n| n.as_str() == Some(policy.note())));
                 let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(response["provenance_path"].as_str().unwrap()).unwrap()).unwrap();
-                assert_eq!(saved["provenance"]["parameters"]["zero_policy"], policy.name());
+                assert_eq!(saved["provenance"]["parameters"]["zero_policy"], asked.name());
                 assert_eq!(saved["provenance"]["effective"]["zero_policy"], policy.name());
+                assert_eq!(saved["provenance"]["effective"]["zero_rule"], response["zero_rule"]);
                 assert_eq!(saved["provenance"]["effective"]["dq_applied"], false);
                 let product = reopen(response["fits_path"].as_str().unwrap());
                 assert_eq!(product.header.get("ABZERO"), Some(policy.name()));
@@ -1117,6 +1140,37 @@ mod tests {
             }
         }
         GLOBAL_CUBE_CACHE.invalidate(key);
+    }
+
+    fn zero_rule_spectrum_cube(dir: &tempfile::TempDir, name: &str, spectrum: &[f32]) -> String {
+        let path = dir.path().join(name);
+        write_cube(&path, 2, 2, spectrum.len(), &[], |z, _, _| spectrum[z]);
+        path.to_str().unwrap().to_string()
+    }
+
+    fn assert_collapse_matches_numpy(label: &str, got: f32, want: f64) {
+        assert!((got as f64 - want).abs() <= 1e-6 * want.abs().max(1.0), "{label}: {got} vs numpy {want}");
+    }
+
+    #[test]
+    fn zero_rule_auto_collapse_keeps_the_zeros_of_a_poisson_count_cube_and_leaves_out_a_mosaic_border() {
+        use crate::core::imaging::stats::zero_rule_fixture::case;
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["poisson_counts", "zero_border_mosaic"] {
+            let golden = case(name);
+            let spectrum: Vec<f32> = golden.image.iter().copied().collect();
+            let key = zero_rule_spectrum_cube(&dir, &format!("{name}.fits"), &spectrum);
+            let want = golden.expected("whole", "auto");
+            let last = spectrum.len() - 1;
+            for (mode, expected) in [(CollapseMode::Mean, want.mean), (CollapseMode::Median, want.median)] {
+                let response = collapse_range_json(&key, dir.path().to_str().unwrap(), 0, last, mode.name(), None, None).unwrap();
+                let product = reopen(response["fits_path"].as_str().unwrap());
+                for (y, x) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                    assert_collapse_matches_numpy(&format!("{name} {} pixel {y},{x}", mode.name()), product.image[(y, x)], expected);
+                }
+            }
+            GLOBAL_CUBE_CACHE.invalidate(&key);
+        }
     }
 
     #[test]
@@ -2324,5 +2378,17 @@ mod tests {
         assert!(linear_preview(&flat).iter().all(|v| v.is_finite()));
         let empty = Array2::from_elem((2, 2), f32::NAN);
         assert!(linear_preview(&empty).iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn linear_preview_keeps_the_contrast_of_an_image_in_erg_units() {
+        let arr = Array2::from_shape_vec((1, 3), vec![1e-19f32, 5e-19, 1e-17]).unwrap();
+        let out = linear_preview(&arr);
+        let middle_by_hand = (5e-19 - 1e-19) / (1e-17 - 1e-19);
+        assert_eq!(out[[0, 0]], 0.0);
+        assert!((out[[0, 1]] as f64 - middle_by_hand).abs() < 1e-5, "middle {} expected {}", out[[0, 1]], middle_by_hand);
+        assert!((out[[0, 2]] - 1.0).abs() < 1e-6, "top {}", out[[0, 2]]);
+        let flat = Array2::from_elem((2, 2), 3e-19f32);
+        assert!(linear_preview(&flat).iter().all(|v| *v == 0.0));
     }
 }

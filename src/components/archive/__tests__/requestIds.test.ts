@@ -16,6 +16,14 @@ import {
 } from "../logic/requestIds";
 
 describe("request ids", () => {
+  it("accepts the plus sign the engine allows, so CLASSY targets north of the equator get request ids", () => {
+    expect(isValidRequestId(productsId(3, "J0021+0052"))).toBe(true);
+    expect(isValidRequestId("g3:products:J0021 0052")).toBe(false);
+    expect(isValidRequestId("g3:products:J0021/0052")).toBe(false);
+    expect(isValidRequestId("")).toBe(false);
+    expect(isValidRequestId("a".repeat(513))).toBe(false);
+  });
+
   it("formats every kind as g<N>:<kind>:<parts>", () => {
     expect(searchId(3)).toBe("g3:search");
     expect(resolveId(3)).toBe("g3:resolve");

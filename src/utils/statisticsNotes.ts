@@ -1,7 +1,7 @@
 import type { DqFlagTable } from "../shared/types/dq";
 
 export const STATISTICS_DESCRIPTION =
-  "Exact per-pixel statistics (no histogram approximation). Negative values are included; exact zeros are counted as padding (0) and non-finite pixels as NaN, and both are left out of every statistic. avgDev, MAD and sqrt(BWMV) are robust scale estimates; the noise row uses the k-sigma multiresolution estimator.";
+  "Exact per-pixel statistics (no histogram approximation). Negative values are included; non-finite pixels are counted as NaN and left out. Exact zeros follow the zero rule: with auto they are data in an image whose finite pixels are all integers (counts) and padding (0), left out, in any other image (the 0.0 border of a drizzled mosaic); data and padding force the choice. avgDev, MAD and sqrt(BWMV) are robust scale estimates; the noise row uses the k-sigma multiresolution estimator.";
 
 export const DQ_NOT_APPLIED_PREFIX = "DQ exclusion requested but not applied: ";
 

@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useId, useRef, useMemo } from "react";
-import { Layers, GripVertical, ArrowDown, CheckCircle2, X } from "lucide-react";
+import { Layers, GripVertical, ArrowDown, CheckCircle2 } from "lucide-react";
 import { Toggle, RunButton, ResultGrid, ErrorAlert, SectionHeader, WarningList } from "../ui";
 import { noiseWeightsFor, stackFrames } from "../../services/stacking";
 import type { CombineMethod, NormalizationMethod, StackResult } from "../../shared/types/stacking";
@@ -8,7 +8,7 @@ import { getOutputDir } from "../../infrastructure/tauri";
 import type { ProcessedFile } from "../../shared/types";
 import type { RunTarget, StackConfig } from "./StackingTab";
 import { resolveEffectivePath } from "../../hooks/useFileStore";
-import { stackOutputName } from "../../utils/stackingOutputs";
+import { companionPlanesLine, stackOutputName } from "../../utils/stackingOutputs";
 import { cancelProgress } from "../../services/progress";
 import { useProgress } from "../../hooks/useProgress";
 import { useTimer } from "../../hooks/useTimer";
@@ -18,6 +18,7 @@ import { FRAME_KIND_CHIPS, FRAME_KIND_NAMES, frameKindOf, imagetypLeftOutLine, i
 import { correctedCopySwap, listedCosmeticCopies, type CosmeticCopy } from "../../utils/cosmeticCopies";
 import { openInFiles } from "./resultHandoff";
 import RejectionControls from "./RejectionControls";
+import { stackAlignmentLines } from "./stackAlignment";
 import { isCancelledRun } from "../../utils/cancelledRun";
 import { claimStackProgress, releaseStackProgress, stackProgressBusyLine, useStackProgressHolder } from "../../utils/stackProgressLock";
 import {
@@ -25,6 +26,7 @@ import {
   COMBINE_OPTIONS,
   DEFAULT_STACK_SETTINGS,
   NORMALIZATION_OPTIONS,
+  REJECTION_OPTIONS,
   selectableStackPaths,
   stackProgressText,
   subframeWeightsFor,
@@ -56,6 +58,10 @@ type FrameRow =
 
 function fileName(path: string): string {
   return path.split(/[/\\]/).pop() || path;
+}
+
+function rejectionLabel(method: string): string {
+  return REJECTION_OPTIONS.find((o) => o.value === method)?.label ?? method;
 }
 
 function FrameKindChip({ kind }: { kind: FrameKind }) {
@@ -99,6 +105,8 @@ export default function StackingPanel({
   const [effectiveWeights, setEffectiveWeights] = useState<EffectiveWeights | null>(null);
   const prevInjectedRef = useRef<string[]>([]);
   const cancelRequestedRef = useRef(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [lastRunKey, setLastRunKey] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const listRafRef = useRef<number | null>(null);
   const [listScrollTop, setListScrollTop] = useState(0);
@@ -227,12 +235,22 @@ export default function StackingPanel({
 
   const stackProgressLabel = stackProgressText(progress.stage, progress.current, progress.total);
 
+  const runKey = useMemo(
+    () => JSON.stringify([
+      selectedPaths, sigmaLow, sigmaHigh, maxIterations, align, alignMethod, rejection, combine, normalization,
+      winsorCutoff, percentileLow, percentileHigh, minmaxLow, minmaxHigh, noiseWeighting, weights ?? null,
+    ]),
+    [selectedPaths, sigmaLow, sigmaHigh, maxIterations, align, alignMethod, rejection, combine, normalization,
+      winsorCutoff, percentileLow, percentileHigh, minmaxLow, minmaxHigh, noiseWeighting, weights],
+  );
+
   const handleStack = useCallback(async () => {
     if (selectedPaths.length < 2 || !claimStackProgress("stack")) return;
     const target = runTarget;
     const inputs = [...selectedPaths];
     const name = stackOutputName(inputs[0], inputs.length, new Date());
     cancelRequestedRef.current = false;
+    setCancelling(false);
     setIsStacking(true);
     setError(null);
     setResult(null);
@@ -269,6 +287,7 @@ export default function StackingPanel({
         rejectionMaps,
       });
       setResult(res);
+      setLastRunKey(runKey);
       if (noise) setEffectiveWeights(effectiveWeightsOf(res.weights_applied ?? [], weights, noise));
       onResult?.(res, inputs, target);
     } catch (e) {
@@ -276,12 +295,14 @@ export default function StackingPanel({
       if (!isCancelledRun(msg)) setError(msg);
     } finally {
       setIsStacking(false);
+      setCancelling(false);
       stopTimer();
       resetProgress();
       releaseStackProgress("stack");
     }
   }, [
     selectedPaths,
+    runKey,
     resetProgress,
     resetTimer,
     startTimer,
@@ -305,6 +326,8 @@ export default function StackingPanel({
     runTarget,
     onResult,
   ]);
+
+  const resultOutOfDate = result !== null && lastRunKey !== runKey;
 
   const rows = useMemo<FrameRow[]>(() => {
     const filePaths = new Set(loadedPaths);
@@ -332,6 +355,7 @@ export default function StackingPanel({
   const startIdx = Math.max(0, Math.floor(listScrollTop / ITEM_HEIGHT) - OVERSCAN);
   const endIdx = Math.min(rows.length, Math.ceil((listScrollTop + listHeight) / ITEM_HEIGHT) + OVERSCAN);
   const visibleRows = useMemo(() => rows.slice(startIdx, endIdx), [rows, startIdx, endIdx]);
+  const alignmentLines = stackAlignmentLines(result?.alignment);
 
   return (
     <div className="flex flex-col gap-4 p-4 h-full min-h-0 overflow-y-auto">
@@ -467,15 +491,18 @@ export default function StackingPanel({
             <span className="flex items-center gap-2">
               <span className="font-mono">{timer.formatted}</span>
               <button
+                type="button"
                 onClick={() => {
                   cancelRequestedRef.current = true;
+                  setCancelling(true);
                   cancelProgress(STACK_PROGRESS_EVENT).catch(() => {});
                 }}
+                disabled={cancelling}
                 title="Cancel stacking"
                 aria-label="Cancel stacking"
-                className="text-zinc-500 hover:text-red-400 transition-colors"
+                className="px-1.5 py-0.5 rounded text-[10px] text-zinc-400 hover:text-red-400 hover:bg-red-500/10 transition-colors disabled:opacity-60 disabled:hover:text-zinc-400 disabled:hover:bg-transparent"
               >
-                <X size={11} />
+                {cancelling ? "Cancelling..." : "Cancel"}
               </button>
             </span>
           </div>
@@ -485,11 +512,17 @@ export default function StackingPanel({
       <ErrorAlert message={error} />
 
       {result && (
-        <div className="flex flex-col gap-2 animate-fade-in bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-3 py-2.5">
+        <div className={`flex flex-col gap-2 animate-fade-in bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-3 py-2.5 transition-opacity ${resultOutOfDate ? "opacity-60" : ""}`}>
           <div className="flex items-center gap-1.5 text-xs text-emerald-300 font-medium">
             <CheckCircle2 size={12} />
             Stacking Complete
           </div>
+          <p className="text-[10px] text-zinc-400">
+            Last stack ({result.frame_count ?? "--"} frames, {rejectionLabel(result.rejection ?? rejection)}, {result.combine ?? combine})
+          </p>
+          {resultOutOfDate && (
+            <p className="text-[10px] text-amber-300/90">The selection or settings changed since this stack.</p>
+          )}
           <ResultGrid columns={3} items={[
             { label: "Dimensions", value: result.dimensions ? `${result.dimensions[0]}×${result.dimensions[1]}` : "--" },
             { label: "Frames", value: result.frame_count },
@@ -498,7 +531,15 @@ export default function StackingPanel({
             { label: "Combine", value: result.combine ?? combine },
             { label: "Normalization", value: result.normalization ?? normalization },
           ]} />
+          {result.companion_planes && (
+            <p className="text-[10px] text-zinc-400" data-companion-planes>{companionPlanesLine(result.companion_planes)}</p>
+          )}
           <WarningList warnings={result.warnings} />
+          {alignmentLines.length > 0 && (
+            <ul data-testid="stack-alignment" aria-label="Frame alignment" className="flex flex-col gap-0.5 text-[10px] text-zinc-500 font-mono">
+              {alignmentLines.map((line, i) => <li key={i}>{line}</li>)}
+            </ul>
+          )}
           {result.fits_path && (
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0 text-[10px] text-zinc-500 truncate" title={result.fits_path}>

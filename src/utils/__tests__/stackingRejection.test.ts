@@ -18,16 +18,27 @@ describe("rejectionFrameHint", () => {
     expect(rejectionFrameHint("percentile_clip", 3).severity).toBe("ok");
   });
 
-  it("recommends five frames for sigma and winsorized clipping", () => {
-    expect(rejectionFrameHint("sigma_clip", 4).severity).toBe("warn");
-    expect(rejectionFrameHint("winsorized_sigma_clip", 4).severity).toBe("warn");
-    expect(rejectionFrameHint("sigma_clip", 5).severity).toBe("ok");
+  it("recommends five frames for winsorized clipping", () => {
+    expect(rejectionFrameHint("winsorized_sigma_clip", 4)).toEqual({ severity: "warn", text: "Sigma clipping works best with at least 5 frames (have 4)." });
+    expect(rejectionFrameHint("winsorized_sigma_clip", 5).severity).toBe("ok");
+  });
+
+  it("describes the small-sample test that sigma clipping of 3 to 5 frames uses and what it can reject", () => {
+    for (const frames of [3, 4, 5]) {
+      expect(rejectionFrameHint("sigma_clip", frames)).toEqual({
+        severity: "warn",
+        text: `With ${frames} frames sigma clipping uses a small-sample test that keeps the nominal false rejection rate: only strong outliers are rejected (3 frames: most cosmic rays stay; 4 frames: from about 30 sigma; 5 frames: from about 10 to 30 sigma). Add frames, or use percentile clipping when the frames have a sky pedestal.`,
+      });
+    }
+    expect(rejectionFrameHint("sigma_clip", 2)).toEqual({ severity: "warn", text: "Sigma clipping cannot reject anything with 2 frames." });
+    expect(rejectionFrameHint("sigma_clip", 6)).toEqual({ severity: "ok", text: "Robust sigma estimated per pixel from 6 frames." });
   });
 
   it("says linear fit falls back below five and recommends eight", () => {
     const tooFew = rejectionFrameHint("linear_fit_clip", 4);
     expect(tooFew.severity).toBe("warn");
     expect(tooFew.text).toContain("sigma clipping");
+    expect(tooFew.text).toContain("With 4 frames sigma clipping uses a small-sample test");
     expect(rejectionFrameHint("linear_fit_clip", 6).severity).toBe("warn");
     expect(rejectionFrameHint("linear_fit_clip", 8).severity).toBe("ok");
   });

@@ -1,5 +1,6 @@
 import type { ContinuumWindows } from "./cube";
 import type { RegionShape } from "./regions";
+import type { WavelengthUnitSource } from "./spectrum1d";
 import type { TsoPick } from "./tso";
 
 export type SpectralAxisKind = "wave" | "awav" | "freq" | "vrad" | "vopt" | "velo" | "zopt" | "unknown";
@@ -132,6 +133,15 @@ export interface LineVelocity {
   source_fwhm_err_kms?: number | null;
   z_line?: number | null;
   z_line_err?: number | null;
+  resolving_power?: number | null;
+  sigma_inst_kms?: number | null;
+  sigma_corr_kms?: number | null;
+  sigma_corr_err_kms?: number | null;
+  fwhm_corr_kms?: number | null;
+  source_sigma_corr_kms?: number | null;
+  source_sigma_corr_err_kms?: number | null;
+  source_fwhm_corr_kms?: number | null;
+  unresolved?: boolean;
 }
 
 export interface GaussianFitResult {
@@ -145,6 +155,7 @@ export interface GaussianFitResult {
   dof: number;
   iterations: number;
   converged: boolean;
+  at_bound?: string[];
 }
 
 export interface FluxErrorTerms {
@@ -201,6 +212,7 @@ export interface LineMeasurement {
   line_label?: string | null;
   redshift?: number | null;
   wavelength_frame?: "air" | "vacuum" | null;
+  wavelength_unit_source?: WavelengthUnitSource | null;
   notes: string[];
   elapsed_ms: number;
   source: MeasuredLineSource;

@@ -7,6 +7,7 @@ import { sampleDataHint, sampleOfferAction, samplePercent } from "../utils/sampl
 import { createFocusHandoff } from "../utils/focusHandoff";
 import { isMacPlatform } from "../utils/historyKeys";
 import { modifierKey } from "../utils/shortcutSheet";
+import { OPEN_FILES_LABEL, OPEN_FOLDER_LABEL } from "../utils/fileActions";
 
 interface EmptyStateProps {
   onBrowseFiles: () => void;
@@ -93,7 +94,7 @@ export default function EmptyState({ onBrowseFiles, onSelectFolder, onBrowseArch
             <div className="flex flex-wrap justify-center gap-3">
               <button type="button" onClick={handleBrowse} className="ab-btn-primary">
                 <Upload size={16} />
-                Browse Files
+                {OPEN_FILES_LABEL}
                 <kbd
                   className="ml-1 text-[9px] font-mono px-1.5 py-0.5 rounded"
                   style={{ background: "rgba(0,0,0,0.25)", color: "#ffffff" }}
@@ -103,7 +104,7 @@ export default function EmptyState({ onBrowseFiles, onSelectFolder, onBrowseArch
               </button>
               <button type="button" onClick={handleFolder} className="ab-btn-secondary">
                 <FolderOpen size={16} />
-                Select Folder
+                {OPEN_FOLDER_LABEL}
               </button>
               {onBrowseArchive && (
                 <button type="button" onClick={handleArchive} className="ab-btn-secondary" data-testid="empty-browse-archive">

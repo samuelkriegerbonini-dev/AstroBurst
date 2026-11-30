@@ -3,6 +3,7 @@ import { Wand2, Layers, AlertTriangle, CheckCircle2, Eye } from "lucide-react";
 import { Slider, Toggle, RunButton, ResultGrid, CompareView, ErrorAlert, SectionHeader } from "../ui";
 import { cosmeticCorrect, cosmeticCorrectBatch, cosmeticDryRun, type CosmeticDryRunResult } from "../../services/cosmetic";
 import { useDoneFilesContext } from "../../context/PreviewContext";
+import { DEFAULT_ROW_ORDER, rasterFlip, rowOrderOf, type RowOrder } from "../../utils/pixelMapping";
 import { parseDefectList, formatDefectError } from "../../utils/defectList";
 import { withVersionParam } from "../../utils/processingChain";
 import { cfaPatternFromHeader, cosmeticCfaValue } from "../../utils/cfaPattern";
@@ -38,7 +39,7 @@ function dryRunCaption({ hot, cold, listed }: CosmeticCounts): string {
   return `Red marks: pixels that would be replaced (${hot} hot, ${cold} cold${listedPart})`;
 }
 
-export function DryRunPreview({ result }: { result: CosmeticDryRunResult }) {
+export function DryRunPreview({ result, rowOrder = DEFAULT_ROW_ORDER }: { result: CosmeticDryRunResult; rowOrder?: RowOrder }) {
   return (
     <div data-testid="cosmetic-dry-run" className="flex flex-col gap-2 animate-fade-in">
       {result.dq_present && result.warning && (
@@ -60,7 +61,7 @@ export function DryRunPreview({ result }: { result: CosmeticDryRunResult }) {
           alt="Defect map of the selected light"
           data-testid="cosmetic-dry-run-preview"
           className="w-full rounded border border-zinc-700"
-          style={{ imageRendering: "pixelated" }}
+          style={{ imageRendering: "pixelated", transform: rasterFlip(rowOrder) }}
         />
       )}
       <p className="text-[10px] text-zinc-400 leading-snug">{dryRunCaption(result.counts)}</p>
@@ -355,7 +356,7 @@ export default function CosmeticPanel({ selectedFile, outputDir = "./output", ru
       )}
       <ErrorAlert message={error} />
 
-      {dryRun && <DryRunPreview result={dryRun} />}
+      {dryRun && <DryRunPreview result={dryRun} rowOrder={rowOrderOf(selectedFile?.result?.header)} />}
 
       {result && (
         <div className="flex flex-col gap-3 animate-fade-in">

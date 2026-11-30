@@ -434,6 +434,36 @@ describe("AlignStep plan before the run", () => {
   });
 });
 
+describe("CropStep margin fields follow the displayed orientation", () => {
+  function fieldsInOrder(html: string): [string, string][] {
+    return [...html.matchAll(/<label for="[^"]*-(top|bottom|left|right)"[^>]*>([^<]*)<\/label>/g)].map(([, stored, label]) => [label, stored]);
+  }
+
+  it("on a standard image the Top field edits the stored bottom margin, the high-row side the viewer draws on top", () => {
+    const state = stateWith({ ha: [HA], oiii: [OIII] }, { alignedPaths: ALIGNED, alignRunToken: "k3x9" });
+    current.state = state;
+    current.alignRun = null;
+    expect(fieldsInOrder(render(CropStep, { state, onCropped: vi.fn(), rowOrder: "bottom-up" }))).toEqual([
+      ["Top", "bottom"],
+      ["Bottom", "top"],
+      ["Left", "left"],
+      ["Right", "right"],
+    ]);
+  });
+
+  it("keeps the 0.9.x fields on a ROWORDER = 'TOP-DOWN' file", () => {
+    const state = stateWith({ ha: [HA], oiii: [OIII] }, { alignedPaths: ALIGNED, alignRunToken: "k3x9" });
+    current.state = state;
+    current.alignRun = null;
+    expect(fieldsInOrder(render(CropStep, { state, onCropped: vi.fn(), rowOrder: "top-down" }))).toEqual([
+      ["Top", "top"],
+      ["Bottom", "bottom"],
+      ["Left", "left"],
+      ["Right", "right"],
+    ]);
+  });
+});
+
 describe("CropStep after Align", () => {
   it("crops the only filled channel without an Align run, through its own path and no run token", async () => {
     const state = stateWith({ ha: [HA] });

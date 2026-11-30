@@ -141,6 +141,26 @@ describe("SAGUI settings", () => {
     expect(state.config.dq_exclude_bits).toBe(7);
   });
 
+  it("offers the Cube Prep mask of each DQ table and shows what each band loses before the run (PREPUI-07 per table)", () => {
+    const counted = { COSMIC_RAY: 4096, REED_SOLOMON: 1, DO_NOT_USE: 1 } as Record<string, number>;
+    const removed: Record<string, [number, number]> = { F814W: [16383, 13], F150W: [1, 5], F444W: [1, 0] };
+    state.input = { ...INPUT, dq_flags: INPUT.dq_flags!.map((plane) => ({ ...plane, flag_bits: Object.fromEntries(Object.keys(plane.flagged_finite).map((name) => [name, counted[name]])), mask: removed[plane.filter][0], removed_by_mask: removed[plane.filter][1] })) };
+    const select = field(panel(), "DQ bits to exclude")!;
+    expect(texts(select.children)).toContain("Cube Prep mask of each DQ table (HST 16383, others 1)");
+    select.onChange!({ target: { value: "per-table" } });
+    expect(state.config.dq_exclude_by_table).toEqual({ hst: 16383, jwst: 1 });
+    const tree = panel();
+    expect(field(tree, "DQ bits to exclude")!.value).toBe("per-table");
+    const table = find(tree, (p) => "data-dq-flags" in p)!;
+    expect(texts(table.children)).toEqual(["Band", "DQ table", "Flagged finite pixels", "Removed by the mask", "F814W", "HST", "REED_SOLOMON 2 (excluded)", ", ", "COSMIC_RAY 12 (excluded)", "13", "F150W", "JWST", "DO_NOT_USE 5 (excluded)", "5", "F444W", "JWST", "none", "0"]);
+    expect(text(tree)).toContain("Masks per DQ table: HST 16383 (0x3FFF), JWST 1 (0x1).");
+    expect(text(tree)).not.toContain("one mask applies to all of them");
+    field(tree, "DQ bits to exclude")!.onChange!({ target: { value: "1" } });
+    expect(state.config.dq_exclude_by_table).toBeUndefined();
+    const single = find(panel(), (p) => "data-dq-flags" in p)!;
+    expect(texts(single.children).slice(4, 10)).toEqual(["F814W", "HST", "REED_SOLOMON 2 (excluded)", ", ", "COSMIC_RAY 12", "--"]);
+  });
+
   it("says before the run whether exact Ward can take the footprint (proposal 18)", () => {
     state.input = { ...INPUT, width: 500, height: 500 };
     expect(text(panel())).toContain("Exact Ward refuses more than 65,536 support pixels and the full footprint has 250,000.");

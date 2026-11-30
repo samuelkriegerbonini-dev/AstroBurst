@@ -10,6 +10,7 @@ import {
 } from "react";
 import { computeHistogram } from "../services/analysis";
 import { getCubeInfo } from "../services/cube";
+import { rowOrderOf, type RowOrder } from "../utils/pixelMapping";
 import { getRampInfo } from "../services/ramp";
 import { getRawPixelsPreview, getRawRgbPixelsPreview } from "../services/fits";
 import { detectNarrowbandFilters } from "../services/header";
@@ -258,6 +259,10 @@ export const useRawPixelsContext = () => useCtx(RawPixelsCtx, "useRawPixelsConte
 export const useNarrowbandContext = () => useCtx(NarrowbandCtx, "useNarrowbandContext");
 export const useDisplayContext = () => useCtx(DisplayCtx, "useDisplayContext");
 export const useDqContext = () => useCtx(DqCtx, "useDqContext");
+
+export function useSelectedRowOrder(): RowOrder {
+  return rowOrderOf(useContext(FileCtx)?.file?.result?.header);
+}
 
 export function imagePathOf(file: ProcessedFile | null): string | null {
   return file !== null && file.status !== FILE_STATUS.SPECTRUM ? file.path : null;

@@ -82,8 +82,9 @@ function optionalSeries(series: NullableSeries | null | undefined): number[] | n
 }
 
 export function fromRegionSpectrumWire(wire: RegionSpectrumWire): RegionSpectrum {
+  const { sum_raw: sumRaw, flux_jy_raw: fluxJyRaw, ...rest } = wire;
   return {
-    ...wire,
+    ...rest,
     sum: nanForNull(wire.sum),
     mean: nanForNull(wire.mean),
     bg_per_pixel: optionalSeries(wire.bg_per_pixel),
@@ -93,6 +94,8 @@ export function fromRegionSpectrumWire(wire: RegionSpectrumWire): RegionSpectrum
     mean_err: optionalSeries(wire.mean_err),
     bg_err_per_pixel: optionalSeries(wire.bg_err_per_pixel),
     flux_jy_err: optionalSeries(wire.flux_jy_err),
+    ...(sumRaw ? { sum_raw: nanForNull(sumRaw) } : {}),
+    ...(fluxJyRaw !== undefined ? { flux_jy_raw: optionalSeries(fluxJyRaw) } : {}),
   };
 }
 
@@ -125,16 +128,18 @@ export async function computeMomentMaps(
 ): Promise<MomentMapsResult> {
   const dir = outputDir && outputDir !== "./output" ? outputDir : await getOutputDir();
   const result = await typedInvoke<MomentMapsResult>("moment_maps_cmd", { path, outputDir: dir, config });
-  const [m0, m1, m2] = await Promise.all([
+  const [m0, m1, m2, coverage] = await Promise.all([
     getPreviewUrl(result.m0.png_path),
     getPreviewUrl(result.m1.png_path),
     getPreviewUrl(result.m2.png_path),
+    result.coverage ? getPreviewUrl(result.coverage.png_path) : Promise.resolve(undefined),
   ]);
   return {
     ...result,
     m0: { ...result.m0, previewUrl: m0 },
     m1: { ...result.m1, previewUrl: m1 },
     m2: { ...result.m2, previewUrl: m2 },
+    ...(result.coverage ? { coverage: { ...result.coverage, previewUrl: coverage } } : {}),
   };
 }
 

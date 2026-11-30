@@ -12,7 +12,7 @@ use crate::core::imaging::stats::compute_image_stats;
 use crate::infra::asdf::converter::{auto_data_key, is_asdf_file, AsdfImage};
 use crate::infra::asdf::AsdfFile;
 use crate::infra::asdf_bridge::{
-    companion_key, extract_plane_from_asdf, extract_plane_from_open_asdf, list_asdf_arrays,
+    asdf_plane_header, companion_key, extract_plane_from_open_asdf, list_asdf_arrays,
 };
 use crate::infra::cache::{ImageCache, ImageEntry, PlaneLoad};
 use crate::infra::fits::band_planes::band_plane_of_path;
@@ -956,9 +956,9 @@ pub fn load_plane_header(r: &ImageRef) -> Result<HduHeader> {
         bail_if_calib(&source)?;
         return match &r.plane {
             PlaneSelector::Hdu(_) => bail!("ASDF files have no HDU index; use #array=<key>"),
-            PlaneSelector::Array(k) => Ok(extract_plane_from_asdf(&source, Some(k))?.header),
-            PlaneSelector::Auto => match extract_plane_from_asdf(&source, None) {
-                Ok(res) => Ok(res.header),
+            PlaneSelector::Array(k) => asdf_plane_header(&source, Some(k)),
+            PlaneSelector::Auto => match asdf_plane_header(&source, None) {
+                Ok(header) => Ok(header),
                 Err(e) if missing_asdf_data(&e) => match companion_fits_path(&source) {
                     Some(fits) => {
                         let file = File::open(&fits)?;
@@ -1352,6 +1352,7 @@ pub(crate) mod test_support {
 mod tests {
     use super::*;
     use super::test_support::{write_asdf, write_band_cutout, CUTOUT_INVVAR, CUTOUT_NAME, ROMAN_TREE};
+    use crate::infra::asdf_bridge::extract_plane_from_asdf;
     use crate::core::astrometry::gwcs::test_support::env_dir;
     use crate::core::imaging::region::test_support::{header_with_cd, north_up_cd};
     use crate::infra::fits::gzip::test_support::gzip_bytes;
@@ -3457,6 +3458,50 @@ mod tests {
         let h = load_plane_header(&ImageRef::auto(&p)).unwrap();
         assert_eq!(h.get("EXTNAME"), Some("SCI"));
         assert!(load_plane_header(&ImageRef::array(&p, "x")).is_err());
+    }
+
+    #[test]
+    fn load_plane_header_of_an_asdf_file_is_read_without_decoding_the_pixels() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = "meta:\n  telescope: JWST\n  bunit_data: MJy/sr\ndata: !core/ndarray-1.0.0\n  source: 0\n  datatype: float32\n  byteorder: little\n  shape: [3, 5]\ndq: !core/ndarray-1.0.0\n  source: 0\n  datatype: uint32\n  byteorder: little\n  shape: [3, 5]\n";
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"#ASDF 1.0.0\n#ASDF_STANDARD 1.5.0\n%YAML 1.1\n%TAG ! tag:stsci.edu:asdf/\n--- !core/asdf-1.1.0\n");
+        bytes.extend_from_slice(tree.as_bytes());
+        bytes.extend_from_slice(b"...\n");
+        bytes.extend_from_slice(&[0xd3, 0x42, 0x4c, 0x4b]);
+        bytes.extend_from_slice(&48u16.to_be_bytes());
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes.extend_from_slice(b"blsc");
+        for size in [60u64, 60, 60] {
+            bytes.extend_from_slice(&size.to_be_bytes());
+        }
+        bytes.extend_from_slice(&[0u8; 16]);
+        bytes.extend_from_slice(&[0u8; 60]);
+        let undecodable = dir.path().join("undecodable.asdf");
+        std::fs::write(&undecodable, bytes).unwrap();
+        assert!(extract_plane_from_asdf(&undecodable, None).is_err(), "precondition: the pixels of this block cannot be decoded");
+        let p = undecodable.to_str().unwrap().to_string();
+        let header = load_plane_header(&ImageRef::auto(&p))
+            .unwrap_or_else(|e| panic!("a header request must not decode the pixels: {e:#}"));
+        assert_eq!((header.get("NAXIS1"), header.get("NAXIS2")), (Some("5"), Some("3")));
+        assert_eq!(header.get("EXTNAME"), Some("data"));
+        assert_eq!(header.get(HEADER_BUNIT), Some("MJy/sr"));
+        assert_eq!(header.get("TELESCOP"), Some("JWST"));
+        let dq = load_plane_header(&ImageRef::array(&p, "dq"))
+            .unwrap_or_else(|e| panic!("the header of a named array must not decode the pixels: {e:#}"));
+        assert_eq!(dq.get("EXTNAME"), Some("dq"));
+
+        let decodable = write_asdf(&dir, "decodable.asdf", ASDF_TREE);
+        let source = Path::new(&decodable);
+        assert_eq!(load_plane_header(&ImageRef::auto(&decodable)).unwrap().cards, extract_plane_from_asdf(source, None).unwrap().header.cards);
+        for key in ["data", "dq", "err"] {
+            assert_eq!(
+                load_plane_header(&ImageRef::array(&decodable, key)).unwrap().cards,
+                extract_plane_from_asdf(source, Some(key)).unwrap().header.cards,
+                "{key}"
+            );
+        }
+        assert!(load_plane_header(&ImageRef::array(&decodable, "nope")).is_err());
     }
 
     #[test]

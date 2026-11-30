@@ -16,6 +16,7 @@ import RangeEdgeField from "./RangeEdgeField";
 import DecimalField from "../ui/DecimalField";
 import { ErrorAlert, SMALL_BUTTON_CLASS } from "../ui";
 import { scienceDqSummary } from "../../utils/analysisLabels";
+import { ZERO_RULE_TITLE, collapseZeroRuleLine } from "../../utils/statisticsUnits";
 import {
   collapseCubeRange,
   computeMomentMaps,
@@ -34,6 +35,7 @@ import {
   lineFitConfig,
   lineFitCubeResult,
   lineFitFrameNote,
+  parseResolvingPower,
   preferredLineFitPlane,
   type LineFitRun,
 } from "../../utils/lineFit";
@@ -77,8 +79,9 @@ import type {
   LineFitPlane,
   LineFitSpaxel,
   MomentConfig,
-  MomentKind,
+  MomentMapFiles,
   MomentMapsResult,
+  MomentProduct,
   ScienceDqPolicy,
 } from "../../shared/types/cube";
 import { COLLAPSE_RANGE_MODES, MOMENT_KINDS } from "../../shared/types/cube";
@@ -129,6 +132,7 @@ import {
   lineClickSetsRest,
   pickedBandLabel,
   pickedLineLabel,
+  formatRedshift,
   redshiftFrameLabel,
   type BandMark,
   type LineFamily,
@@ -236,6 +240,9 @@ const DOCUMENT_CURSOR_KEY_HINT =
   "Left and Right arrows move the channel cursor, Shift moves ten channels, Home and End go to the ends, Escape clears it.";
 const DEFAULT_SNR = 3;
 const SNR_FIELD = { min: 0 };
+const WEIGHT_THRESHOLD_FIELD = { min: 0, optional: true };
+const MOMENT_WEIGHTS_NOTE_PREFIX = "M1 and M2 ";
+const MOMENT_PRODUCT_LABELS: Readonly<Record<MomentProduct, string>> = { m0: "m0", m1: "m1", m2: "m2", coverage: "cov" };
 const LABEL_MAPPING_WIDTH = 400;
 const MEASURED_SERIES_VIEW: RegionView = "sum";
 const LINE_FIT_READY_HINT = "brush a line range and set a rest wavelength";
@@ -272,13 +279,21 @@ interface MomentConfigInput {
   convention: VelocityConvention;
   maskBelow: boolean;
   dqPolicy: ScienceDqPolicy;
+  redshift: number | null;
+  weightThresholdText: string;
 }
 
 function momentConfig(input: MomentConfigInput): MomentConfig | { error: string } {
   const snr = decimalFieldState(input.snrText, SNR_FIELD);
   if (snr.value === null) return { error: `SNR threshold: ${snr.error ?? "Enter a number"}` };
+  const threshold = decimalFieldState(input.weightThresholdText, WEIGHT_THRESHOLD_FIELD);
+  if (threshold.error !== null) return { error: `M1/M2 weight threshold: ${threshold.error}` };
   if (input.windows && !windowsAreValid(input.windows, input.channelCount)) {
     return { error: `continuum windows must be channel ranges inside 0–${Math.max(input.channelCount - 1, 0)}` };
+  }
+  const redshift = input.redshift;
+  if (redshift !== null && !(Number.isFinite(redshift) && redshift > -1)) {
+    return { error: `redshift must be a finite number above -1, got ${redshift}` };
   }
   return {
     z0: input.range.z0,
@@ -289,7 +304,27 @@ function momentConfig(input: MomentConfigInput): MomentConfig | { error: string 
     snr_threshold: snr.value,
     mask_below_threshold: input.maskBelow,
     dq_policy: input.dqPolicy,
+    ...(redshift !== null ? { redshift } : {}),
+    ...(threshold.value !== null ? { weight_threshold_sigma: threshold.value } : {}),
   };
+}
+
+function momentProducts(result: MomentMapsResult): MomentProduct[] {
+  return result.coverage ? [...MOMENT_KINDS, "coverage"] : [...MOMENT_KINDS];
+}
+
+function momentMap(result: MomentMapsResult, product: MomentProduct): MomentMapFiles | null {
+  return product === "coverage" ? (result.coverage ?? null) : result[product];
+}
+
+function momentFrameText(result: MomentMapsResult): string | null {
+  const z = result.redshift;
+  if (result.velocity_frame !== "source" || z === null || z === undefined) return null;
+  return `M1 and M2 in the source frame: velocities relative to z = ${formatRedshift(z)}`;
+}
+
+function momentWeightsNote(result: MomentMapsResult): string | null {
+  return result.notes.find((note) => note.startsWith(MOMENT_WEIGHTS_NOTE_PREFIX)) ?? null;
 }
 
 function sameRequest(stored: object, current: object | null): boolean {
@@ -321,7 +356,7 @@ function SpectroscopyPanel({
   const [collapseResult, setCollapseResult] = useState<CollapseRangeResult | null>(null);
   const [collapseError, setCollapseError] = useState<string | null>(null);
   const [collapseMode, setCollapseMode] = useState<FullCollapseMode>("mean");
-  const [collapseZeroPolicy, setCollapseZeroPolicy] = useState<CollapseZeroPolicy>("include_physical_zeros");
+  const [collapseZeroPolicy, setCollapseZeroPolicy] = useState<CollapseZeroPolicy>("auto");
   const regionSeqRef = useRef(0);
   const collapseSeqRef = useRef(0);
   const rangeSeqRef = useRef(0);
@@ -418,6 +453,7 @@ function SpectroscopyPanel({
 
   const brushTargetId = useId();
   const snrId = useId();
+  const weightThresholdId = useId();
   const [brushTarget, setBrushTarget] = useState<BrushTarget>("range");
   const activeBrush: BrushTarget = spectral ? brushTarget : "range";
   const [fieldUnit, setFieldUnit] = useState<RangeFieldUnit>("axis");
@@ -428,11 +464,12 @@ function SpectroscopyPanel({
   const rangeResult = rangeRun?.result ?? null;
   const [snrText, setSnrText] = useState(String(DEFAULT_SNR));
   const [maskBelow, setMaskBelow] = useState(true);
+  const [weightThresholdText, setWeightThresholdText] = useState("");
   const [momentLoading, setMomentLoading] = useState(false);
   const [momentError, setMomentError] = useState<string | null>(null);
   const [momentRun, setMomentRun] = useState<MomentRun | null>(null);
   const momentResult = momentRun?.result ?? null;
-  const [momentKind, setMomentKind] = useState<MomentKind>("m0");
+  const [momentKind, setMomentKind] = useState<MomentProduct>("m0");
   const changeLineModel = useCallback((next: LineModel) => patchView({ lineModel: next }), [patchView]);
   const [lineResult, setLineResult] = useState<LineRun | null>(null);
   const [lineLoading, setLineLoading] = useState(false);
@@ -544,8 +581,11 @@ function SpectroscopyPanel({
   const frameLinked = totalFrames > 1;
   const rangeRequest = useMemo<RangeRequest | null>(() => (range ? { z0: range.z0, z1: range.z1, mode: rangeMode } : null), [range, rangeMode]);
   const momentRequest = useMemo(
-    () => (range ? momentConfig({ range, snrText, windows, channelCount, restUm, convention, maskBelow, dqPolicy: scienceDqPolicy }) : null),
-    [range, snrText, windows, channelCount, restUm, convention, maskBelow, scienceDqPolicy],
+    () =>
+      range
+        ? momentConfig({ range, snrText, windows, channelCount, restUm, convention, maskBelow, dqPolicy: scienceDqPolicy, redshift, weightThresholdText })
+        : null,
+    [range, snrText, windows, channelCount, restUm, convention, maskBelow, scienceDqPolicy, redshift, weightThresholdText],
   );
   const fitRequest = useMemo(
     () =>
@@ -573,7 +613,7 @@ function SpectroscopyPanel({
   const ownedProducts = [
     collapseResult?.fits_path,
     rangeResult?.fits_path,
-    ...(momentResult ? MOMENT_KINDS.map((kind) => momentResult[kind].fits_path) : []),
+    ...(momentResult ? momentProducts(momentResult).map((product) => momentMap(momentResult, product)?.fits_path) : []),
     ...(lineFitRun ? Object.values(lineFitRun.result.planes).map((plane) => plane?.fits_path) : []),
   ];
   const calculating = collapseLoading || rangeLoading || momentLoading || lineFitLoading;
@@ -748,7 +788,7 @@ function SpectroscopyPanel({
     momentSeqRef.current++;
     setMomentError(null);
     setMomentLoading(false);
-  }, [range?.z0, range?.z1, continuumKey, restUm, convention, snrText, maskBelow]);
+  }, [range?.z0, range?.z1, continuumKey, restUm, convention, snrText, maskBelow, redshift, weightThresholdText]);
 
   useLayoutEffect(() => {
     const lineSeq = lineSeqRef;
@@ -1073,9 +1113,10 @@ function SpectroscopyPanel({
   }, [filePath, rangeRequest, collapseZeroPolicy, scienceDqPolicy, publishCubeResult, framePublishGate]);
 
   const showMoment = useCallback(
-    (result: MomentMapsResult, kind: MomentKind) => {
+    (result: MomentMapsResult, kind: MomentProduct) => {
+      const map = momentMap(result, kind);
+      if (!map) return;
       setMomentKind(kind);
-      const map = result[kind];
       if (map.previewUrl) {
         publishCubeResult({
           label: `Moment ${kind} · ${result.n_channels} ch`,
@@ -1103,7 +1144,7 @@ function SpectroscopyPanel({
       const dir = await getOutputDir();
       const result = await computeMomentMaps(filePath, dir, config);
       if (momentSeqRef.current !== seq) return;
-      const products = MOMENT_KINDS.map((kind) => result[kind].fits_path).filter(Boolean);
+      const products = momentProducts(result).map((product) => momentMap(result, product)?.fits_path ?? "").filter(Boolean);
       const replaced = momentProductsRef.current.filter((path) => !products.includes(path));
       momentProductsRef.current = products;
       setMomentRun({ result, config });
@@ -1127,6 +1168,11 @@ function SpectroscopyPanel({
       setLineError(`${noSpectralAxisText(documentMode)}: the line measurement needs a wavelength, frequency or velocity axis`);
       return;
     }
+    const resolvingPower = parseResolvingPower(resolvingPowerText);
+    if (resolvingPower !== null && typeof resolvingPower === "object") {
+      setLineError(resolvingPower.error);
+      return;
+    }
     const seq = ++lineSeqRef.current;
     setLineLoading(true);
     setLineError(null);
@@ -1144,6 +1190,7 @@ function SpectroscopyPanel({
         redshift,
         lineId: pickedShown?.id ?? null,
         lineLabel: pickedShown?.label ?? null,
+        resolvingPower,
         ...documentOptions,
       });
       if (lineSeqRef.current !== seq) return;
@@ -1171,6 +1218,7 @@ function SpectroscopyPanel({
     useDq,
     frameChoice,
     pickedShown,
+    resolvingPowerText,
   ]);
 
   const showLineFitPlane = useCallback(
@@ -1665,8 +1713,8 @@ function SpectroscopyPanel({
         <div className="px-3 pb-2 flex items-center gap-2 flex-wrap" style={{ borderTop: "1px solid var(--ab-border)", paddingTop: 8 }}>
           <label className="w-full flex items-center gap-2 text-[10px] text-zinc-400">Science DQ<select aria-label="Science DQ policy" className={SELECT_CLASS} value={scienceDqPolicy} onChange={(e) => changeUseDq(e.target.value === "do_not_use")}><option value="do_not_use">Exclude DO_NOT_USE (bit 0)</option><option value="ignore">Ignore DQ flags</option></select></label>
           <p className="w-full text-[10px] text-zinc-500">Shared by Fit lines, Moment Maps and Collapse. Only DO_NOT_USE (bit 0) excludes samples; other valid flag bits do not. Results report whether DQ was applied and warn when it is unavailable.</p>
-          <label className="w-full flex items-center gap-2 text-[10px] text-zinc-400">Collapse zeros<select aria-label="Collapse zero handling" className={SELECT_CLASS} value={collapseZeroPolicy} onChange={(e) => setCollapseZeroPolicy(e.target.value as CollapseZeroPolicy)}><option value="include_physical_zeros">Include measured zeros</option><option value="exclude_zero_padding">Exclude zero padding (legacy)</option></select></label>
-          <p className="w-full text-[10px] text-zinc-500">Applies to full-cube and range Collapse. Exclude zeros only when they represent known padding. Non-finite values are always excluded.</p>
+          <label className="w-full flex items-center gap-2 text-[10px] text-zinc-400" title={ZERO_RULE_TITLE}>Collapse zeros<select aria-label="Collapse zero handling" className={SELECT_CLASS} value={collapseZeroPolicy} onChange={(e) => setCollapseZeroPolicy(e.target.value as CollapseZeroPolicy)}><option value="auto">Automatic (data in a count cube)</option><option value="include_physical_zeros">Zeros are data</option><option value="exclude_zero_padding">Zeros are padding</option></select></label>
+          <p className="w-full text-[10px] text-zinc-500">Applies to full-cube and range Collapse. Automatic keeps exact zeros as data when every finite sample of the cube is an integer (counts) and leaves them out as padding otherwise, decided once for the whole cube. Non-finite values are always excluded.</p>
           <CollapseBtn
             label="Collapse Mean"
             loading={collapseLoading && collapseMode === "mean"}
@@ -1690,7 +1738,7 @@ function SpectroscopyPanel({
           {collapseError && <ErrorAlert compact className="w-full" message={`Cube collapse failed: ${collapseError}`} />}
           {collapseResult?.fits_path && !collapseLoading && (
             <div className="w-full">
-              <p className="text-[10px] text-zinc-500">Zero handling: {collapseResult.zero_policy === "include_physical_zeros" ? "measured zeros included" : "exact zero padding excluded (legacy)"}</p>
+              <p className="text-[10px] text-zinc-500" data-zero-rule="full-collapse">{collapseZeroRuleLine(collapseResult)}</p>
               <p className="text-[10px] text-zinc-500" data-dq-policy="full-collapse">{scienceDqSummary(collapseResult)}</p>
               {collapseResult.notes.length > 0 && <ul className="list-disc pl-4 text-[10px] text-zinc-500">{collapseResult.notes.map((note, index) => <li key={index}>{note}</li>)}</ul>}
               <OutputNote path={collapseResult.fits_path} />
@@ -1801,7 +1849,7 @@ function SpectroscopyPanel({
             <div className="text-[10px] font-mono text-zinc-500">
               <span>{`${rangeResult.mode} collapse, ch ${rangeResult.z0}–${rangeResult.z1}: `}</span>
               <span data-err-plane="collapse">{errPlaneLabel(rangeResult.has_err, rangeResult.err_source, null)}</span>
-              <p>Zero handling: {rangeResult.zero_policy === "include_physical_zeros" ? "measured zeros included" : "exact zero padding excluded (legacy)"}</p>
+              <p data-zero-rule="range-collapse">{collapseZeroRuleLine(rangeResult)}</p>
               <p data-dq-policy="collapse">{scienceDqSummary(rangeResult)}</p>
               {rangeResult.fits_path && <OutputNote path={rangeResult.fits_path} />}
               {rangeResult.provenance_path && <OutputNote path={rangeResult.provenance_path} kind="manifest" provenance={rangeResult.provenance} />}
@@ -1895,6 +1943,20 @@ function SpectroscopyPanel({
                       <input type="checkbox" checked={maskBelow} onChange={(e) => setMaskBelow(e.target.checked)} />
                       mask M0
                     </label>
+                    <label htmlFor={weightThresholdId} className={LABEL_CLASS}>
+                      M1/M2 clip σ
+                    </label>
+                    <DecimalField
+                      id={weightThresholdId}
+                      name="moment-weight-threshold"
+                      min={WEIGHT_THRESHOLD_FIELD.min}
+                      optional
+                      value={weightThresholdText}
+                      onChange={setWeightThresholdText}
+                      placeholder="off"
+                      title="M1 and M2 weight threshold in units of the per-pixel noise: only channels above it weight M1 and M2. Empty keeps positive weights, which bias M2 high when the range is much wider than the line"
+                      className={INPUT_CLASS}
+                    />
                     <CollapseBtn
                       label="Moments"
                       icon={<BarChart3 size={10} />}
@@ -1908,18 +1970,19 @@ function SpectroscopyPanel({
                     )}
                     {momentResult && (
                       <span role="group" aria-label="Moment map" className="flex items-center gap-1 ml-auto">
-                        {MOMENT_KINDS.map((kind) => (
+                        {momentProducts(momentResult).map((kind) => (
                           <button
                             key={kind}
                             aria-pressed={momentKind === kind}
                             onClick={() => showMoment(momentResult, kind)}
+                            title={kind === "coverage" ? "coverage map: channels of the range used per pixel" : undefined}
                             className={`px-2 py-0.5 rounded border transition-colors uppercase${momentKind === kind ? " bg-zinc-800/80 font-semibold" : ""}`}
                             style={{
                               borderColor: momentKind === kind ? "var(--ab-amber)" : "var(--ab-border)",
                               color: momentKind === kind ? "var(--ab-amber)" : "var(--ab-text-3)",
                             }}
                           >
-                            {kind}
+                            {MOMENT_PRODUCT_LABELS[kind]}
                           </button>
                         ))}
                       </span>
@@ -1937,8 +2000,10 @@ function SpectroscopyPanel({
                       <span className="block" data-err-plane="moments">
                         {errPlaneLabel(momentResult.has_err, momentResult.err_source, momentResult.noise_factor)}
                       </span>
+                      {momentFrameText(momentResult) && <span className="block" data-moment-frame="">{momentFrameText(momentResult)}</span>}
+                      {momentWeightsNote(momentResult) && <span className="block" data-moment-weights="">{momentWeightsNote(momentResult)}</span>}
                       <p data-dq-policy="moments">{scienceDqSummary(momentResult)}</p>
-                      {momentResult[momentKind].fits_path && <OutputNote path={momentResult[momentKind].fits_path} />}
+                      {momentMap(momentResult, momentKind)?.fits_path && <OutputNote path={momentMap(momentResult, momentKind)!.fits_path} />}
                       {momentResult.provenance_path && <OutputNote path={momentResult.provenance_path} kind="manifest" provenance={momentResult.provenance} />}
                       {momentResult.notes.length > 0 && (
                         <details className="mt-0.5 text-zinc-600">
@@ -2019,6 +2084,8 @@ function SpectroscopyPanel({
           axisDisplayUnit={view.wavelengthUnit}
           measuredSeriesNote={measuredSeriesNote}
           filePath={filePath ?? null}
+          resolvingPowerText={resolvingPowerText}
+          onResolvingPowerText={setResolvingPowerText}
         />
       )}
 

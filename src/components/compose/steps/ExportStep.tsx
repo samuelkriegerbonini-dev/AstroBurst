@@ -1,5 +1,5 @@
 import { useState, useCallback, useId } from "react";
-import { Download, Loader2, Check, FolderOpen, Archive } from "lucide-react";
+import { Download, Check, FolderOpen, Archive } from "lucide-react";
 import type { WizardState } from "../wizard";
 import {
   channelExportHistory,
@@ -22,11 +22,13 @@ import { revealInFolder } from "../../../utils/revealInFolder";
 import { RunButton } from "../../ui";
 import { useWizardRunGuard } from "../../../context/WizardRunGuardContext";
 import { WIZARD_EXPORT_INPUTS_CHANGED } from "../../../utils/wizardRunGuard";
+import { DEFAULT_ROW_ORDER, type RowOrder } from "../../../utils/pixelMapping";
 
 const channelExportKey = (s: WizardState) => JSON.stringify(wizardChannelExport(s));
 
 interface ExportStepProps {
   state: WizardState;
+  rowOrder?: RowOrder;
 }
 
 function resolveCompositeChannelPath(state: WizardState): string | null {
@@ -40,9 +42,9 @@ function buildHistory(state: WizardState, exported: (string | null)[]): string[]
     : channelExportHistory(state, exported);
 }
 
-export default function ExportStep({ state }: ExportStepProps) {
+export default function ExportStep({ state, rowOrder = DEFAULT_ROW_ORDER }: ExportStepProps) {
   const { wizardStfR, wizardStfG, wizardStfB, wizardStfLinked } = useCompositeStf();
-  const { begin, beginComposite } = useWizardRunGuard();
+  const { begin, beginComposite, trackRun } = useWizardRunGuard();
 
   const formatId = useId();
   const bitDepthId = useId();
@@ -80,6 +82,7 @@ export default function ExportStep({ state }: ExportStepProps) {
           const res = await exportRgbPng(null, null, null, outputPath, {
             bitDepth,
             ...compositeRgbPngStf({ r: wizardStfR, g: wizardStfG, b: wizardStfB }, true, wizardStfLinked),
+            rowOrder,
           });
           setResult(res);
           setSavedPath(outputPath);
@@ -106,7 +109,7 @@ export default function ExportStep({ state }: ExportStepProps) {
 
       if (format === "png") {
         const outputPath = `${dir}/astroburst_rgb_${ts}.png`;
-        const res = await exportRgbPng(r, g, b, outputPath, { bitDepth, linked: true });
+        const res = await exportRgbPng(r, g, b, outputPath, { bitDepth, linked: true, rowOrder });
         setResult(res);
         setSavedPath(outputPath);
       } else {
@@ -126,7 +129,7 @@ export default function ExportStep({ state }: ExportStepProps) {
       if (!isCurrent()) setError(WIZARD_EXPORT_INPUTS_CHANGED);
       setLoading(false);
     }
-  }, [state, format, bitDepth, bitpix, wizardStfR, wizardStfG, wizardStfB, wizardStfLinked, begin, beginComposite]);
+  }, [state, format, bitDepth, bitpix, wizardStfR, wizardStfG, wizardStfB, wizardStfLinked, rowOrder, begin, beginComposite]);
 
   const handleZipExport = useCallback(async () => {
     setZipLoading(true);
@@ -140,7 +143,7 @@ export default function ExportStep({ state }: ExportStepProps) {
       const filesToZip: { name: string; path: string }[] = [];
       for (const { name, path: source } of wizardZipChannels(state)) {
         const path = `${dir}/${name}_${ts}.png`;
-        await exportRgbPng(source, source, source, path, { bitDepth: 16, linked: true });
+        await exportRgbPng(source, source, source, path, { bitDepth: 16, linked: true, rowOrder });
         filesToZip.push({ name: `${name}.png`, path });
       }
 
@@ -149,6 +152,7 @@ export default function ExportStep({ state }: ExportStepProps) {
         await exportRgbPng(null, null, null, path, {
           bitDepth: 16,
           ...compositeRgbPngStf({ r: wizardStfR, g: wizardStfG, b: wizardStfB }, true, wizardStfLinked),
+          rowOrder,
         });
         filesToZip.push({ name: "composite_rgb.png", path });
       }
@@ -191,7 +195,7 @@ export default function ExportStep({ state }: ExportStepProps) {
     } finally {
       setZipLoading(false);
     }
-  }, [state, wizardStfR, wizardStfG, wizardStfB, wizardStfLinked]);
+  }, [state, wizardStfR, wizardStfG, wizardStfB, wizardStfLinked, rowOrder]);
 
   const activeBins = state.bins.filter((b) => b.files.length > 0);
   const blockedReason = exportBlockedReason(state);
@@ -273,7 +277,7 @@ export default function ExportStep({ state }: ExportStepProps) {
         running={loading}
         disabled={blockedReason !== null}
         accent="teal"
-        onClick={handleExport}
+        onClick={() => trackRun(handleExport())}
         icon={<Download size={12} />}
       />
 
@@ -308,28 +312,16 @@ export default function ExportStep({ state }: ExportStepProps) {
         </button>
       )}
 
-      <button
-        onClick={handleZipExport}
-        disabled={zipLoading || activeBins.length === 0}
-        className="flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs disabled:opacity-40"
-      >
-        {zipLoading ? (
-          <>
-            <Loader2 size={13} className="animate-spin" />
-            Creating ZIP...
-          </>
-        ) : zipDone ? (
-          <>
-            <Check size={13} />
-            ZIP Downloaded
-          </>
-        ) : (
-          <>
-            <Archive size={13} />
-            Download ZIP
-          </>
-        )}
-      </button>
+      <RunButton
+        label={zipDone ? "ZIP Downloaded" : "Download ZIP"}
+        runningLabel="Creating ZIP..."
+        running={zipLoading}
+        disabled={activeBins.length === 0}
+        accent="teal"
+        small
+        onClick={() => trackRun(handleZipExport())}
+        icon={zipDone ? <Check size={12} /> : <Archive size={12} />}
+      />
 
       {revealError && <div className="text-[9px] text-red-400">{revealError}</div>}
       {headerWarning && <div className="text-[9px] text-amber-400">{headerWarning}</div>}

@@ -134,6 +134,7 @@ export interface StarPhotometry {
   ee80_radius: number | null;
   total_is_lower_limit?: boolean;
   total_limit_reason?: string | null;
+  masked_fraction?: number;
   warnings: string[];
 }
 

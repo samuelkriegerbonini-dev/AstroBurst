@@ -1495,20 +1495,6 @@ fn flux_bits(phot: &serde_json::Value) -> Vec<u64> {
     bits
 }
 
-const CAL_FLUX_BITS_WITH_EXACT_APERTURES: [u64; 48] = [
-    0x40d762388cafa96e, 0x4010c7dffbfb7750, 0x40b64bb2ed1af100, 0x3f41fccaebe1d968,
-    0x3e79d10c86678318, 0x40310d1b69e9fc5c, 0x3f28eed4047b1f62, 0x4030ffba7c157c80,
-    0x408884da268f2115, 0x40a6512a6d8b02bd, 0x40b7f060ad487ae7, 0x40c2e5ae2c5c6589,
-    0x40ca6b7ff1af0530, 0x40d0573dd1e3a777, 0x40d320faa659214d, 0x40d50e88126a1057,
-    0x40d682d0d21ef6af, 0x40d762388cafa96e, 0x40d7f2c76252ad9a, 0x40d83ddec1252bc0,
-    0x40d8688d649b6ff4, 0x40d87c014f1bf8e4, 0x40d88439b8bf294e, 0x40d887d1f1463cac,
-    0x40d88967de022180, 0x40d889e11e934d36, 0x40d88ae91bbb9b4a, 0x40d88b2330e7428c,
-    0x40d88b3cb1350ae4, 0x40d88a7c9bb7c394, 0x40d8896a7d60a166, 0x40d889c634ff54f0,
-    0x40d889e6dc3d03d4, 0x40d88a13bb908b12, 0x40d88b02d0bdb046, 0x40d88afadf101baa,
-    0x40d889bf295d4324, 0x40d88919da2225a8, 0x40d888ec733fc094, 0x40d8891a07157d40,
-    0x40d889b8085e79e0, 0x40d88a055f41e648, 0x40d88a5612cc5648, 0x40d88976d600f048,
-    0x40d888092a07a28c, 0x40d8883c098c8490, 0x40d8886ebd754328, 0x40d88878b50a91d4,
-];
 const HEAD_LABEL: &str = "JWST MJy/sr, PIXAR_SR from header";
 const AREA_LABEL: &str = "JWST MJy/sr, PIXAR_SR from header, AREA pixel-area map applied";
 const JWST_MJY_SR_NOTE: &str = "JWST MJy/sr: flux [Jy] = sum(MJy/sr) * PIXAR_SR * 1e6";
@@ -1585,7 +1571,13 @@ fn a_jwst_cal_without_an_area_extension_keeps_the_head_photometry_bit_for_bit() 
     let fixture = jwst_cal_mef(&dir.path().join("cal.fits"), &[], cal_sci_cards(), CalPlanes::ALL, vec![]);
     let out = cal_photometry(&fixture.key, false);
     let phot = &out[RES_PHOTOMETRY];
-    assert_eq!(flux_bits(phot), CAL_FLUX_BITS_WITH_EXACT_APERTURES.to_vec());
+    let ctx = photometry_context(&fixture.key, false).unwrap();
+    let excluded = ctx.exclusion.as_ref().or(ctx.mask.as_ref().map(|m| &m.map));
+    let without_area = MaskedImage::new(ctx.entry.arr(), excluded).unwrap();
+    let config = ctx.config(Some(CAL_APERTURE_RADIUS), None, None);
+    let unweighted = serde_json::to_value(ctx.measure(&without_area, 32.0, 32.0, &config).unwrap()).unwrap();
+    assert_eq!(unweighted["area_applied"], false);
+    assert_eq!(flux_bits(phot), flux_bits(&unweighted), "the fluxes differ from the measurement made with no area weights");
     assert_eq!(out[RES_PHOTCAL][RES_LABEL], HEAD_LABEL);
     assert!(notes_of(&out).iter().any(|n| n == JWST_MJY_SR_NOTE), "{:?}", notes_of(&out));
     assert!(!mentions_area(&out[RES_PHOTCAL]["notes"]), "{}", out[RES_PHOTCAL]["notes"]);

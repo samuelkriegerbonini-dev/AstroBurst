@@ -13,6 +13,7 @@ import {
   measurementAxisValues,
   measurementSpan,
   momentVelocityFrameNote,
+  PLUS_MINUS,
   POOR_FIT_CHI2_RED,
   runForSource,
   spectrumSourceKey,
@@ -22,7 +23,7 @@ import {
 import { formatWithUncertainty as fmt } from "../formatUncertainty";
 import { airToVacuumUm, formatAxis } from "../spectralAxis";
 import { axisValueToPixel, channelAxisValue, type PlotMapping } from "../spectrumRange";
-import type { LineMeasurement, SeriesSpectrumSource, SpectralAxisInfo } from "../../shared/types/spectral";
+import type { LineMeasurement, LineVelocity, SeriesSpectrumSource, SpectralAxisInfo } from "../../shared/types/spectral";
 
 const AXIS = Array.from({ length: 40 }, (_, i) => 1.0 + i * 0.001);
 
@@ -943,10 +944,11 @@ describe("line measurement CSV for a spectrum file", () => {
 
   it("writes the file and the DQ handling when the caller gives them", () => {
     const [header, row] = lineMeasurementCsv(measurement(), { fileName: "jw01_x1d.fits", dq: "excluded" }).split("\n");
-    expect(header.endsWith(",file,dq,source_series")).toBe(true);
-    expect(row.endsWith(",jw01_x1d.fits,excluded,")).toBe(true);
+    const after = ",".repeat(CSV_COLUMNS.length - CSV_COLUMNS.indexOf("source_series"));
+    expect(header).toContain(",file,dq,source_series,");
+    expect(row.endsWith(`,jw01_x1d.fits,excluded${after}`)).toBe(true);
     const quoted = lineMeasurementCsv(measurement(), { fileName: "a,b.fits", dq: "off" }).split("\n")[1];
-    expect(quoted.endsWith(',"a,b.fits",off,')).toBe(true);
+    expect(quoted.endsWith(`,"a,b.fits",off${after}`)).toBe(true);
   });
 
   it("starts with provenance and unit lines when asked", () => {
@@ -964,7 +966,7 @@ describe("line measurement CSV for a spectrum file", () => {
     const headerIndex = lines.findIndex((line) => !line.startsWith("#"));
     expect(headerIndex).toBe(lines.length - 2);
     expect(lines[headerIndex]).toBe(CSV_COLUMNS.join(","));
-    expect(lines[lines.length - 1].endsWith(",a.fits,off,")).toBe(true);
+    expect(lines[lines.length - 1].endsWith(`,a.fits,off${",".repeat(CSV_COLUMNS.length - CSV_COLUMNS.indexOf("source_series"))}`)).toBe(true);
     expect(lineMeasurementCsv(measurement(), { fileName: "a.fits", dq: "off" }).split("\n")).toHaveLength(2);
   });
 
@@ -1043,7 +1045,7 @@ describe("a spectrum picked from a time series", () => {
 
   it("appends the series column after the columns of the file and the DQ handling", () => {
     expect(CSV_COLUMNS[82]).toBe("source_series");
-    expect(CSV_COLUMNS).toHaveLength(83);
+    expect(CSV_COLUMNS[81]).toBe("dq");
   });
 
   it("writes the series pick into the CSV row as sent, counted from 0", () => {
@@ -1058,8 +1060,8 @@ describe("a spectrum picked from a time series", () => {
     expect(cells[CSV_COLUMNS.indexOf("source_hdu")]).toBe("");
     expect(cells[CSV_COLUMNS.indexOf("err_source")]).toBe("FLUX_ERROR of the series pick");
     expect(cells[CSV_COLUMNS.indexOf("dq")]).toBe("excluded");
-    expect(cells[cells.length - 1]).toBe('{"paths":["a.fits"],"detector":"NRS1","sporder":2,"pick":{"kind":"mean","first":3,"last":9}}');
-    expect(header.endsWith(",file,dq,source_series")).toBe(true);
+    expect(cells[CSV_COLUMNS.indexOf("source_series")]).toBe('{"paths":["a.fits"],"detector":"NRS1","sporder":2,"pick":{"kind":"mean","first":3,"last":9}}');
+    expect(header).toContain(",file,dq,source_series,");
     expect(JSON.parse(cells[CSV_COLUMNS.indexOf("source_series")])).toEqual({
       paths: ["a.fits"],
       detector: "NRS1",
@@ -1129,5 +1131,118 @@ describe("lineMeasurementAxis", () => {
     const expected = axisValueToPixel(channelAxisValue(20, m), m);
     expect(Math.abs(peakOf(lineMeasurementAxis(airAxis, true)!).x - expected)).toBeLessThan(0.5);
     expect(Math.abs(peakOf(measurementAxisValues(airAxis)!).x - expected)).toBeGreaterThan(5);
+  });
+});
+
+describe("line measurement with a resolving power, a fit parameter on a bound and the origin of the wavelength unit", () => {
+  const SIGMA_INST_R2700 = 47.151901878024134;
+  const SIGMA_INST_R100 = 1273.1013507066516;
+  const OBSERVED: LineVelocity = {
+    ...measurement().velocity!,
+    sigma_kms: 100,
+    source_sigma_kms: 100,
+    source_sigma_err_kms: 5,
+    resolving_power: null,
+    sigma_inst_kms: null,
+    sigma_corr_kms: null,
+    sigma_corr_err_kms: null,
+    fwhm_corr_kms: null,
+    source_sigma_corr_kms: null,
+    source_sigma_corr_err_kms: null,
+    source_fwhm_corr_kms: null,
+    unresolved: false,
+  };
+  const CORRECTED: LineVelocity = {
+    ...OBSERVED,
+    resolving_power: 2700,
+    sigma_inst_kms: SIGMA_INST_R2700,
+    sigma_corr_kms: 88.185589238181,
+    sigma_corr_err_kms: 5.669860623707429,
+    fwhm_corr_kms: 207.66119322093417,
+    source_sigma_corr_kms: 88.185589238181,
+    source_sigma_corr_err_kms: 5.669860623707429,
+    source_fwhm_corr_kms: 207.66119322093417,
+  };
+  const UNRESOLVED: LineVelocity = { ...OBSERVED, resolving_power: 100, sigma_inst_kms: SIGMA_INST_R100, unresolved: true };
+  const INSTRUMENTAL = "Instrumental width";
+  const row = (m: LineMeasurement, label: string) => lineMeasurementRows(m).find((r) => r.label === label)?.value;
+  const cell = (m: LineMeasurement, column: string) => csvCells(lineMeasurementCsv(m).split("\n")[1])[CSV_COLUMNS.indexOf(column as (typeof CSV_COLUMNS)[number])];
+
+  it("says that the km/s widths are observed when no resolving power was given", () => {
+    expect(row(measurement({ velocity: OBSERVED }), INSTRUMENTAL)).toBe("not removed: the km/s widths above are observed (no resolving power R given)");
+    expect(row(measurement(), INSTRUMENTAL)).toBeUndefined();
+    expect(row(measurement({ velocity: null }), INSTRUMENTAL)).toBeUndefined();
+  });
+
+  it("gives sigma and FWHM with the instrumental sigma c / (2.3548 R) removed, and the observer frame at a redshift", () => {
+    expect(row(measurement({ velocity: CORRECTED }), INSTRUMENTAL)).toBe(
+      "removed with R = 2700 (sigma_inst 47.2 km/s): sigma 88.2 ± 5.7 km/s, FWHM 207.7 km/s",
+    );
+    const redshifted = { ...CORRECTED, redshift: 0.5, sigma_corr_kms: 132.2783838572715, sigma_corr_err_kms: 8.504790935561145, fwhm_corr_kms: 311.49178983140126 };
+    expect(row(measurement({ velocity: redshifted }), INSTRUMENTAL)).toBe(
+      "removed with R = 2700 (sigma_inst 47.2 km/s): sigma 88.2 ± 5.7 km/s, FWHM 207.7 km/s; observer frame: sigma 132.3 ± 8.5 km/s, FWHM 311.5 km/s",
+    );
+    const labels = lineMeasurementRows(measurement({ velocity: CORRECTED })).map((r) => r.label);
+    expect(labels.indexOf(INSTRUMENTAL)).toBe(labels.indexOf("Velocity frame") + 1);
+  });
+
+  it("says that the line is unresolved at R instead of quoting a corrected width", () => {
+    expect(row(measurement({ velocity: UNRESOLVED }), INSTRUMENTAL)).toBe(
+      "unresolved at R = 100: the observed sigma is not above the instrumental sigma 1273.1 km/s, so the widths stay as observed",
+    );
+  });
+
+  it("prints a fitted parameter that ended on a bound as on bound, without a plus-minus term", () => {
+    const fit = measurement().fit!;
+    const sigmaBound = row(measurement({ fit: { ...fit, sigma: 0.00025, sigma_err: null, at_bound: ["sigma"] } }), "Gaussian fit") ?? "";
+    expect(sigmaBound).toContain("s 2.500e-4 um on bound, FWHM 5.887e-4 um,");
+    expect(sigmaBound).toContain("A 1.000 ± 0.01000, c 1.020000 ± 1.000e-5,");
+    expect(sigmaBound).not.toContain(`${PLUS_MINUS} --`);
+    const centreBound = row(measurement({ fit: { ...fit, centre_err: null, amplitude_err: null, at_bound: ["amplitude", "centre"] } }), "Gaussian fit") ?? "";
+    expect(centreBound).toContain("A 1.000 on bound, c 1.02000 on bound, s 0.003000 ± 1.000e-5 um,");
+    expect(row(measurement({ fit: { ...fit, at_bound: [] } }), "Gaussian fit")).toBe(row(measurement(), "Gaussian fit"));
+  });
+
+  it("names a wavelength unit that was assumed or set by the user, and nothing when the file states it", () => {
+    expect(row(measurement({ wavelength_unit_source: "assumed" }), "Wavelength unit")).toBe("um assumed: the file does not state it");
+    expect(row(measurement({ wavelength_unit_source: "user" }), "Wavelength unit")).toBe("set by the user");
+    expect(row(measurement({ wavelength_unit_source: "file" }), "Wavelength unit")).toBeUndefined();
+    expect(row(measurement({ wavelength_unit_source: null }), "Wavelength unit")).toBeUndefined();
+    expect(row(measurement(), "Wavelength unit")).toBeUndefined();
+  });
+
+  it("appends the resolving power, the corrected widths, the unresolved flag, the bound parameters and the unit origin as the last CSV columns", () => {
+    expect(CSV_COLUMNS.slice(CSV_COLUMNS.indexOf("source_series") + 1)).toEqual([
+      "velocity_resolving_power",
+      "velocity_sigma_inst_kms",
+      "velocity_sigma_corr_kms",
+      "velocity_sigma_corr_err_kms",
+      "velocity_fwhm_corr_kms",
+      "velocity_source_sigma_corr_kms",
+      "velocity_source_sigma_corr_err_kms",
+      "velocity_source_fwhm_corr_kms",
+      "velocity_unresolved",
+      "fit_at_bound",
+      "wavelength_unit_source",
+    ]);
+    expect(CSV_COLUMNS.indexOf("source_series")).toBe(82);
+    const fit = measurement().fit!;
+    const m = measurement({ velocity: CORRECTED, fit: { ...fit, centre_err: null, sigma_err: null, at_bound: ["centre", "sigma"] }, wavelength_unit_source: "assumed" });
+    expect(csvCells(lineMeasurementCsv(m).split("\n")[1])).toHaveLength(CSV_COLUMNS.length);
+    expect(cell(m, "velocity_resolving_power")).toBe("2700");
+    expect(cell(m, "velocity_sigma_inst_kms")).toBe("47.151901878024134");
+    expect(cell(m, "velocity_source_sigma_corr_kms")).toBe("88.185589238181");
+    expect(cell(m, "velocity_fwhm_corr_kms")).toBe("207.66119322093417");
+    expect(cell(m, "velocity_unresolved")).toBe("false");
+    expect(cell(m, "fit_at_bound")).toBe("centre;sigma");
+    expect(cell(m, "fit_centre_err")).toBe("");
+    expect(cell(m, "wavelength_unit_source")).toBe("assumed");
+    expect(cell(measurement({ velocity: UNRESOLVED }), "velocity_unresolved")).toBe("true");
+    expect(cell(measurement({ velocity: UNRESOLVED }), "velocity_sigma_corr_kms")).toBe("");
+    const plain = measurement();
+    expect(["velocity_resolving_power", "velocity_unresolved", "fit_at_bound", "wavelength_unit_source"].map((c) => cell(plain, c))).toEqual(["", "", "", ""]);
+    const units = lineMeasurementCsv(m, { provenance: { software: "AstroBurst v1.0.0", exportedUtc: "2026-11-26T03:00:00.000Z" } }).split("\n");
+    expect(units).toContain("# unit velocity_sigma_corr_kms: km/s");
+    expect(units).toContain("# unit velocity_source_fwhm_corr_kms: km/s");
   });
 });

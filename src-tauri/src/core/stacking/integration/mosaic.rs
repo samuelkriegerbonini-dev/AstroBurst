@@ -1545,12 +1545,16 @@ fn rgb_planes(reference: &ImageRef) -> Result<Vec<Array2<f32>>> {
     planes.with_context(|| format!("{} holds no RGB cube", reference.path))
 }
 
+pub(crate) fn dq_exclusion_of(dq_ref: &ImageRef, image_header: &HduHeader, dims: (usize, usize)) -> Option<(Array2<u8>, DqTable)> {
+    let dq = load_plane(dq_ref).map_err(|e| log::warn!("The DQ plane {} cannot be read: {e:#}", dq_ref.cache_key())).ok()?;
+    let bits = dq.int_plane.as_ref().filter(|plane| plane.bits.dim() == dims)?;
+    let table = DqTable::select(image_header).or_else(|| DqTable::select(&dq.header));
+    Some((exclusion_map(&bits.bits, table.exclusion_mask()), table))
+}
+
 fn dq_exclusion(loaded: &LoadedPlane) -> Option<Array2<u8>> {
     let dq_ref = loaded.companions.dq.as_ref().filter(|_| !loaded.info.is_dq)?;
-    let dq = load_plane(dq_ref).map_err(|e| log::warn!("The DQ plane {} cannot be read: {e:#}", dq_ref.cache_key())).ok()?;
-    let bits = dq.int_plane.as_ref().filter(|plane| plane.bits.dim() == loaded.arr.dim())?;
-    let table = DqTable::select(&loaded.header).or_else(|| DqTable::select(&dq.header));
-    Some(exclusion_map(&bits.bits, table.exclusion_mask()))
+    dq_exclusion_of(dq_ref, &loaded.header, loaded.arr.dim()).map(|(excluded, _)| excluded)
 }
 
 pub fn load_tile_pixels(tile: &TileGeometry, dq_mask: bool) -> Result<TilePixels> {

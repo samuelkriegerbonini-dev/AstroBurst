@@ -19,6 +19,7 @@ import { getOutputDir } from "../../../infrastructure/tauri";
 import { useComposeWizardContext, type WizardAlignRun } from "../../../context/ComposeWizardContext";
 import { RunButton } from "../../ui";
 import AlignPreview from "../AlignPreview";
+import { DEFAULT_ROW_ORDER, type RowOrder } from "../../../utils/pixelMapping";
 import {
   ALIGN_METHODS,
   ALIGN_REF_AUTO,
@@ -64,9 +65,10 @@ function useAlignPlan(paths: readonly string[], referenceIndex: number | null): 
 interface AlignStepProps {
   state: WizardState;
   onAligned: (paths: Record<string, string>) => void;
+  rowOrder?: RowOrder;
 }
 
-export default function AlignStep({ state, onAligned }: AlignStepProps) {
+export default function AlignStep({ state, onAligned, rowOrder = DEFAULT_ROW_ORDER }: AlignStepProps) {
   const methodId = useId();
   const refId = useId();
   const [method, setMethod] = useState("phase_correlation");
@@ -274,7 +276,7 @@ export default function AlignStep({ state, onAligned }: AlignStepProps) {
       </div>
 
       <div className="flex flex-col flex-[2] basis-[300px] min-w-[240px]">
-        <AlignPreview run={alignedRun} labels={binLabels} aligning={loading} />
+        <AlignPreview run={alignedRun} labels={binLabels} aligning={loading} rowOrder={rowOrder} />
       </div>
     </div>
   );

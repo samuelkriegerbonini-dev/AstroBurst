@@ -1,6 +1,7 @@
 import { useCallback, useId, useState } from "react";
 import { Database, FolderOpen, RefreshCw, Trash2, X, Download } from "lucide-react";
 import type { CatalogDatasetReport } from "../services/catalogStore";
+import SectionHeader from "./ui/SectionHeader";
 import { catalogStore, useCatalogStore, type CatalogStore } from "../hooks/useCatalogStore";
 import {
   IDLE_INSTALL,
@@ -238,22 +239,23 @@ export function CatalogsSection({ reports, installs, loading, error, armedRemove
   const hasCacheRow = rows.some((report) => report.kind === "cache");
   return (
     <div className="bg-zinc-950/50 rounded-lg border border-zinc-800/50 p-4 space-y-3">
-      <div className="flex items-center justify-between">
-        <h4 className="text-xs font-semibold text-zinc-400 uppercase tracking-wider flex items-center gap-1.5">
-          <Database size={12} />
-          Catalogs
-        </h4>
-        <button
-          type="button"
-          onClick={onRefresh}
-          disabled={loading}
-          aria-label="Refresh catalogue status"
-          title="Refresh catalogue status"
-          className="text-zinc-500 hover:text-zinc-300 transition-colors disabled:opacity-30"
-        >
-          <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
-        </button>
-      </div>
+      <SectionHeader
+        className=""
+        icon={<Database size={12} className="text-zinc-400" />}
+        title="Catalogs"
+        actions={
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={loading}
+            aria-label="Refresh catalogue status"
+            title="Refresh catalogue status"
+            className="text-zinc-500 hover:text-zinc-300 transition-colors disabled:opacity-30"
+          >
+            <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
+          </button>
+        }
+      />
       <p className="text-[10px] text-zinc-600">
         Star catalogues for plate solving on this computer. The solver uses the deepest tier that is installed and only
         falls back to astrometry.net when you ask it to.

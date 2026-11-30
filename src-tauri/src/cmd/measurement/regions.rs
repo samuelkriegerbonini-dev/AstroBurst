@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use ndarray::Array2;
 
 use crate::cmd::analysis::{
-    dq_not_applied_warning, layer_report, pixel_units, resolve_pixel_mask, PixelMask, HEADER_PROCESSING_PROVENANCE,
+    dq_not_applied_warning, layer_report, pixel_units, processed_data_note, resolve_pixel_mask, PixelMask, HEADER_PROCESSING_PROVENANCE,
     RES_PHOTCAL,
 };
 use crate::cmd::catalog::uncalibrated_reason;
@@ -16,9 +16,10 @@ use crate::core::astrometry::wcs::{position_angle_deg, WcsTransform};
 use crate::infra::wcs_source::load_wcs;
 use crate::core::imaging::region::{
     ellipse_geometry, elliptical_profile, encircled_radius_from_bins, line_cut, major_axis_angle_deg,
-    petrosian_radius, radial_profile, region_data_stats, EllipticalBin, EllipticalProfile, PhysicalMap,
+    petrosian_radius, radial_profile, region_data_stats_with_zero_rule, EllipticalBin, EllipticalProfile, PhysicalMap,
     RegionShape, RegionStats, RegionSystem, SigmaClip, MAX_SB_BIN_WIDTH, MIN_SB_BIN_WIDTH, PETROSIAN_ETA,
 };
+use crate::core::imaging::stats::{zero_decision_for_plane, ZeroDecision, ZeroRule};
 use crate::core::imaging::region_file::{parse_reg_with_physical, write_reg_with_physical, Region};
 use crate::core::metadata::photcal::{missing_calibration_reason, FluxConvention, PhotCal, AB_MAG_ZERO_POINT};
 use crate::infra::cache::ImageEntry;
@@ -167,8 +168,8 @@ pub(crate) fn entry_calibration(path: &str, entry: &ImageEntry) -> EntryCalibrat
     if photcal.is_none() && warnings.is_empty() {
         warnings.push(missing_calibration_reason(header));
     }
-    if let Some(provenance) = header.and_then(|h| header_card_text(h, HEADER_PROCESSING_PROVENANCE)) {
-        warnings.push(format!("photometry on processed data ({provenance})"));
+    if let Some((h, provenance)) = header.and_then(|h| header_card_text(h, HEADER_PROCESSING_PROVENANCE).map(|p| (h, p))) {
+        warnings.push(processed_data_note(&provenance, h));
     }
     let pixel_area_arcsec2 = match &photcal {
         Some(PhotCal { convention: FluxConvention::JwstMjySr { pixar_a2: Some(a2), .. }, .. }) => positive_finite(*a2),
@@ -328,6 +329,7 @@ fn with_note(mut body: Value, note: Option<String>) -> Value {
     body
 }
 
+#[cfg(test)]
 pub(crate) fn stats_for_entry(
     entry: &ImageEntry,
     regions: &[RegionStatsRequest],
@@ -336,10 +338,23 @@ pub(crate) fn stats_for_entry(
     clip: SigmaClip,
     cal: &EntryCalibration,
 ) -> Vec<Value> {
+    let zero = zero_decision_for_plane(ZeroRule::Auto, entry.arr().iter().copied());
+    stats_for_entry_with_zero_rule(entry, regions, excluded, err, clip, cal, zero)
+}
+
+pub(crate) fn stats_for_entry_with_zero_rule(
+    entry: &ImageEntry,
+    regions: &[RegionStatsRequest],
+    excluded: Option<&Array2<u8>>,
+    err: Option<&Array2<f32>>,
+    clip: SigmaClip,
+    cal: &EntryCalibration,
+    zero: ZeroDecision,
+) -> Vec<Value> {
     regions
         .iter()
         .map(|req| {
-            let stats = region_data_stats(entry.arr(), &req.shape, req.background.as_ref(), excluded, err, clip)
+            let stats = region_data_stats_with_zero_rule(entry.arr(), &req.shape, req.background.as_ref(), excluded, err, clip, zero)
                 .map_err(|e| e.to_string())
                 .and_then(|stats| {
                     let mut value = serde_json::to_value(&stats).map_err(|e| e.to_string())?;
@@ -386,6 +401,7 @@ pub async fn region_stats_cmd(
     sigma: Option<f32>,
     maxiters: Option<usize>,
     exclude: Option<Vec<RegionShape>>,
+    zero_rule: Option<ZeroRule>,
 ) -> Result<Value, String> {
     blocking_cmd!({
         let t0 = Instant::now();
@@ -400,13 +416,15 @@ pub async fn region_stats_cmd(
         let dq_note = dq_request_note(&path, &entry, exclude_dq, mask.as_ref());
         let err_entry = companion_err(&path, entry.arr().dim());
         let cal = entry_calibration(&path, &entry);
-        let entries = stats_for_entry(
+        let zero = zero_decision_for_plane(zero_rule.unwrap_or_default(), entry.arr().iter().copied());
+        let entries = stats_for_entry_with_zero_rule(
             &entry,
             &regions,
             mask.as_ref().map(|m| &m.map),
             err_entry.as_ref().map(|e| e.arr()),
             clip,
             &cal,
+            zero,
         );
         let photcal = match &cal.photcal {
             Some(photcal) => photcal_json(photcal)?,
@@ -623,6 +641,7 @@ mod tests {
     use super::*;
     use crate::cmd::analysis::layer_fixtures::{afw_star_mef, flat};
     use crate::cmd::analysis::{resolve_dq_mask, DQ_NOT_APPLIED_PREFIX};
+    use crate::core::imaging::region::region_data_stats;
     use crate::core::imaging::region::test_support::{header_with_cd, north_up_cd};
     use crate::core::imaging::region_file::RegionProperties;
     use crate::infra::fits::reader::test_fixtures::{sci_err_dq_mef_with_dq_cards, write_test_mef, HduData, TestHdu};
@@ -660,7 +679,7 @@ mod tests {
         let inner = lattice(&star_exclusion());
         assert!(inner > 0 && inner < lattice(&outer));
 
-        let out = region_stats_cmd(key.clone(), vec![req("outer", outer.clone())], None, None, None, Some(vec![star_exclusion()]))
+        let out = region_stats_cmd(key.clone(), vec![req("outer", outer.clone())], None, None, None, Some(vec![star_exclusion()]), None)
             .await
             .unwrap();
         assert!(out[RES_REGIONS][0][RES_ERROR].is_null(), "{out}");
@@ -672,7 +691,7 @@ mod tests {
         assert_eq!(out[RES_MASKED], true, "{out}");
         assert!(out[RES_DQ_EXCLUDED].is_null(), "{out}");
 
-        let plain = region_stats_cmd(key, vec![req("outer", outer)], None, None, None, None).await.unwrap();
+        let plain = region_stats_cmd(key, vec![req("outer", outer)], None, None, None, None, None).await.unwrap();
         let stats = &plain[RES_REGIONS][0][RES_STATS];
         assert!(stats["mean"].as_f64().unwrap() > 1.0, "{stats}");
         assert_eq!(stats["n_excluded"], 0, "{stats}");
@@ -693,9 +712,10 @@ mod tests {
         let whole = RegionShape::Box { x: 1.5, y: 1.5, width: 4.0, height: 4.0, angle: 0.0 };
         let overlapping_dq_pixel_6 = RegionShape::Box { x: 2.5, y: 1.5, width: 2.0, height: 2.0, angle: 0.0 };
 
-        let out = region_stats_cmd(key, vec![req("all", whole)], Some(true), None, None, Some(vec![overlapping_dq_pixel_6]))
-            .await
-            .unwrap();
+        let run = |rule: Option<ZeroRule>| {
+            region_stats_cmd(key.clone(), vec![req("all", whole.clone())], Some(true), None, None, Some(vec![overlapping_dq_pixel_6.clone()]), rule)
+        };
+        let out = run(Some(ZeroRule::Padding)).await.unwrap();
         assert_eq!(out[RES_DQ_EXCLUDED], 2, "{out}");
         assert_eq!(out[RES_REGION_EXCLUDED], 3, "{out}");
         assert_eq!(out[RES_MASKED], true, "{out}");
@@ -704,6 +724,16 @@ mod tests {
         assert_eq!(stats["n_padding"], 1, "{stats}");
         assert_eq!(stats["count"], 10, "{stats}");
         assert_eq!(stats["sum"], 85.0, "{stats}");
+        assert_eq!(stats["zero_rule"], json!({ "requested": "padding", "applied": "padding", "zeros_left_out": 1, "nonfinite_left_out": 0 }));
+
+        let auto = run(None).await.unwrap();
+        let stats = &auto[RES_REGIONS][0][RES_STATS];
+        assert_eq!(
+            (stats["n_padding"].as_u64(), stats["n_no_err"].as_u64(), stats["count"].as_u64(), stats["sum"].as_f64()),
+            (Some(0), Some(1), Some(10), Some(85.0)),
+            "the measured zero is data and its ERR of 0 leaves it out as a pixel without a usable error: {stats}"
+        );
+        assert_eq!(stats["zero_rule"], json!({ "requested": "auto", "applied": "data", "zeros_left_out": 0, "nonfinite_left_out": 0 }));
     }
 
     const NO_DQ_PLANE_NOTE: &str = "DQ exclusion requested but not applied: this image has no DQ plane";
@@ -724,16 +754,16 @@ mod tests {
         let key = write_star_field(dir.path());
         let target = || vec![req("c", RegionShape::Circle { x: 32.0, y: 32.0, r: 5.0 })];
 
-        let requested = region_stats_cmd(key.clone(), target(), Some(true), None, None, None).await.unwrap();
+        let requested = region_stats_cmd(key.clone(), target(), Some(true), None, None, None, None).await.unwrap();
         assert_eq!(requested[RES_NOTES], json!([NO_DQ_PLANE_NOTE]), "{requested}");
         assert!(requested[RES_DQ_EXCLUDED].is_null(), "{requested}");
         assert_eq!(requested[RES_MASKED], false, "{requested}");
 
-        let not_requested = region_stats_cmd(key.clone(), target(), None, None, None, None).await.unwrap();
+        let not_requested = region_stats_cmd(key.clone(), target(), None, None, None, None, None).await.unwrap();
         assert_eq!(not_requested[RES_NOTES], json!([]), "{not_requested}");
 
         let with_exclude_region =
-            region_stats_cmd(key, target(), Some(true), None, None, Some(vec![star_exclusion()])).await.unwrap();
+            region_stats_cmd(key, target(), Some(true), None, None, Some(vec![star_exclusion()]), None).await.unwrap();
         assert_eq!(with_exclude_region[RES_MASKED], true, "{with_exclude_region}");
         assert!(with_exclude_region[RES_DQ_EXCLUDED].is_null(), "{with_exclude_region}");
         assert_eq!(with_exclude_region[RES_NOTES], json!([NO_DQ_PLANE_NOTE]), "{with_exclude_region}");
@@ -743,7 +773,7 @@ mod tests {
         dq[1] = -2147483647;
         sci_err_dq_mef_with_dq_cards(&path, 4, 4, dq, vec![("TELESCOP", "'JWST'".into())]);
         let whole = RegionShape::Box { x: 1.5, y: 1.5, width: 4.0, height: 4.0, angle: 0.0 };
-        let applied = region_stats_cmd(format!("{}#hdu=1", path.to_str().unwrap()), vec![req("all", whole)], Some(true), None, None, None)
+        let applied = region_stats_cmd(format!("{}#hdu=1", path.to_str().unwrap()), vec![req("all", whole)], Some(true), None, None, None, None)
             .await
             .unwrap();
         assert_eq!(applied[RES_DQ_EXCLUDED], 1, "{applied}");
@@ -775,7 +805,7 @@ mod tests {
     async fn region_statistics_use_a_named_mask_and_a_converted_error_layer() {
         let dir = tempfile::tempdir().unwrap();
         let key = afw_star_mef(&dir.path().join("calexp.fits"), flat("VARIANCE", 4.0));
-        let out = region_stats_cmd(key, vec![req("c", RegionShape::Circle { x: 32.0, y: 32.0, r: 5.0 })], Some(true), None, None, None)
+        let out = region_stats_cmd(key, vec![req("c", RegionShape::Circle { x: 32.0, y: 32.0, r: 5.0 })], Some(true), None, None, None, None)
             .await
             .unwrap();
         assert!(out[RES_DQ_EXCLUDED].as_u64().is_some_and(|excluded| excluded > 0), "{out}");
@@ -797,10 +827,10 @@ mod tests {
             background: Some(annulus.clone()),
         };
 
-        let open = region_stats_cmd(key.clone(), vec![target()], None, None, None, None).await.unwrap();
+        let open = region_stats_cmd(key.clone(), vec![target()], None, None, None, None, None).await.unwrap();
         assert_eq!(open[RES_REGIONS][0][RES_STATS]["background"]["count"], sky, "{open}");
 
-        let masked = region_stats_cmd(key.clone(), vec![target()], None, None, None, Some(vec![star_exclusion()])).await.unwrap();
+        let masked = region_stats_cmd(key.clone(), vec![target()], None, None, None, Some(vec![star_exclusion()]), None).await.unwrap();
         let stats = &masked[RES_REGIONS][0][RES_STATS];
         assert_eq!(stats["background"]["count"], sky - inner, "{stats}");
         assert_eq!(stats["n_excluded"], 0, "{stats}");
@@ -820,7 +850,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let key = write_star_field(dir.path());
         let core = RegionShape::Circle { x: STAR_X as f64, y: STAR_Y as f64, r: 2.0 };
-        let out = region_stats_cmd(key, vec![req("core", core)], None, None, None, Some(vec![star_exclusion()])).await.unwrap();
+        let out = region_stats_cmd(key, vec![req("core", core)], None, None, None, Some(vec![star_exclusion()]), None).await.unwrap();
         let row = &out[RES_REGIONS][0];
         assert!(row[RES_STATS].is_null(), "{row}");
         let err = row[RES_ERROR].as_str().unwrap();
@@ -896,7 +926,7 @@ mod tests {
         let outer = RegionShape::Circle { x: 32.0, y: 32.0, r: 20.0 };
         let inner = lattice(&star_exclusion());
 
-        let out = region_stats_cmd(key.clone(), vec![req("outer", outer.clone())], None, None, None, Some(mixed_exclusions()))
+        let out = region_stats_cmd(key.clone(), vec![req("outer", outer.clone())], None, None, None, Some(mixed_exclusions()), None)
             .await
             .unwrap();
         assert!(out[RES_REGIONS][0][RES_ERROR].is_null(), "{out}");
@@ -905,7 +935,7 @@ mod tests {
         assert_eq!(out[RES_MASKED], true, "{out}");
         assert_eq!(out[RES_NOTES], json!([FOUR_SKIPPED]), "{out}");
 
-        let one = region_stats_cmd(key.clone(), vec![req("outer", outer.clone())], None, None, None, Some(invalid_exclusions()[..1].to_vec()))
+        let one = region_stats_cmd(key.clone(), vec![req("outer", outer.clone())], None, None, None, Some(invalid_exclusions()[..1].to_vec()), None)
             .await
             .unwrap();
         assert_eq!(one[RES_NOTES], json!(["1 exclude region skipped: invalid shape"]), "{one}");
@@ -913,7 +943,7 @@ mod tests {
         assert_eq!(one[RES_MASKED], false, "{one}");
         assert_eq!(one[RES_REGIONS][0][RES_STATS]["n_excluded"], 0, "{one}");
 
-        let plain = region_stats_cmd(key, vec![req("outer", outer)], None, None, None, None).await.unwrap();
+        let plain = region_stats_cmd(key, vec![req("outer", outer)], None, None, None, None, None).await.unwrap();
         assert_eq!(plain[RES_NOTES], json!([]), "{plain}");
     }
 
@@ -991,12 +1021,12 @@ mod tests {
             background: Some(annulus.clone()),
         };
 
-        let open = region_stats_cmd(key.clone(), vec![target()], None, None, None, None).await.unwrap();
+        let open = region_stats_cmd(key.clone(), vec![target()], None, None, None, None, None).await.unwrap();
         let bg = &open[RES_REGIONS][0][RES_STATS]["background"];
         assert_eq!(bg["median"], 1.0, "{bg}");
         assert_eq!(bg["count"], ones + hundreds, "{bg}");
 
-        let masked = region_stats_cmd(key.clone(), vec![target()], None, None, None, Some(vec![dark_side.clone()])).await.unwrap();
+        let masked = region_stats_cmd(key.clone(), vec![target()], None, None, None, Some(vec![dark_side.clone()]), None).await.unwrap();
         let bg = &masked[RES_REGIONS][0][RES_STATS]["background"];
         assert_eq!(bg["median"], 100.0, "{bg}");
         assert_eq!(bg["count"], ones + hundreds - removed, "{bg}");
@@ -1017,7 +1047,7 @@ mod tests {
     async fn region_stats_cmd_refuses_more_exclude_shapes_than_the_limit() {
         let too_many = exclude_circles(20_001);
         let shape = RegionShape::Circle { x: 4.0, y: 4.0, r: 2.0 };
-        let err = region_stats_cmd("nowhere.fits".into(), vec![req("r", shape)], None, None, None, Some(too_many))
+        let err = region_stats_cmd("nowhere.fits".into(), vec![req("r", shape)], None, None, None, Some(too_many), None)
             .await
             .unwrap_err();
         assert!(err.contains("too many exclude regions in one call (20001); the limit is 20000"), "{err}");
@@ -1046,7 +1076,7 @@ mod tests {
             .map(|i| RegionShape::Circle { x: (i % 25) as f64 * 2.5, y: 2.0 + (i / 25) as f64 * 0.5, r: 0.4 })
             .collect();
         let include = RegionShape::Circle { x: 32.0, y: 40.0, r: 6.0 };
-        let out = region_stats_cmd(key.clone(), vec![req("in", include)], None, None, None, Some(exclude.clone())).await;
+        let out = region_stats_cmd(key.clone(), vec![req("in", include)], None, None, None, Some(exclude.clone()), None).await;
         assert!(out.is_ok(), "{out:?}");
         let out = out.unwrap();
         assert!(out[RES_REGIONS][0][RES_ERROR].is_null(), "{out}");
@@ -1061,9 +1091,9 @@ mod tests {
         let key = write_star_field(dir.path());
         let include = RegionShape::Circle { x: 32.0, y: 40.0, r: 6.0 };
         let at_cap =
-            region_stats_cmd(key.clone(), vec![req("in", include.clone())], None, None, None, Some(exclude_circles(20_000))).await;
+            region_stats_cmd(key.clone(), vec![req("in", include.clone())], None, None, None, Some(exclude_circles(20_000)), None).await;
         assert!(at_cap.as_ref().is_ok_and(|v| v[RES_REGIONS][0][RES_ERROR].is_null()), "{at_cap:?}");
-        let over = region_stats_cmd(key, vec![req("in", include)], None, None, None, Some(exclude_circles(20_001))).await;
+        let over = region_stats_cmd(key, vec![req("in", include)], None, None, None, Some(exclude_circles(20_001)), None).await;
         let err = over.expect_err("20 001 exclude regions were accepted");
         assert!(err.contains("too many exclude regions in one call (20001); the limit is 20000"), "{err}");
     }
@@ -1090,7 +1120,7 @@ mod tests {
         .unwrap();
         assert_eq!(reply[crate::types::constants::RES_DISPLAY_REFERRED], true, "{reply}");
 
-        let stats = region_stats_cmd(out.clone(), vec![req("r4", circle(4.0))], None, None, None, None).await.unwrap();
+        let stats = region_stats_cmd(out.clone(), vec![req("r4", circle(4.0))], None, None, None, None, None).await.unwrap();
         assert!(stats[RES_PHOTCAL].is_null(), "{stats}");
         let warnings: Vec<&str> =
             stats[RES_CALIBRATION_WARNINGS].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect();
@@ -1103,7 +1133,7 @@ mod tests {
         assert!(sb[RES_PHOTCAL].is_null(), "{sb}");
         assert!(sb[RES_CALIBRATION_WARNINGS][0].as_str().unwrap().contains("display-referred (ABDISP=T)"), "{sb}");
 
-        let linear = region_stats_cmd(source, vec![req("r4", circle(4.0))], None, None, None, None).await.unwrap();
+        let linear = region_stats_cmd(source, vec![req("r4", circle(4.0))], None, None, None, None, None).await.unwrap();
         assert!(linear[RES_PHOTCAL].is_object(), "{linear}");
         assert!(linear[RES_CALIBRATION_WARNINGS].as_array().unwrap().is_empty(), "{linear}");
     }
@@ -1132,17 +1162,27 @@ mod tests {
         assert_eq!(out[0][RES_ID], "all");
         assert!(out[0][RES_ERROR].is_null());
         assert_eq!(out[0][RES_STATS]["n_excluded"], 2);
-        assert_eq!(out[0][RES_STATS]["n_padding"], 1);
-        assert_eq!(out[0][RES_STATS]["count"], 13);
+        assert_eq!(out[0][RES_STATS]["n_padding"], 0);
+        assert_eq!(out[0][RES_STATS]["count"], 14);
         assert_eq!(out[1][RES_ID], "empty");
         assert!(out[1][RES_STATS].is_null());
         assert!(out[1][RES_ERROR].as_str().unwrap().contains("no finite pixels"));
 
         let unmasked = stats_for_entry(&entry, &regions[..1], None, None, SigmaClip::default(), &EntryCalibration::none());
         assert_eq!(unmasked[0][RES_STATS]["n_excluded"], 0);
-        assert_eq!(unmasked[0][RES_STATS]["n_padding"], 1);
-        assert_eq!(unmasked[0][RES_STATS]["count"], 15);
+        assert_eq!(unmasked[0][RES_STATS]["n_padding"], 0);
+        assert_eq!(unmasked[0][RES_STATS]["count"], 16);
         assert_eq!(unmasked[0][RES_STATS]["sum"], 120.0);
+        let padded = stats_for_entry_with_zero_rule(
+            &entry,
+            &regions[..1],
+            None,
+            None,
+            SigmaClip::default(),
+            &EntryCalibration::none(),
+            ZeroDecision::forced(ZeroRule::Padding),
+        );
+        assert_eq!((padded[0][RES_STATS]["n_padding"].as_u64(), padded[0][RES_STATS]["count"].as_u64()), (Some(1), Some(15)));
 
         let invalid = stats_for_entry(
             &entry,
@@ -1317,14 +1357,14 @@ mod tests {
         let regions = || vec![req("all", RegionShape::Box { x: 3.5, y: 3.5, width: 8.0, height: 8.0, angle: 0.0 })];
 
         for sigma in [-1.0f32, 0.0, f32::NAN, f32::INFINITY] {
-            let err = region_stats_cmd(key.clone(), regions(), None, Some(sigma), None, None).await.unwrap_err();
+            let err = region_stats_cmd(key.clone(), regions(), None, Some(sigma), None, None, None).await.unwrap_err();
             assert!(err.contains("sigma must be a finite number greater than 0"), "{err}");
         }
         for maxiters in [0usize, MAX_SIGMA_CLIP_ITERS + 1] {
-            let err = region_stats_cmd(key.clone(), regions(), None, None, Some(maxiters), None).await.unwrap_err();
+            let err = region_stats_cmd(key.clone(), regions(), None, None, Some(maxiters), None, None).await.unwrap_err();
             assert!(err.contains("maxiters must be between 1 and 100"), "{err}");
         }
-        let ok = region_stats_cmd(key, regions(), None, Some(2.5), Some(MAX_SIGMA_CLIP_ITERS), None).await.unwrap();
+        let ok = region_stats_cmd(key, regions(), None, Some(2.5), Some(MAX_SIGMA_CLIP_ITERS), None, None).await.unwrap();
         assert!(ok[RES_REGIONS][0][RES_ERROR].is_null(), "{ok}");
         assert_eq!(ok[RES_REGIONS][0][RES_STATS]["count"], 64);
     }
@@ -1387,7 +1427,7 @@ mod tests {
             req("ellipse", ellipse.clone()),
             req("polygon", RegionShape::Polygon { points: vec![[45.0, 45.0], [55.0, 45.0], [50.0, 55.0]] }),
         ];
-        let out = region_stats_cmd(key.clone(), regions, None, None, None, None).await.unwrap();
+        let out = region_stats_cmd(key.clone(), regions, None, None, None, None, None).await.unwrap();
         assert!(out[RES_PHOTCAL][RES_LABEL].as_str().unwrap().contains("JWST MJy/sr"), "{out}");
         assert_eq!(out[RES_PHOTCAL]["convention"]["kind"], "jwst_mjy_sr");
         assert!(out[RES_CALIBRATION_WARNINGS].as_array().unwrap().is_empty(), "{out}");
@@ -1523,7 +1563,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = write_faint_galaxy_i2d(dir.path());
         let key = format!("{path}#hdu={HDU_SCI_WITH_ERR}");
-        let out = region_stats_cmd(key, faint_galaxy_requests(), None, None, None, None).await.unwrap();
+        let out = region_stats_cmd(key, faint_galaxy_requests(), None, None, None, None, None).await.unwrap();
         assert_eq!(out[RES_PHOTCAL]["convention"]["kind"], "jwst_mjy_sr", "{out}");
         let net = &out[RES_REGIONS][0][RES_STATS];
         assert_eq!((net["count"].as_u64(), net["background"]["count"].as_u64()), (Some(2001), Some(2136)), "{net}");
@@ -1561,7 +1601,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = write_faint_galaxy_i2d(dir.path());
         let key = format!("{path}#hdu={HDU_SCI_WITHOUT_ERR}");
-        let out = region_stats_cmd(key, faint_galaxy_requests(), None, None, None, None).await.unwrap();
+        let out = region_stats_cmd(key, faint_galaxy_requests(), None, None, None, None, None).await.unwrap();
         let net = &out[RES_REGIONS][0][RES_STATS];
         assert!(net["sum_err"].is_null(), "{net}");
         assert_eq!(net["net_sum"], 31.2890625, "{net}");
@@ -1589,7 +1629,7 @@ mod tests {
     async fn region_stats_refuse_calibration_on_display_referred_or_processed_data() {
         let dir = tempfile::tempdir().unwrap();
         let key = write_jwst_disc(dir.path(), "stretched.fits", &[("ABDISP", "T"), ("ABPROC", "arcsinh_stretch")]);
-        let out = region_stats_cmd(key, vec![req("r4", circle(4.0))], None, None, None, None).await.unwrap();
+        let out = region_stats_cmd(key, vec![req("r4", circle(4.0))], None, None, None, None, None).await.unwrap();
         assert!(out[RES_PHOTCAL].is_null(), "{out}");
         let warnings: Vec<&str> = out[RES_CALIBRATION_WARNINGS].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect();
         assert!(warnings[0].contains("display-referred"), "{warnings:?}");
@@ -1610,7 +1650,7 @@ mod tests {
         let path = dir.path().join("plain_disc.fits");
         write_fits_mono(path.to_str().unwrap(), &disc_frame(), None).unwrap();
         let key = path.to_str().unwrap().to_string();
-        let out = region_stats_cmd(key.clone(), vec![req("r4", circle(4.0))], None, None, None, None).await.unwrap();
+        let out = region_stats_cmd(key.clone(), vec![req("r4", circle(4.0))], None, None, None, None, None).await.unwrap();
         assert!(out[RES_PHOTCAL].is_null());
         assert!(out[RES_PIXEL_AREA_ARCSEC2].is_null());
         let warnings = out[RES_CALIBRATION_WARNINGS].as_array().unwrap();
@@ -1673,7 +1713,7 @@ mod tests {
         let s = 1.0 / ARCSEC_PER_DEGREE;
         let spaxels = [[-SPAXEL_SCALES_ARCSEC.0 * s, 0.0], [0.0, SPAXEL_SCALES_ARCSEC.1 * s]];
         let key = write_zero_point_disc(dir.path(), "spaxels.fits", spaxels);
-        let out = region_stats_cmd(key.clone(), vec![req("r4", circle(4.0))], None, None, None, None).await.unwrap();
+        let out = region_stats_cmd(key.clone(), vec![req("r4", circle(4.0))], None, None, None, None, None).await.unwrap();
         assert_eq!(out[RES_PHOTCAL]["convention"]["kind"], "generic_zero_point", "{out}");
         let pixel_area = out[RES_PIXEL_AREA_ARCSEC2].as_f64().unwrap();
         assert!((pixel_area - SPAXEL_AREA_ARCSEC2).abs() < 1e-9, "0.29 x 0.68 arcsec pixels cover 0.1972 arcsec2, got {pixel_area}");
@@ -1701,7 +1741,7 @@ mod tests {
 
         let (sin, cos) = SHEAR_DEG.to_radians().sin_cos();
         let sheared = write_zero_point_disc(dir.path(), "sheared.fits", [[-s, s * sin], [0.0, s * cos]]);
-        let out = region_stats_cmd(sheared, vec![req("r4", circle(4.0))], None, None, None, None).await.unwrap();
+        let out = region_stats_cmd(sheared, vec![req("r4", circle(4.0))], None, None, None, None, None).await.unwrap();
         let pixel_area = out[RES_PIXEL_AREA_ARCSEC2].as_f64().unwrap();
         assert!((pixel_area - cos).abs() < 1e-9, "a 1 arcsec pixel sheared by 5.7 deg covers cos(5.7 deg) = 0.99506 arcsec2, got {pixel_area}");
         let warnings = out[RES_CALIBRATION_WARNINGS].as_array().unwrap();
@@ -1836,7 +1876,7 @@ mod tests {
         write_fits_mono(path.to_str().unwrap(), &disc_frame(), Some(&header_with_cd(jwst_north_up_cd()))).unwrap();
         let key = path.to_str().unwrap().to_string();
         let ellipse = RegionShape::Ellipse { x: DISC_CENTRE, y: DISC_CENTRE, rx: 6.0, ry: 3.0, angle: 0.0 };
-        let out = region_stats_cmd(key.clone(), vec![req("r4", circle(4.0)), req("e", ellipse)], None, None, None, None)
+        let out = region_stats_cmd(key.clone(), vec![req("r4", circle(4.0)), req("e", ellipse)], None, None, None, None, None)
             .await
             .unwrap();
         assert!(out[RES_PHOTCAL].is_null(), "{out}");
@@ -1915,7 +1955,7 @@ mod tests {
             let expected = (native_north + 90.0).rem_euclid(POSITION_ANGLE_PERIOD_DEG);
             assert!((expected - approximate).abs() < 0.01, "{ctype1}: native equator at the reference point has PA {expected}");
 
-            let out = region_stats_cmd(key.clone(), vec![req("e", along_x.clone())], None, None, None, None).await.unwrap();
+            let out = region_stats_cmd(key.clone(), vec![req("e", along_x.clone())], None, None, None, None, None).await.unwrap();
             let stats = &out[RES_REGIONS][0][RES_STATS];
             let pa = stats[RES_CALIBRATED][RES_PA_SKY_DEG].as_f64().unwrap();
             assert!(axis_angle_gap_deg(pa, expected) < 1e-6, "{ctype1}: the pixel x axis has equatorial PA {expected}, got {pa}");
@@ -1941,7 +1981,7 @@ mod tests {
             assert!(out[RES_SKY_PA_DEG].is_null(), "{shape:?}: {}", out[RES_SKY_PA_DEG]);
         }
         let regions = vec![req("circle", circle(10.0)), req("round", round), req("square", square)];
-        let out = region_stats_cmd(key, regions, None, None, None, None).await.unwrap();
+        let out = region_stats_cmd(key, regions, None, None, None, None, None).await.unwrap();
         for entry in out[RES_REGIONS].as_array().unwrap() {
             assert!(entry[RES_STATS][RES_CALIBRATED].is_object(), "{entry}");
             assert!(entry[RES_STATS][RES_CALIBRATED][RES_PA_SKY_DEG].is_null(), "{entry}");
@@ -1960,7 +2000,7 @@ mod tests {
         let path = dir.path().join("hst_counts_no_exptime.fits");
         write_fits_mono(path.to_str().unwrap(), &disc_frame(), Some(&header)).unwrap();
         let key = path.to_str().unwrap().to_string();
-        let out = region_stats_cmd(key.clone(), vec![req("r4", circle(4.0))], None, None, None, None).await.unwrap();
+        let out = region_stats_cmd(key.clone(), vec![req("r4", circle(4.0))], None, None, None, None, None).await.unwrap();
         assert!(out[RES_PHOTCAL].is_null(), "a PhotCal that cannot reach Jy must not be reported as calibration: {out}");
         assert!(out[RES_REGIONS][0][RES_STATS][RES_CALIBRATED].is_null(), "{out}");
         let first = out[RES_CALIBRATION_WARNINGS][0].as_str().unwrap();
@@ -1973,7 +2013,7 @@ mod tests {
         header.set_f64("EXPTIME", 500.0);
         let path = dir.path().join("hst_counts_with_exptime.fits");
         write_fits_mono(path.to_str().unwrap(), &disc_frame(), Some(&header)).unwrap();
-        let out = region_stats_cmd(path.to_str().unwrap().into(), vec![req("r4", circle(4.0))], None, None, None, None).await.unwrap();
+        let out = region_stats_cmd(path.to_str().unwrap().into(), vec![req("r4", circle(4.0))], None, None, None, None, None).await.unwrap();
         assert!(out[RES_PHOTCAL].is_object(), "{out}");
         assert!(out[RES_REGIONS][0][RES_STATS][RES_CALIBRATED]["flux_jy"].as_f64().is_some(), "{out}");
     }
@@ -1988,7 +2028,7 @@ mod tests {
             let path = dir.path().join(format!("{name}.fits"));
             write_fits_mono(path.to_str().unwrap(), &disc_frame(), Some(&header)).unwrap();
             let key = path.to_str().unwrap().to_string();
-            let out = region_stats_cmd(key.clone(), vec![req("r4", circle(4.0))], None, None, None, None).await.unwrap();
+            let out = region_stats_cmd(key.clone(), vec![req("r4", circle(4.0))], None, None, None, None, None).await.unwrap();
             assert!(out[RES_PHOTCAL].is_null(), "{name}: {out}");
             let warnings: Vec<&str> =
                 out[RES_CALIBRATION_WARNINGS].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
@@ -2053,7 +2093,7 @@ mod tests {
     async fn region_statistics_name_the_pixel_unit_and_the_unit_of_a_sum() {
         let dir = tempfile::tempdir().unwrap();
         let key = write_jwst_disc(dir.path(), "unit_disc.fits", &[]);
-        let out = region_stats_cmd(key, vec![req("c", circle(4.0))], None, None, None, None).await.unwrap();
+        let out = region_stats_cmd(key, vec![req("c", circle(4.0))], None, None, None, None, None).await.unwrap();
         assert_eq!(out["bunit"], "MJy/sr");
         assert_eq!(out["summed_unit"], "MJy/sr x pix");
     }
@@ -2066,14 +2106,14 @@ mod tests {
         header.set("BUNIT", "adu".into());
         write_fits_mono(path.to_str().unwrap(), &Array2::<f32>::from_elem((64, 64), 1.0), Some(&header)).unwrap();
         let key = path.to_str().unwrap().to_string();
-        let out = region_stats_cmd(key, vec![req("c", circle(4.0))], None, None, None, None).await.unwrap();
+        let out = region_stats_cmd(key, vec![req("c", circle(4.0))], None, None, None, None, None).await.unwrap();
         assert!(out[RES_PHOTCAL].is_null());
         assert_eq!(out["bunit"], "adu");
         assert_eq!(out["summed_unit"], "adu");
 
         let star = write_star_field(dir.path());
         let shape = RegionShape::Circle { x: STAR_X as f64, y: STAR_Y as f64, r: 4.0 };
-        let out = region_stats_cmd(star, vec![req("c", shape)], None, None, None, None).await.unwrap();
+        let out = region_stats_cmd(star, vec![req("c", shape)], None, None, None, None, None).await.unwrap();
         let obj = out.as_object().unwrap();
         assert!(obj.contains_key("bunit") && obj.contains_key("summed_unit"));
         assert!(out["bunit"].is_null());
@@ -2114,7 +2154,7 @@ mod tests {
     async fn the_unit_keys_change_no_other_key_of_the_region_results() {
         let dir = tempfile::tempdir().unwrap();
         let key = write_jwst_disc(dir.path(), "unit_disc.fits", &[]);
-        let out = region_stats_cmd(key, vec![req("c", circle(4.0))], None, None, None, None).await.unwrap();
+        let out = region_stats_cmd(key, vec![req("c", circle(4.0))], None, None, None, None, None).await.unwrap();
         let mut keys: Vec<&str> = out.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort_unstable();
         let mut expected = vec![

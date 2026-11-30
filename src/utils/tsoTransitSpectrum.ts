@@ -1,5 +1,5 @@
 import type { LightCurveDoc, LightCurveViewState } from "../shared/types/lightCurve";
-import type { TransitFitResult, TransitParameterName } from "../shared/types/transit";
+import type { TransitFitResult, TransitFittedParameter, TransitParameterName } from "../shared/types/transit";
 import type { TsoTransitBin, TsoTransitFitRequest, TsoTransitSpectrum } from "../shared/types/tsoTransit";
 import { parseDecimalText } from "./decimalText";
 import { formatSignificant } from "./formatSignificant";
@@ -14,6 +14,8 @@ export const FIT_COLOR = "#67e8f9";
 export const QUICK_SERIES_LABEL = "quick look, 1 - F_in / F_out";
 export const FIT_SERIES_LABEL = "model fit, (Rp/Rs)^2";
 export const BASELINE_NAMES = ["constant", "linear", "quadratic"] as const;
+export const WHITE_LIGHT_B_ON_BOUND_NOTE =
+  "b ended on its bound 0 in the white-light fit (a central transit): every bin is fitted with b fixed at 0";
 
 const MISSING_TEXT = "--";
 const DEPTH_DIGITS = 5;
@@ -23,6 +25,7 @@ const QUICK_DIGITS = 4;
 const DRAFT_TEXTS = ["periodText", "t0Text", "aRsText", "bText", "rpText", "u1Text", "u2Text"] as const;
 const ORBIT_ENTRIES: readonly TransitParameterName[] = ["t0", "rp", "a_rs", "b"];
 const LEFT_OUT_STATES: readonly PointState[] = ["flagged", "manual", "clipped"];
+const WHITE_LIGHT_ORIGIN_TEXT = "Values taken from the white-light fit.";
 
 export interface TransitDraft {
   periodText: string;
@@ -65,6 +68,11 @@ export interface WhiteLightValues {
   u1: number;
   u2: number;
   baselineOrder: 0 | 1 | 2;
+  note?: string;
+}
+
+function heldOnItsBound(parameter: TransitFittedParameter): boolean {
+  return parameter.name === "b" && parameter.value === 0;
 }
 
 function fittedBaselineOrder(order: number): 0 | 1 | 2 {
@@ -77,11 +85,14 @@ export function whiteLightValues(result: TransitFitResult | null): WhiteLightVal
   if (result === null || geometry === null || !result.converged) return null;
   const { period, t0, rp, a_rs, b, u1, u2 } = geometry;
   if (![period, t0, rp, a_rs, b, u1, u2].every(isFiniteNumber) || period <= 0) return null;
-  const orbitStoppedAtLimit = result.parameters.some(
-    (parameter) => ORBIT_ENTRIES.includes(parameter.name) && parameter.free && parameter.at_bound,
-  );
-  if (orbitStoppedAtLimit) return null;
-  return { periodDays: period, t0, aRs: a_rs, b, rp, u1, u2, baselineOrder: fittedBaselineOrder(result.baseline.order) };
+  const onBound = result.parameters.filter((parameter) => ORBIT_ENTRIES.includes(parameter.name) && parameter.free && parameter.at_bound);
+  if (onBound.some((parameter) => !heldOnItsBound(parameter))) return null;
+  const values: WhiteLightValues = { periodDays: period, t0, aRs: a_rs, b, rp, u1, u2, baselineOrder: fittedBaselineOrder(result.baseline.order) };
+  return onBound.length > 0 ? { ...values, note: WHITE_LIGHT_B_ON_BOUND_NOTE } : values;
+}
+
+export function whiteLightOriginText(values: WhiteLightValues | null): string {
+  return values?.note === undefined ? WHITE_LIGHT_ORIGIN_TEXT : `${WHITE_LIGHT_ORIGIN_TEXT} ${values.note}.`;
 }
 
 export function draftFromWhiteLight(values: WhiteLightValues, previous: TransitDraft): TransitDraft {

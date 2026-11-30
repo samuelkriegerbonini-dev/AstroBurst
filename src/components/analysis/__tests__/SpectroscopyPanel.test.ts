@@ -243,10 +243,10 @@ describe("SpectroscopyPanel spectral-only sections", () => {
 });
 
 describe("SpectroscopyPanel channel and SNR boxes", () => {
-  it("renders the range, continuum and SNR boxes as decimal text fields, none invalid before an edit", () => {
+  it("renders the range, continuum, SNR and M1/M2 weight threshold boxes as decimal text fields, none invalid before an edit", () => {
     const html = renderClickedPixel(null);
     expect(html).not.toContain('type="number"');
-    expect(html.match(/inputMode="decimal"/g)?.length).toBe(7);
+    expect(html.match(/inputMode="decimal"/g)?.length).toBe(8);
     expect(html).not.toContain("aria-invalid");
   });
 
@@ -600,6 +600,21 @@ describe("SpectroscopyPanel document-mode line measurement", () => {
     commitRangeStart(pass(props), 5);
     await (lineSection(pass(props)).onMeasure as () => Promise<void>)();
     expect(spectralMock.measure.mock.calls[0][2]).toMatchObject({ useErr: false, useDq: false, wavelengthFrame: "vacuum" });
+  });
+
+  it("sends the resolving power typed in the line section, none when the field is empty, and refuses one that is not positive", async () => {
+    const props = docProps();
+    await brushAndMeasure(props);
+    expect(spectralMock.measure.mock.calls[0][2]).toMatchObject({ resolvingPower: null });
+    const typeR = (text: string) => (lineSection(pass(props)).onResolvingPowerText as (v: string) => void)(text);
+    typeR("2700");
+    expect(lineSection(pass(props)).resolvingPowerText).toBe("2700");
+    await (lineSection(pass(props)).onMeasure as () => Promise<void>)();
+    expect(spectralMock.measure.mock.calls[1][2]).toMatchObject({ resolvingPower: 2700 });
+    typeR("0");
+    await (lineSection(pass(props)).onMeasure as () => Promise<void>)();
+    expect(spectralMock.measure).toHaveBeenCalledTimes(2);
+    expect(lineSection(pass(props)).error).toBe('resolving power R must be a positive number, got "0"');
   });
 
   it("drops a measurement of one frame when the other frame is chosen, and keeps it when the same frame is pressed again", async () => {
@@ -1197,6 +1212,102 @@ describe("SpectroscopyPanel moment and collapse error planes", () => {
   });
 });
 
+const POSITIVE_WEIGHTS_NOTE =
+  "M1 and M2 are weighted by the positive channels only (no noise threshold): noise in a range much wider than the line biases M2 high, about x1.2 at peak S/N 30 over +-5 sigma and x2.6 over +-12 sigma; narrow the range or set a weight threshold";
+
+describe("SpectroscopyPanel moment request and products", () => {
+  beforeEach(() => {
+    hooks.run.cells = [];
+    hooks.run.effects = [];
+    plotRun.cells = [];
+    cubeState.ramp = null;
+    spectrumState.region = null;
+    spectrumState.regionSource = null;
+    spectrumState.regionContinuum = null;
+    backend.moments.mockReset();
+  });
+
+  const restDims: CubeDims = { ...SPECTRAL_CUBE_DIMS, spectral_axis: { ...airAxis("wave"), rest_wavelength_um: 0.6563 } };
+  const lineList = (tree: ReactNode) => mustFind(tree, (p) => typeof p.onRedshiftChange === "function", "line list controls");
+  const momentConfigSent = () => backend.moments.mock.calls.at(-1)?.[2] as Record<string, unknown>;
+  const clipField = (tree: ReactNode) => mustFind(tree, (p) => p.name === "moment-weight-threshold", "M1/M2 weight threshold field");
+  const runMoments = (props: Props) => (mustFind(pass(props), (p) => p.label === "Moments", "Moments button").onClick as () => Promise<void>)();
+
+  function rangedProps(): Props {
+    const props = { ...cubeProps(restDims), onCubeResult: vi.fn() };
+    pass(props);
+    commitRangeStart(pass(props), 5);
+    return props;
+  }
+
+  it("sends the redshift of the line list to the moment maps, zero when none is set", async () => {
+    backend.moments.mockResolvedValue(momentResult());
+    const plain = rangedProps();
+    await runMoments(plain);
+    expect(momentConfigSent()).toMatchObject({ redshift: 0 });
+    spectrumViewStore.reset();
+    hooks.run.cells = [];
+    const props = rangedProps();
+    (lineList(pass(props)).onRedshiftChange as (z: number) => void)(0.5);
+    await runMoments(props);
+    expect(momentConfigSent()).toMatchObject({ redshift: 0.5 });
+  });
+
+  it("marks the moment maps stale when the redshift changes after the run", async () => {
+    backend.moments.mockResolvedValue(momentResult());
+    const props = rangedProps();
+    (lineList(pass(props)).onRedshiftChange as (z: number) => void)(0.5);
+    await runMoments(props);
+    expect(findProps(settledPanel(props), (_p, type) => type === StaleResultNote)).toBeNull();
+    (lineList(pass(props)).onRedshiftChange as (z: number) => void)(0.2);
+    expect(findProps(settledPanel(props), (_p, type) => type === StaleResultNote)).not.toBeNull();
+  });
+
+  it("names the source frame and the redshift of moment maps made at a redshift", async () => {
+    backend.moments.mockResolvedValue(momentResult({ redshift: 0.5, velocity_frame: "source", rest_um: 0.6563 }));
+    const props = rangedProps();
+    (lineList(pass(props)).onRedshiftChange as (z: number) => void)(0.5);
+    await runMoments(props);
+    const frame = mustFind(settledPanel(props), (p) => p["data-moment-frame"] !== undefined, "moment frame line");
+    expect(frame.children).toBe("M1 and M2 in the source frame: velocities relative to z = 0.5");
+  });
+
+  it("sends a M1/M2 weight threshold only when one is typed", async () => {
+    backend.moments.mockResolvedValue(momentResult());
+    const props = rangedProps();
+    await runMoments(props);
+    expect("weight_threshold_sigma" in momentConfigSent()).toBe(false);
+    (clipField(pass(props)).onChange as (text: string) => void)("2");
+    await runMoments(props);
+    expect(momentConfigSent()).toMatchObject({ weight_threshold_sigma: 2 });
+    (clipField(pass(props)).onChange as (text: string) => void)("-1");
+    const calls = backend.moments.mock.calls.length;
+    await runMoments(props);
+    expect(backend.moments.mock.calls.length).toBe(calls);
+  });
+
+  it("shows the definition of the M1 and M2 weights, with the M2 bias warning when no threshold was set", async () => {
+    backend.moments.mockResolvedValue(momentResult({ notes: ["other note", POSITIVE_WEIGHTS_NOTE], weight_threshold_sigma: null }));
+    const props = rangedProps();
+    await runMoments(props);
+    const weights = mustFind(settledPanel(props), (p) => p["data-moment-weights"] !== undefined, "moment weights line");
+    expect(weights.children).toBe(POSITIVE_WEIGHTS_NOTE);
+  });
+
+  it("offers the coverage map beside M0, M1 and M2 and publishes it like them", async () => {
+    const coverage = { png_path: "C:/out/cube_mcov_5-39.png", fits_path: "C:/out/cube_mcov_5-39.fits", previewUrl: "asset://cov.png" };
+    backend.moments.mockResolvedValue(momentResult({ coverage, n_partial_pixels: 2 }));
+    const props = rangedProps();
+    await runMoments(props);
+    const button = mustFind(settledPanel(props), (p) => p.children === "cov", "coverage button");
+    (button.onClick as () => void)();
+    const published = (props.onCubeResult as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(published).toMatchObject({ fitsPath: coverage.fits_path, previewUrl: coverage.previewUrl });
+    expect(String(published.label)).toMatch(/^Moment coverage/);
+    mustFind(settledPanel(props), (p, type) => type === OutputNote && p.path === coverage.fits_path, "coverage output note");
+  });
+});
+
 function fitResult(): LineFitResult {
   return {
     planes: { velocity: { png_path: "C:/out/fit.png", fits_path: "C:/out/fit.fits", previewUrl: "asset://fit.png" } },
@@ -1368,17 +1479,31 @@ describe("SpectroscopyPanel result validity", () => {
     expect(props.onCubeResult).not.toHaveBeenCalled();
   });
 
-  it.each(["Collapse Mean", "Collapse Median", "Collapse range"])("includes physical zeros by default and invalidates %s when the policy changes", async (label) => {
+  it.each(["Collapse Mean", "Collapse Median", "Collapse range"])("uses the automatic zero rule by default and invalidates %s when the policy changes", async (label) => {
     backend.collapseRange.mockResolvedValue(collapseResult({ previewUrl: "asset://collapse.png" }));
     const props = { ...prepared(), onInvalidateCubeResult: vi.fn() };
     await clickCalculation(pass(props), label);
-    expect(backend.collapseRange.mock.calls.at(-1)?.[5]).toBe("include_physical_zeros");
+    expect(backend.collapseRange.mock.calls.at(-1)?.[5]).toBe("auto");
     const select = mustFind(pass(props), (p) => p["aria-label"] === "Collapse zero handling", "zero policy");
+    const options = allProps(select.children as ReactNode, (_p, type) => type === "option").map((p) => p.value);
+    expect(options).toEqual(["auto", "include_physical_zeros", "exclude_zero_padding"]);
     (select.onChange as (e: unknown) => void)({ target: { value: "exclude_zero_padding" } });
     settledPanel(props);
     expect(props.onInvalidateCubeResult).toHaveBeenCalledWith(["C:/out/c.fits"]);
     await clickCalculation(pass(props), label);
     expect(backend.collapseRange.mock.calls.at(-1)?.[5]).toBe("exclude_zero_padding");
+  });
+
+  it.each([
+    ["Collapse Mean", "full-collapse"],
+    ["Collapse range", "range-collapse"],
+  ])("names the zero rule applied by %s and the samples it left out", async (label, key) => {
+    const zeroRule = { requested: "auto" as const, applied: "padding" as const, zeros_left_out: 96, nonfinite_left_out: 4 };
+    backend.collapseRange.mockResolvedValue(collapseResult({ previewUrl: "asset://collapse.png", zero_policy: "exclude_zero_padding", zero_rule: zeroRule }));
+    const props = prepared();
+    await clickCalculation(pass(props), label);
+    const line = mustFind(settledPanel(props), (p) => p["data-zero-rule"] === key, "zero rule line");
+    expect(line.children).toBe("Zero rule: padding (auto), 96 exact-zero samples left out, 4 non-finite samples left out");
   });
 
   it.each(["Collapse Mean", "Collapse range"])("rejects a pending %s after changing zero handling", async (label) => {

@@ -12,45 +12,56 @@ import { regionPointToScreen } from "../regionCoords";
 
 describe("star overlay mapping", () => {
   it("letterboxes the image inside the canvas", () => {
-    expect(fitImageToCanvas(200, 200, 100, 50)).toEqual({ scale: 2, ox: 0, oy: 50 });
+    expect(fitImageToCanvas(200, 200, 100, 50, "bottom-up")).toMatchObject({ scale: 2, ox: 0, oy: 50 });
   });
 
-  it("draws a star centroid at the pixel centre, not at its top-left edge", () => {
-    const fit = fitImageToCanvas(200, 100, 100, 50);
+  it("draws a star centroid at the pixel centre, counting rows up from the bottom of a standard image", () => {
+    const fit = fitImageToCanvas(200, 100, 100, 50, "bottom-up");
+    expect(imagePointToCanvas(0, 0, fit)).toEqual({ x: 1, y: 99 });
+    expect(imagePointToCanvas(10, 20, fit)).toEqual({ x: 21, y: 59 });
+  });
+
+  it("keeps the 0.9.x placement, row 0 at the top, for a ROWORDER = 'TOP-DOWN' file", () => {
+    const fit = fitImageToCanvas(200, 100, 100, 50, "top-down");
     expect(imagePointToCanvas(0, 0, fit)).toEqual({ x: 1, y: 1 });
     expect(imagePointToCanvas(10, 20, fit)).toEqual({ x: 21, y: 41 });
   });
 
   it("draws a 1-based FITS annotation at the centre of the same pixel as a 0-based star", () => {
-    const fit = fitImageToCanvas(200, 100, 100, 50);
-    expect(fitsPixelToCanvas(1, 1, fit)).toEqual(imagePointToCanvas(0, 0, fit));
-    expect(fitsPixelToCanvas(11, 21, fit)).toEqual({ x: 21, y: 41 });
+    for (const rowOrder of ["bottom-up", "top-down"] as const) {
+      const fit = fitImageToCanvas(200, 100, 100, 50, rowOrder);
+      expect(fitsPixelToCanvas(1, 1, fit)).toEqual(imagePointToCanvas(0, 0, fit));
+      expect(fitsPixelToCanvas(11, 21, fit)).toEqual(imagePointToCanvas(10, 20, fit));
+    }
   });
 
-  it("agrees with the region overlay mapping for an unzoomed full view", () => {
-    const fit = fitImageToCanvas(400, 200, 400, 200);
-    const star = imagePointToCanvas(123, 45, fit);
-    const region = regionPointToScreen(
-      { x: 123, y: 45 },
-      { transform: { scale: 1, x: 0, y: 0 }, renderW: 400, renderH: 200, fitsW: 400, fitsH: 200 },
-    );
-    expect(star.x).toBeCloseTo(region.x, 9);
-    expect(star.y).toBeCloseTo(region.y, 9);
+  it("agrees with the region overlay mapping for an unzoomed full view, in both row orders", () => {
+    for (const rowOrder of ["bottom-up", "top-down"] as const) {
+      const fit = fitImageToCanvas(400, 200, 400, 200, rowOrder);
+      const star = imagePointToCanvas(123, 45, fit);
+      const region = regionPointToScreen(
+        { x: 123, y: 45 },
+        { transform: { scale: 1, x: 0, y: 0 }, renderW: 400, renderH: 200, fitsW: 400, fitsH: 200, rowOrder },
+      );
+      expect(star.x).toBeCloseTo(region.x, 9);
+      expect(star.y).toBeCloseTo(region.y, 9);
+    }
   });
 
   it("guards against unknown image dimensions", () => {
-    const fit = fitImageToCanvas(100, 100, 0, 0);
+    const fit = fitImageToCanvas(100, 100, 0, 0, "bottom-up");
     expect(Number.isFinite(fit.scale)).toBe(true);
+    expect(Number.isFinite(imagePointToCanvas(0, 0, fit).y)).toBe(true);
   });
 });
 
 describe("star overlay on a downsampled composite texture", () => {
   it("maps a star of a full-resolution composite onto the texture within half a texture pixel", () => {
-    const fit = fitImageToCanvas(2048, 683, 3000, 1000);
+    const fit = fitImageToCanvas(2048, 683, 3000, 1000, "bottom-up");
     for (const [x, y] of [[0, 0], [2999, 999], [1500, 500]]) {
       const p = imagePointToCanvas(x, y, fit);
       expect(Math.abs(p.x - ((x + 0.5) * 2048) / 3000)).toBeLessThan(0.5);
-      expect(Math.abs(p.y - ((y + 0.5) * 683) / 1000)).toBeLessThan(0.5);
+      expect(Math.abs(p.y - ((1000 - y - 0.5) * 683) / 1000)).toBeLessThan(0.5);
     }
   });
 });

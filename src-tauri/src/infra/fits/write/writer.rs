@@ -18,6 +18,8 @@ const WCS_PREFIXES: &[&str] = &[
     "CRPIX", "CRVAL", "CDELT", "CTYPE", "CUNIT", "CROTA",
     "CD1_1", "CD1_2", "CD2_1", "CD2_2",
     "PC1_1", "PC1_2", "PC2_1", "PC2_2",
+    "PC001001", "PC001002", "PC002001", "PC002002",
+    "CD001001", "CD001002", "CD002001", "CD002002",
     "LONPOLE", "LATPOLE", "RADESYS", "EQUINOX", "EPOCH",
     "A_ORDER", "B_ORDER", "AP_ORDER", "BP_ORDER",
     "A_", "B_", "AP_", "BP_",
@@ -316,7 +318,7 @@ fn fits_literal_text(value: &str, allow_zero_padding: bool) -> Option<String> {
         return None;
     }
     if text.len() <= CARD_LEN - VALUE_START {
-        return Some(text.to_string());
+        return Some(text.to_ascii_uppercase());
     }
     let v: f64 = text.replace(['D', 'd'], "E").parse().ok()?;
     v.is_finite().then(|| format!("{v:E}"))
@@ -1535,6 +1537,89 @@ pub fn write_mef_images(
     write_mef_with_tables(path, primary_header, hdus, &[])
 }
 
+pub fn write_fits_mono_with_extensions(
+    path: &str,
+    data: &Array2<f32>,
+    header: Option<&HduHeader>,
+    extensions: &[ImageHdu],
+) -> Result<()> {
+    for hdu in extensions {
+        image_layout(&hdu.data).with_context(|| format!("{} extension", hdu.extname))?;
+    }
+    let (rows, cols) = data.dim();
+    write_replacing(path, |writer| {
+        let mut bytes = 0;
+        bytes += write_header_card(writer, "SIMPLE", "T", "FITS standard")?;
+        bytes += write_header_card(writer, "BITPIX", "-32", "32-bit float")?;
+        bytes += write_header_card(writer, "NAXIS", "2", "2D image")?;
+        bytes += write_header_card(writer, "NAXIS1", &cols.to_string(), "width")?;
+        bytes += write_header_card(writer, "NAXIS2", &rows.to_string(), "height")?;
+        bytes += write_header_card(writer, "EXTEND", "T", "")?;
+        bytes += write_header_card(writer, "BZERO", &format!("{:.10E}", 0.0), "")?;
+        bytes += write_header_card(writer, "BSCALE", &format!("{:.10E}", 1.0), "")?;
+        if let Some(hdr) = header {
+            bytes += write_extra_header_cards(writer, hdr, is_layout_card)?;
+        }
+        bytes += write_provenance(writer, header)?;
+        write_header_end(writer, bytes)?;
+        let data_bytes = write_array_with_bitpix(writer, data, -32, 0.0, 1.0)?;
+        pad_to_block(writer, data_bytes, 0u8)?;
+        for hdu in extensions {
+            write_image_extension(writer, hdu)?;
+        }
+        Ok(())
+    })
+}
+
+pub fn write_fits_rgb_with_extensions(
+    path: &str,
+    r: &Array2<f32>,
+    g: &Array2<f32>,
+    b: &Array2<f32>,
+    header: Option<&HduHeader>,
+    extensions: &[ImageHdu],
+) -> Result<()> {
+    let (rows, cols) = r.dim();
+    if g.dim() != (rows, cols) || b.dim() != (rows, cols) {
+        bail!(
+            "RGB channel dimension mismatch: R={}x{}, G={}x{}, B={}x{}",
+            cols, rows, g.dim().1, g.dim().0, b.dim().1, b.dim().0
+        );
+    }
+    for hdu in extensions {
+        image_layout(&hdu.data).with_context(|| format!("{} extension", hdu.extname))?;
+    }
+    write_replacing(path, |writer| {
+        let mut bytes = 0;
+        bytes += write_header_card(writer, "SIMPLE", "T", "FITS standard")?;
+        bytes += write_header_card(writer, "BITPIX", "-32", "32-bit float")?;
+        bytes += write_header_card(writer, "NAXIS", "3", "3D RGB cube")?;
+        bytes += write_header_card(writer, "NAXIS1", &cols.to_string(), "width")?;
+        bytes += write_header_card(writer, "NAXIS2", &rows.to_string(), "height")?;
+        bytes += write_header_card(writer, "NAXIS3", "3", "RGB channels")?;
+        bytes += write_header_card(writer, "EXTEND", "T", "")?;
+        bytes += write_string_header_card(writer, "CTYPE3", RGB_AXIS_TYPE)?;
+        bytes += write_header_card(writer, "BZERO", &format!("{:.10E}", 0.0), "")?;
+        bytes += write_header_card(writer, "BSCALE", &format!("{:.10E}", 1.0), "")?;
+        if let Some(hdr) = header {
+            bytes += write_extra_header_cards(writer, hdr, |key| is_layout_card(key) || key == "CTYPE3")?;
+        }
+        bytes += write_provenance(writer, header)?;
+        write_header_end(writer, bytes)?;
+        let mut data_bytes = 0;
+        for channel in [r, g, b] {
+            let owned = channel.as_standard_layout();
+            let slice = owned.as_slice().context("Channel not contiguous")?;
+            data_bytes += write_slice_with_bitpix(writer, slice, -32, 0.0, 1.0)?;
+        }
+        pad_to_block(writer, data_bytes, 0u8)?;
+        for hdu in extensions {
+            write_image_extension(writer, hdu)?;
+        }
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1587,6 +1672,21 @@ mod tests {
         let metadata_only = filter_header(&header, false, true).unwrap();
         assert!(metadata_only.get("SIPMXERR").is_none() && metadata_only.get("SIPIVERR").is_none(), "{:?}", metadata_only.cards);
         assert!(metadata_only.get("OBJECT").is_some());
+    }
+
+    #[test]
+    fn old_style_matrix_cards_are_wcs_cards_so_a_geometry_or_solve_export_never_keeps_them_as_metadata() {
+        let old_style = ["PC001001", "PC001002", "PC002001", "PC002002", "CD001001", "CD001002", "CD002001", "CD002002"];
+        let not_wcs: Vec<&str> = old_style.iter().copied().filter(|key| !is_wcs_card(key)).collect();
+        assert!(not_wcs.is_empty(), "old-style matrix cards not recognised as WCS cards: {not_wcs:?}");
+        for key in ["PCOUNT", "PC00", "CD00", "CDATE", "OBJECT"] {
+            assert!(!is_wcs_card(key), "{key} is not a WCS card");
+        }
+        let header = mk_header(&[("CTYPE1", "RA---TAN"), ("CD1_1", "-1e-4"), ("PC001001", "-1."), ("CD002002", "1e-4"), ("OBJECT", "M16")]);
+        let metadata_only = filter_header(&header, false, true).unwrap();
+        assert_eq!(metadata_only.cards, vec![("OBJECT".to_string(), "M16".to_string())]);
+        let wcs_only = filter_header(&header, true, false).unwrap();
+        assert!(wcs_only.get("PC001001").is_some() && wcs_only.get("CD002002").is_some() && wcs_only.get("OBJECT").is_none(), "{:?}", wcs_only.cards);
     }
 
     #[test]
@@ -2550,10 +2650,39 @@ mod tests {
             assert_eq!(card.as_bytes()[10], b'\'', "{text:?} must be written as a string: {card:?}");
             assert_eq!(reparsed(&[("PROGRAM", text)]).get("PROGRAM"), Some(text));
         }
-        for text in ["1.234D-05", "0.5", "-3", "+7", "0", "5.", ".25", "1E5", "6.02e23", "T", "F"] {
+        for text in ["1.234D-05", "0.5", "-3", "+7", "0", "5.", ".25", "1E5", "6.02E23", "T", "F"] {
             let card = card_of("EXPTIME", text);
             assert_ne!(card.as_bytes()[10], b'\'', "{text:?} must stay numeric: {card:?}");
             assert_eq!(&card[30 - text.len()..30], text, "{card:?}");
+        }
+    }
+
+    #[test]
+    fn copied_numbers_are_written_with_an_upper_case_exponent_letter_and_unchanged_digits() {
+        let cases = [
+            ("1.5e-5", "1.5E-5"),
+            ("-6.02e+23", "-6.02E+23"),
+            ("2.5d-07", "2.5D-07"),
+            ("1.5E-5", "1.5E-5"),
+            ("1.5D-5", "1.5D-5"),
+            ("42", "42"),
+            ("-010.00", "-010.00"),
+        ];
+        for (source, expected) in cases {
+            let mut typed = mk_header(&[("EXPTIME", source), ("HIERARCH ESO DET DIT", source)]);
+            typed.string_keys = Some(Default::default());
+            for header in [mk_header(&[("EXPTIME", source), ("HIERARCH ESO DET DIT", source)]), typed] {
+                let mut card = Vec::new();
+                push_source_card(&mut card, "EXPTIME", source, &header);
+                let card = String::from_utf8(card).unwrap();
+                if source == "-010.00" && header.string_keys.is_none() {
+                    continue;
+                }
+                assert_eq!(card, format!("EXPTIME = {expected:>20}{:50}", ""), "{source:?}");
+                let mut hierarch = Vec::new();
+                push_source_card(&mut hierarch, "HIERARCH ESO DET DIT", source, &header);
+                assert_eq!(String::from_utf8(hierarch).unwrap(), format!("{:<80}", format!("HIERARCH ESO DET DIT = {expected}")), "{source:?}");
+            }
         }
     }
 

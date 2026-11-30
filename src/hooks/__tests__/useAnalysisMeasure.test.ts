@@ -5,7 +5,7 @@ import { useAnalysisMeasure } from "../useAnalysisMeasure";
 const P = "C:/data/l2_r.fits";
 
 const view = vi.hoisted(() => ({
-  file: { path: "C:/data/l2_r.fits", reloads: 0 },
+  file: { path: "C:/data/l2_r.fits", reloads: 0 } as { path: string; reloads: number; result?: { header: Record<string, string> } },
   target: { path: "C:/data/l2_r.fits", composite: false, rgbPath: null, dimensions: [512, 512] },
 }));
 
@@ -38,5 +38,12 @@ describe("useAnalysisMeasure", () => {
 
   it("keeps the key while nothing was read again", () => {
     expect(read()).toBe(read());
+  });
+
+  it("carries the row order of the selected file: bottom-up for a standard FITS file, top-down for ROWORDER = 'TOP-DOWN'", () => {
+    const rowOrder = () => (hooks.render(useAnalysisMeasure as never, undefined) as { rowOrder: string }).rowOrder;
+    expect(rowOrder()).toBe("bottom-up");
+    view.file = { ...view.file, result: { header: { ROWORDER: "TOP-DOWN" } } };
+    expect(rowOrder()).toBe("top-down");
   });
 });

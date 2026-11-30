@@ -4,7 +4,7 @@ use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::core::imaging::region::RegionShape;
-use crate::core::imaging::stats::is_valid_pixel;
+use crate::core::imaging::stats::{zero_decision_for_plane, ZeroDecision, ZeroOutcome, ZeroRule};
 use crate::core::imaging::wavelet::k_sigma_noise;
 use crate::math::median::exact_median_mut;
 
@@ -35,25 +35,35 @@ pub struct ChannelStatistics {
     pub nan_count: u64,
     pub padding: u64,
     pub excluded: u64,
+    pub zero_rule: ZeroOutcome,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 struct PixelTally {
     total: u64,
     nan_count: u64,
     padding: u64,
     excluded: u64,
+    zero: ZeroDecision,
 }
 
 impl PixelTally {
+    fn new(total: u64, zero: ZeroDecision) -> Self {
+        Self { total, nan_count: 0, padding: 0, excluded: 0, zero }
+    }
+
     fn take(&mut self, v: f32, values: &mut Vec<f32>) {
-        if is_valid_pixel(v) {
-            values.push(v);
-        } else if v.is_finite() {
+        if !v.is_finite() {
+            self.nan_count += 1;
+        } else if self.zero.applied.leaves_out(v) {
             self.padding += 1;
         } else {
-            self.nan_count += 1;
+            values.push(v);
         }
+    }
+
+    fn zero_outcome(&self) -> ZeroOutcome {
+        self.zero.outcome(self.padding, self.nan_count)
     }
 }
 
@@ -109,6 +119,7 @@ impl ChannelStatistics {
             nan_count: tally.nan_count,
             padding: tally.padding,
             excluded: tally.excluded,
+            zero_rule: tally.zero_outcome(),
         }
     }
 }
@@ -156,11 +167,40 @@ fn biweight_midvariance(values: &[f32], median: f64, mad: f64) -> f64 {
 }
 
 pub fn statistics_from_finite(values: Vec<f32>, total: u64, nan_count: u64, excluded: u64) -> ChannelStatistics {
-    statistics_from_tally(values, PixelTally { total, nan_count, padding: 0, excluded })
+    let tally = PixelTally { nan_count, excluded, ..PixelTally::new(total, ZeroDecision::forced(ZeroRule::Data)) };
+    statistics_from_tally(values, tally)
+}
+
+pub fn statistics_of_selection(
+    plane: &Array2<f32>,
+    requested: ZeroRule,
+    finite: Vec<f32>,
+    nonfinite: u64,
+) -> (ChannelStatistics, Vec<f32>) {
+    let zero = zero_decision_for_plane(requested, plane.iter().copied());
+    let mut tally = PixelTally { nan_count: nonfinite, ..PixelTally::new(finite.len() as u64 + nonfinite, zero) };
+    let mut kept = Vec::with_capacity(finite.len());
+    for v in finite {
+        tally.take(v, &mut kept);
+    }
+    (statistics_from_tally(kept.clone(), tally), kept)
+}
+
+pub fn empty_selection_reason(stats: &ChannelStatistics) -> Option<String> {
+    (stats.count == 0).then(|| {
+        format!(
+            "no usable pixel in the selection: {} non-finite, {} excluded, {} exact zeros left out as padding (zero rule {}, requested {})",
+            stats.nan_count,
+            stats.excluded,
+            stats.padding,
+            stats.zero_rule.applied.name(),
+            stats.zero_rule.requested.name()
+        )
+    })
 }
 
 fn statistics_from_tally(mut values: Vec<f32>, tally: PixelTally) -> ChannelStatistics {
-    let PixelTally { total, nan_count, padding, excluded } = tally;
+    let PixelTally { total, nan_count, padding, excluded, .. } = tally;
     let count = values.len() as u64;
     if count == 0 {
         return ChannelStatistics::empty(tally);
@@ -210,12 +250,13 @@ fn statistics_from_tally(mut values: Vec<f32>, tally: PixelTally) -> ChannelStat
         nan_count,
         padding,
         excluded,
+        zero_rule: tally.zero_outcome(),
     }
 }
 
-fn collect_valid(data: &Array2<f32>, excluded: Option<&Array2<u8>>) -> (Vec<f32>, PixelTally) {
+fn collect_valid(data: &Array2<f32>, excluded: Option<&Array2<u8>>, zero: ZeroDecision) -> (Vec<f32>, PixelTally) {
     let mut values = Vec::with_capacity(data.len());
-    let mut tally = PixelTally { total: data.len() as u64, ..PixelTally::default() };
+    let mut tally = PixelTally::new(data.len() as u64, zero);
     match excluded {
         Some(mask) if mask.dim() == data.dim() => {
             for (&v, &m) in data.iter().zip(mask.iter()) {
@@ -236,7 +277,12 @@ fn collect_valid(data: &Array2<f32>, excluded: Option<&Array2<u8>>) -> (Vec<f32>
 }
 
 pub fn exact_statistics(data: &Array2<f32>, excluded: Option<&Array2<u8>>) -> ChannelStatistics {
-    let (values, tally) = collect_valid(data, excluded);
+    exact_statistics_with_zero_rule(data, excluded, ZeroRule::Auto)
+}
+
+pub fn exact_statistics_with_zero_rule(data: &Array2<f32>, excluded: Option<&Array2<u8>>, requested: ZeroRule) -> ChannelStatistics {
+    let zero = zero_decision_for_plane(requested, data.iter().copied());
+    let (values, tally) = collect_valid(data, excluded, zero);
     statistics_from_tally(values, tally)
 }
 
@@ -245,12 +291,22 @@ pub fn statistics_for_region(
     shape: &RegionShape,
     excluded: Option<&Array2<u8>>,
 ) -> Result<ChannelStatistics> {
+    statistics_for_region_with_zero_rule(data, shape, excluded, ZeroRule::Auto)
+}
+
+pub fn statistics_for_region_with_zero_rule(
+    data: &Array2<f32>,
+    shape: &RegionShape,
+    excluded: Option<&Array2<u8>>,
+    requested: ZeroRule,
+) -> Result<ChannelStatistics> {
     shape.validate()?;
     let mv = shape.masked_values(data, excluded);
     if mv.n_inside == 0 {
         bail!("{} region covers no image pixels", shape.kind());
     }
-    let mut tally = PixelTally { total: mv.n_inside, nan_count: mv.n_nan, padding: 0, excluded: mv.n_excluded };
+    let zero = zero_decision_for_plane(requested, data.iter().copied());
+    let mut tally = PixelTally { nan_count: mv.n_nan, excluded: mv.n_excluded, ..PixelTally::new(mv.n_inside, zero) };
     let mut values = Vec::with_capacity(mv.values.len());
     for v in mv.values {
         tally.take(v, &mut values);
@@ -258,7 +314,7 @@ pub fn statistics_for_region(
     Ok(statistics_from_tally(values, tally))
 }
 
-pub fn data_range(data: &Array2<f32>) -> (f64, f64) {
+pub fn data_range(data: &Array2<f32>, zero_rule: ZeroRule) -> (f64, f64) {
     let contiguous: Vec<f32>;
     let values: &[f32] = match data.as_slice() {
         Some(s) => s,
@@ -271,7 +327,7 @@ pub fn data_range(data: &Array2<f32>) -> (f64, f64) {
         values,
         (f64::INFINITY, f64::NEG_INFINITY),
         |(lo, hi), v| {
-            if is_valid_pixel(v) {
+            if v.is_finite() && !zero_rule.leaves_out(v) {
                 let vf = v as f64;
                 (lo.min(vf), hi.max(vf))
             } else {
@@ -420,6 +476,60 @@ mod tests {
         n as f64 * num / (den * den)
     }
 
+    use crate::core::imaging::stats::zero_rule_fixture::{assert_close, case};
+
+    #[test]
+    fn zero_rule_auto_keeps_the_zeros_of_a_poisson_count_image_in_the_statistics_tool() {
+        let counts = case("poisson_counts");
+        let want = counts.expected("whole", "auto");
+        let s = exact_statistics(&counts.image, None);
+        assert_eq!((s.count, s.padding, s.total), (want.count, want.zeros_left_out, want.pixels), "whole image: zeros of a count image are data");
+        assert_close("whole mean", s.mean, want.mean);
+        assert_eq!(s.median, want.median, "whole median");
+        assert_close("whole sum", s.sum, want.sum);
+
+        let want = counts.expected("region", "auto");
+        let s = statistics_for_region(&counts.image, &counts.circle(), None).unwrap();
+        assert_eq!((s.count, s.padding, s.total), (want.count, want.zeros_left_out, want.pixels), "circle: zeros of a count image are data");
+        assert_close("circle mean", s.mean, want.mean);
+        assert_eq!(s.median, want.median, "circle median");
+    }
+
+    #[test]
+    fn zero_rule_auto_leaves_out_the_zero_border_of_a_float_mosaic_in_the_statistics_tool() {
+        let mosaic = case("zero_border_mosaic");
+        for (selection, s) in [
+            ("whole", exact_statistics(&mosaic.image, None)),
+            ("region", statistics_for_region(&mosaic.image, &mosaic.circle(), None).unwrap()),
+        ] {
+            let want = mosaic.expected(selection, "auto");
+            assert_eq!((s.count, s.padding, s.total), (want.count, want.zeros_left_out, want.pixels), "{selection}");
+            assert_close(selection, s.mean, want.mean);
+            assert_eq!(s.median, want.median, "{selection} median");
+        }
+    }
+
+    #[test]
+    fn zero_rule_auto_keeps_the_zeros_of_a_float_image_whose_values_are_all_integers() {
+        let data = arr(1, 6, vec![0.0, 1.0, 2.0, 0.0, 3.0, f32::NAN]);
+        let s = exact_statistics(&data, None);
+        assert_eq!((s.count, s.padding, s.nan_count), (5, 0, 1));
+        assert!((s.mean - 6.0 / 5.0).abs() < 1e-12, "mean {}", s.mean);
+        assert_eq!(s.median, 1.0);
+        assert_eq!((s.min, s.max), (0.0, 3.0));
+    }
+
+    #[test]
+    fn zero_rule_a_selection_of_only_nan_or_only_padding_has_no_usable_pixel() {
+        let mosaic = case("zero_border_mosaic");
+        let inside_border = RegionShape::Circle { x: 2.0, y: 12.0, r: 2.0 };
+        let s = statistics_for_region(&mosaic.image, &inside_border, None).unwrap();
+        assert_eq!((s.count, s.padding, s.nan_count, s.total), (0, 13, 0, 13));
+        let nan = Array2::from_elem((4, 4), f32::NAN);
+        let s = statistics_for_region(&nan, &RegionShape::Circle { x: 2.0, y: 2.0, r: 1.0 }, None).unwrap();
+        assert_eq!((s.count, s.padding, s.nan_count, s.total), (0, 0, 5, 5));
+    }
+
     #[test]
     fn exact_statistics_on_hand_built_vector_includes_tiny_and_ignores_nan() {
         let data = arr(2, 3, vec![1.0, 2.0, 3.0, 4.0, 100.0, f32::NAN]);
@@ -467,7 +577,7 @@ mod tests {
         let mut mask = Array2::<u8>::zeros((2, 4));
         mask[[0, 1]] = 1;
         mask[[1, 3]] = 1;
-        let s = exact_statistics(&data, Some(&mask));
+        let s = exact_statistics_with_zero_rule(&data, Some(&mask), ZeroRule::Padding);
         assert_eq!(s.count, 2);
         assert_eq!(s.padding, 2);
         assert_eq!(s.nan_count, 2);
@@ -476,6 +586,56 @@ mod tests {
         assert_eq!(s.min, -1.0);
         assert_eq!(s.max, 4.0);
         assert_eq!(s.median, 1.5);
+        let auto = exact_statistics(&data, Some(&mask));
+        assert_eq!((auto.count, auto.padding, auto.nan_count, auto.excluded), (4, 0, 2, 2));
+        assert_eq!(auto.count + auto.padding + auto.nan_count + auto.excluded, auto.total);
+    }
+
+    #[test]
+    fn zero_rule_forced_rule_overrides_the_automatic_choice_and_is_reported() {
+        for (name, forced, other) in [("poisson_counts", ZeroRule::Padding, "padding"), ("zero_border_mosaic", ZeroRule::Data, "data")] {
+            let golden = case(name);
+            let auto = exact_statistics(&golden.image, None);
+            assert_eq!(auto.zero_rule.requested, ZeroRule::Auto);
+            assert_eq!(auto.zero_rule.applied.name(), golden.auto_applied, "{name}");
+            for (selection, s) in [
+                ("whole", exact_statistics_with_zero_rule(&golden.image, None, forced)),
+                ("region", statistics_for_region_with_zero_rule(&golden.image, &golden.circle(), None, forced).unwrap()),
+            ] {
+                let want = golden.expected(selection, other);
+                assert_eq!((s.count, s.padding), (want.count, want.zeros_left_out), "{name} {selection} forced {other}");
+                assert_close(&format!("{name} {selection} mean"), s.mean, want.mean);
+                assert_eq!(s.median, want.median, "{name} {selection} median");
+                assert_eq!(
+                    s.zero_rule,
+                    ZeroOutcome { requested: forced, applied: forced, zeros_left_out: want.zeros_left_out, nonfinite_left_out: 0 }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn zero_rule_is_decided_once_per_plane_and_not_per_selection() {
+        let mosaic = case("zero_border_mosaic");
+        let inside_border = RegionShape::Circle { x: 2.0, y: 12.0, r: 2.0 };
+        let s = statistics_for_region(&mosaic.image, &inside_border, None).unwrap();
+        assert_eq!(s.zero_rule.applied, ZeroRule::Padding, "the selection holds only zeros, the plane is a float mosaic");
+        assert_eq!((s.count, s.padding), (0, 13));
+        let reason = empty_selection_reason(&s).expect("an empty selection gives its reason");
+        assert!(reason.contains("13 exact zeros left out as padding (zero rule padding, requested auto)"), "{reason}");
+        assert!(empty_selection_reason(&exact_statistics(&mosaic.image, None)).is_none());
+    }
+
+    #[test]
+    fn statistics_of_selection_applies_the_rule_of_the_plane_to_the_selected_finite_values() {
+        let mosaic = case("zero_border_mosaic");
+        let want = mosaic.expected("whole", "auto");
+        let finite: Vec<f32> = mosaic.image.iter().copied().collect();
+        let (s, kept) = statistics_of_selection(&mosaic.image, ZeroRule::Auto, finite, 3);
+        assert_eq!((s.count, kept.len() as u64, s.padding, s.nan_count), (want.count, want.count, want.zeros_left_out, 3));
+        assert_eq!(s.total, want.pixels + 3);
+        assert_close("mean", s.mean, want.mean);
+        assert_eq!(s.zero_rule.nonfinite_left_out, 3);
     }
 
     #[test]
@@ -562,7 +722,7 @@ mod tests {
         let n = 600_000usize;
         let values: Vec<f32> = (0..n).map(|i| ((i * 7919) % 1000) as f32 - 500.0).collect();
         let data = arr(600, 1000, values.clone());
-        let s = exact_statistics(&data, None);
+        let s = exact_statistics_with_zero_rule(&data, None, ZeroRule::Padding);
         let valid: Vec<f32> = values.iter().copied().filter(|&v| v != 0.0).collect();
         let m = valid.len();
         let sum: f64 = valid.iter().map(|&v| v as f64).sum();
@@ -608,7 +768,7 @@ mod tests {
         data[[5, 4]] = 0.0;
         data[[5, 5]] = f32::NAN;
         let shape = RegionShape::Box { x: 5.0, y: 5.0, width: 3.0, height: 3.0, angle: 0.0 };
-        let s = statistics_for_region(&data, &shape, None).unwrap();
+        let s = statistics_for_region_with_zero_rule(&data, &shape, None, ZeroRule::Padding).unwrap();
         assert_eq!(s.total, 9);
         assert_eq!(s.nan_count, 1);
         assert_eq!(s.padding, 2);
@@ -616,12 +776,17 @@ mod tests {
         assert_eq!(s.count + s.padding + s.nan_count + s.excluded, s.total);
         assert_eq!(s.min, -27.0);
         assert_eq!(s.max, -2.0);
+        let auto = statistics_for_region(&data, &shape, None).unwrap();
+        assert_eq!((auto.count, auto.padding, auto.min, auto.max), (8, 0, -27.0, 0.0));
 
         let blank = Array2::<f32>::zeros((8, 8));
-        let empty = statistics_for_region(&blank, &RegionShape::Circle { x: 4.0, y: 4.0, r: 1.0 }, None).unwrap();
+        let circle = RegionShape::Circle { x: 4.0, y: 4.0, r: 1.0 };
+        let empty = statistics_for_region_with_zero_rule(&blank, &circle, None, ZeroRule::Padding).unwrap();
         assert_eq!(empty.count, 0);
         assert_eq!(empty.padding, 5);
         assert_eq!(empty.fraction, 0.0);
+        let measured_zeros = statistics_for_region(&blank, &circle, None).unwrap();
+        assert_eq!((measured_zeros.count, measured_zeros.padding, measured_zeros.mean), (5, 0, 0.0));
     }
 
     #[test]
@@ -638,13 +803,15 @@ mod tests {
     #[test]
     fn data_range_ignores_non_finite_and_padding_and_keeps_negatives() {
         let data = arr(1, 5, vec![-2.5, f32::NAN, 0.0, 7.5, f32::INFINITY]);
-        assert_eq!(data_range(&data), (-2.5, 7.5));
+        assert_eq!(data_range(&data, ZeroRule::Padding), (-2.5, 7.5));
         let padded = arr(1, 5, vec![0.0, 3.0, 0.0, 7.5, -0.0]);
-        assert_eq!(data_range(&padded), (3.0, 7.5));
+        assert_eq!(data_range(&padded, ZeroRule::Padding), (3.0, 7.5));
+        assert_eq!(data_range(&padded, ZeroRule::Data), (0.0, 7.5));
         let negative = arr(1, 3, vec![-4.0, 0.0, -1.0]);
-        assert_eq!(data_range(&negative), (-4.0, -1.0));
+        assert_eq!(data_range(&negative, ZeroRule::Padding), (-4.0, -1.0));
+        assert_eq!(data_range(&negative, ZeroRule::Data), (-4.0, 0.0));
         for empty in [arr(1, 2, vec![f32::NAN, f32::NAN]), arr(1, 2, vec![0.0, 0.0])] {
-            let (lo, hi) = data_range(&empty);
+            let (lo, hi) = data_range(&empty, ZeroRule::Padding);
             assert!(lo.is_nan() && hi.is_nan());
         }
     }

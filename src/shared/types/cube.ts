@@ -1,4 +1,5 @@
 import type { SpectralAxisInfo, VelocityConvention } from "./spectral";
+import type { ZeroOutcome } from "./statistics";
 
 export interface PhotometricPlane {
   filter: string;
@@ -59,6 +60,10 @@ export interface RegionSpectrum {
   unit: string;
   bg_subtracted: boolean;
   flux_jy: number[] | null;
+  sum_raw?: number[];
+  flux_jy_raw?: number[] | null;
+  coverage?: number[];
+  n_incomplete_channels?: number;
   err: number[] | null;
   err_scaled: number[] | null;
   mean_err: number[] | null;
@@ -76,6 +81,8 @@ export type NullableSeries = (number | null)[];
 
 type RegionSeriesKey = "sum" | "mean";
 
+type RegionRawSeriesKey = "sum_raw" | "flux_jy_raw";
+
 type RegionOptionalSeriesKey =
   | "bg_per_pixel"
   | "flux_jy"
@@ -85,14 +92,17 @@ type RegionOptionalSeriesKey =
   | "bg_err_per_pixel"
   | "flux_jy_err";
 
-export type RegionSpectrumWire = Omit<RegionSpectrum, RegionSeriesKey | RegionOptionalSeriesKey> & {
+export type RegionSpectrumWire = Omit<RegionSpectrum, RegionSeriesKey | RegionOptionalSeriesKey | RegionRawSeriesKey> & {
   [K in RegionSeriesKey]: NullableSeries;
 } & {
   [K in RegionOptionalSeriesKey]: NullableSeries | null;
+} & {
+  sum_raw?: NullableSeries;
+  flux_jy_raw?: NullableSeries | null;
 };
 
 export type CollapseRangeMode = "sum" | "mean" | "median";
-export type CollapseZeroPolicy = "include_physical_zeros" | "exclude_zero_padding";
+export type CollapseZeroPolicy = "auto" | "include_physical_zeros" | "exclude_zero_padding";
 export type ScienceDqPolicy = "do_not_use" | "ignore";
 
 export interface ScienceDqMetadata {
@@ -119,6 +129,7 @@ export interface CollapseRangeResult extends ScienceDqMetadata {
   z1: number;
   mode: CollapseRangeMode;
   zero_policy: CollapseZeroPolicy;
+  zero_rule?: ZeroOutcome;
   dimensions: [number, number];
   has_err: boolean;
   err_source: string;
@@ -138,6 +149,8 @@ export interface MomentConfig {
   snr_threshold: number;
   mask_below_threshold: boolean;
   dq_policy?: ScienceDqPolicy;
+  redshift?: number;
+  weight_threshold_sigma?: number;
 }
 
 export interface MomentMapFiles {
@@ -150,12 +163,23 @@ export type MomentKind = "m0" | "m1" | "m2";
 
 export const MOMENT_KINDS: readonly MomentKind[] = ["m0", "m1", "m2"];
 
+export type MomentProduct = MomentKind | "coverage";
+
+export type MomentVelocityFrame = "observer" | "source" | "stored";
+
 export interface MomentMapsResult extends ScienceDqMetadata {
   provenance_path?: string;
   provenance?: ScientificProvenance;
   m0: MomentMapFiles;
   m1: MomentMapFiles;
   m2: MomentMapFiles;
+  coverage?: MomentMapFiles;
+  n_partial_pixels?: number;
+  rest_um?: number | null;
+  redshift?: number | null;
+  velocity_frame?: MomentVelocityFrame;
+  weight_threshold_sigma?: number | null;
+  intensity_unit?: string | null;
   m0_unit: string;
   velocity_unit: string;
   noise_per_channel: number | null;

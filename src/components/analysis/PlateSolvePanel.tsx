@@ -32,6 +32,7 @@ import {
   refineSolveCards,
   shouldResetSolve,
   creditedSolveTier,
+  solveHistoryForWrite,
   solvedWcsSummary,
   wcsRewriteBlocker,
   wcsWriteBlocker,
@@ -50,6 +51,7 @@ import {
   overlayLayers,
   overlayStrokeScale,
 } from "../../utils/starOverlay";
+import { DEFAULT_ROW_ORDER, type RowOrder } from "../../utils/pixelMapping";
 import { formatSignificant } from "../../utils/formatSignificant";
 import { withDeadline } from "../../utils/deadline";
 import {
@@ -141,6 +143,7 @@ const FALLBACK_SOLVER: PlateSolver = "astrometry.net";
 const WIDE_SOLVE_FIELDS: ReadonlySet<string> = new Set([
   "solver",
   "catalog",
+  "catalog-host",
   "hint",
   "sip",
   "refine-matched",
@@ -148,6 +151,7 @@ const WIDE_SOLVE_FIELDS: ReadonlySet<string> = new Set([
   "refine-shift",
   "refine-rotation",
   "refine-catalog",
+  "refine-catalog-host",
   "refine-epoch-term",
   "refine-representation",
 ]);
@@ -274,6 +278,7 @@ interface PlateSolvePanelProps {
   imageHeight?: number;
   elapsed?: number;
   overlayCanvasRef?: React.RefObject<HTMLCanvasElement | null>;
+  rowOrder?: RowOrder;
   filePath?: string | null;
   solvePath: string | null;
   detectError?: string | null;
@@ -753,6 +758,7 @@ function PlateSolvePanel({
                                           imageHeight,
                                           elapsed = 0,
                                           overlayCanvasRef,
+                                          rowOrder = DEFAULT_ROW_ORDER,
                                           filePath,
                                           solvePath,
                                           detectError = null,
@@ -984,7 +990,7 @@ function PlateSolvePanel({
     ctx.clearRect(0, 0, W, H);
 
     const k = overlayStrokeScale(canvas.getBoundingClientRect().width, W, canvas.hasAttribute(VIEW_SCALE_ATTRIBUTE));
-    const fit = fitImageToCanvas(W, H, imageWidth || 1, imageHeight || 1);
+    const fit = fitImageToCanvas(W, H, imageWidth || 1, imageHeight || 1, rowOrder);
     const scale = fit.scale;
 
     if (drawStars) {
@@ -1063,7 +1069,7 @@ function PlateSolvePanel({
     }
 
     return hide;
-  }, [stars, drawStars, drawAnnotations, annotations, selectedStar, imageWidth, imageHeight, overlayCanvas, overlayHostSize, overlayViewScale, solvePath]);
+  }, [stars, drawStars, drawAnnotations, annotations, selectedStar, imageWidth, imageHeight, rowOrder, overlayCanvas, overlayHostSize, overlayViewScale, solvePath]);
 
   const handleDetect = useCallback(() => {
     if (onDetect) onDetect(sigma);
@@ -1225,7 +1231,14 @@ function PlateSolvePanel({
     writtenPathRef.current = null;
     setWcsWritten(null);
     try {
-      const res = await writeSolvedWcs(solvePath, cards, undefined, history, creditedSolveTier(solveResult, refined));
+      const res = await writeSolvedWcs(
+        solvePath,
+        cards,
+        undefined,
+        history,
+        creditedSolveTier(solveResult, refined),
+        solveHistoryForWrite(solveResult, refined),
+      );
       if (wcsSeqRef.current !== seq) return;
       writtenPathRef.current = res.fits_path;
       onWcsWritten?.(res);

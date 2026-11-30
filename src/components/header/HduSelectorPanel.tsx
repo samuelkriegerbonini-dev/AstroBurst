@@ -4,8 +4,11 @@ import { Database, ChevronRight, FileText, Search, X, Copy, Check, Eye, Loader2 
 import { getFitsExtensions, getHeaderByHdu } from "../../services/header";
 import type { FitsExtension } from "../../services/header";
 import type { PlaneInfo } from "../../shared/types/fits.types";
-import { bandButtonLabel, hduLayerName, roleChip, rowActions, shownLayerText, type ChipTone, type PendingLayer } from "../../utils/layerLabels";
+import { bandButtonLabel, hduLayerName, roleChip, rowActions, shownLayerText, type PendingLayer } from "../../utils/layerLabels";
 import CompanionAssign from "./CompanionAssign";
+import ErrorAlert from "../ui/ErrorAlert";
+import { LAYER_TAG_STYLES, ROW_BUTTON_STYLE, TEAL_BADGE_STYLE, hduTypeChipStyle, tint } from "./hduPalette";
+import "./header-panels.css";
 
 const COPIED_FEEDBACK_MS = 1500;
 
@@ -22,24 +25,10 @@ interface HduSelectorPanelProps {
 
 type HduInfo = FitsExtension;
 
-const TYPE_STYLES: Record<string, { bg: string; border: string; text: string }> = {
-  IMAGE: { bg: "rgba(59,130,246,0.1)", border: "rgba(59,130,246,0.25)", text: "#93c5fd" },
-  ARRAY: { bg: "rgba(59,130,246,0.1)", border: "rgba(59,130,246,0.25)", text: "#93c5fd" },
-  TABLE: { bg: "rgba(245,158,11,0.1)", border: "rgba(245,158,11,0.25)", text: "#fcd34d" },
-  BINTABLE: { bg: "rgba(245,158,11,0.1)", border: "rgba(245,158,11,0.25)", text: "#fcd34d" },
-  PRIMARY: { bg: "rgba(139,92,246,0.1)", border: "rgba(139,92,246,0.25)", text: "#c4b5fd" },
-};
-
-const DEFAULT_TYPE_STYLE = { bg: "rgba(113,113,122,0.1)", border: "rgba(113,113,122,0.2)", text: "#a1a1aa" };
 const SHOWN_BADGE = { text: "shown", title: "Currently displayed plane" };
 const SOURCE_BADGE = { text: "source", title: "Source plane of the displayed product" };
-const DQ_TAG_STYLE = { bg: "rgba(248,113,113,0.12)", border: "rgba(248,113,113,0.3)", text: "#f87171" };
-const ERR_TAG_STYLE = { bg: "rgba(251,191,36,0.12)", border: "rgba(251,191,36,0.3)", text: "#fbbf24" };
-const TAG_STYLES: Record<ChipTone, typeof DQ_TAG_STYLE> = { dq: DQ_TAG_STYLE, err: ERR_TAG_STYLE };
-const TEAL_BADGE_STYLE = { background: "rgba(20,184,166,0.12)", border: "1px solid rgba(20,184,166,0.3)", color: "var(--ab-teal)" };
 const ROW_BUTTON_CLASS =
   "text-[9px] font-medium px-1.5 py-px rounded shrink-0 transition-colors disabled:opacity-40 disabled:cursor-not-allowed hover:bg-zinc-700/40";
-const ROW_BUTTON_STYLE = { color: "#a1a1aa", border: "1px solid rgba(113,113,122,0.3)" };
 const PRESSED_BAND_CLASS = "text-[9px] font-medium px-1.5 py-px rounded shrink-0";
 const IN_USE_CHIPS = {
   err: { text: "error layer", title: "Error layer of the shown image" },
@@ -73,6 +62,7 @@ export default function HduSelectorPanel({
   const [hduSearch, setHduSearch] = useState("");
   const [copiedKey, showCopiedKey] = useTimedNotice<string>(COPIED_FEEDBACK_MS);
   const [extensionsError, setExtensionsError] = useState<string | null>(null);
+  const [walkWarning, setWalkWarning] = useState<string | null>(null);
   const [headerError, setHeaderError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [pending, setPending] = useState<PendingLayer | null>(null);
@@ -92,6 +82,7 @@ export default function HduSelectorPanel({
     setHduHeader(null);
     setHduSearch("");
     setExtensionsError(null);
+    setWalkWarning(null);
     setHeaderError(null);
     setHeaderLoading(false);
     headerRequestRef.current++;
@@ -100,6 +91,7 @@ export default function HduSelectorPanel({
       .then((result) => {
         if (cancelled) return;
         setExtensions(result?.extensions ?? []);
+        setWalkWarning(typeof result?.walk_warning === "string" ? result.walk_warning : null);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -160,13 +152,20 @@ export default function HduSelectorPanel({
   const layersBlock = activePlane ? (
     <CompanionAssign imagePath={activePath} plane={activePlane} pending={pending} onPendingChange={setPending} />
   ) : null;
+  const walkWarningBlock = walkWarning ? (
+    <div className="flex items-center gap-2 px-3 py-2" style={{ borderBottom: "1px solid var(--ab-border)" }}>
+      <p role="alert" className="text-[10px] text-amber-400/80 flex-1 select-text">
+        Not every HDU could be read: {walkWarning}
+      </p>
+    </div>
+  ) : null;
 
   if (loading) {
     return (
       <div className="ab-panel flex items-center justify-center py-5">
         <div
           className="w-5 h-5 rounded-full animate-spin"
-          style={{ border: "2px solid transparent", borderTopColor: "var(--ab-rose)", borderRightColor: "rgba(244,63,94,0.3)" }}
+          style={{ border: "2px solid transparent", borderTopColor: "var(--ab-rose)", borderRightColor: tint("--ab-rose", 30) }}
         />
       </div>
     );
@@ -183,34 +182,29 @@ export default function HduSelectorPanel({
             </span>
           </div>
         </div>
-        <div className="flex flex-col items-center gap-2 py-4 px-3">
-          <p role="alert" className="text-[10px] text-red-400/80 text-center select-text">
-            Failed to read extensions: {extensionsError}
-          </p>
-          <button
-            onClick={() => setLoadAttempt((a) => a + 1)}
-            className="text-[10px] px-2 py-1 rounded transition-colors"
-            style={{ color: "var(--ab-rose)", border: "1px solid rgba(244,63,94,0.25)", background: "rgba(244,63,94,0.06)" }}
-          >
-            Retry
-          </button>
-        </div>
+        <ErrorAlert
+          compact
+          className="m-2 select-text"
+          message={`Failed to read extensions: ${extensionsError}`}
+          action={{ label: "Retry", onClick: () => setLoadAttempt((a) => a + 1) }}
+        />
       </div>
     );
   }
 
   if (extensions.length <= 1) {
-    if (!layersBlock) return null;
+    if (!layersBlock && !walkWarningBlock) return null;
     return (
       <div className="ab-panel overflow-hidden">
         <div className="ab-panel-header">
           <div className="flex items-center gap-2">
             <Database size={12} style={{ color: "var(--ab-rose)" }} />
             <span className="text-[11px] font-semibold text-zinc-300 uppercase tracking-wider">
-              Layers
+              {layersBlock ? "Layers" : panelTitle}
             </span>
           </div>
         </div>
+        {walkWarningBlock}
         {layersBlock}
       </div>
     );
@@ -232,6 +226,8 @@ export default function HduSelectorPanel({
 
       {layersBlock}
 
+      {walkWarningBlock}
+
       <div className="max-h-[240px] overflow-y-auto">
         {extensions.map((ext, i) => {
           const idx = ext.index ?? i;
@@ -243,7 +239,6 @@ export default function HduSelectorPanel({
             .filter((d) => d > 0);
           const dims = dimParts.length > 0 ? dimParts.join(" × ") : "";
           const typeLabel = !isHdu ? "ARRAY" : idx === 0 ? "PRIMARY" : ext.has_data ? "IMAGE" : "EXT";
-          const ts = TYPE_STYLES[typeLabel] || DEFAULT_TYPE_STYLE;
           const chip = roleChip(ext);
           const actions = rowActions(ext, assignablePlane, isShown);
           const layerName = hduLayerName(ext);
@@ -260,7 +255,7 @@ export default function HduSelectorPanel({
               key={ext.ref || i}
               className="px-3 py-1.5 transition-all"
               style={{
-                background: isSelected ? "rgba(244,63,94,0.06)" : isShown ? "rgba(20,184,166,0.05)" : "transparent",
+                background: isSelected ? tint("--ab-rose", 6) : isShown ? tint("--ab-teal", 5) : "transparent",
                 borderBottom: "1px solid rgba(63,63,70,0.12)",
               }}
             >
@@ -282,13 +277,13 @@ export default function HduSelectorPanel({
                   </span>
                   <span
                     className="text-[9px] font-bold px-2 py-0.5 rounded shrink-0"
-                    style={{ background: ts.bg, border: `1px solid ${ts.border}`, color: ts.text }}
+                    style={hduTypeChipStyle(typeLabel)}
                   >
                     {typeLabel}
                   </span>
                   <span
                     className="text-[11px] truncate flex-1"
-                    style={{ color: isSelected || isShown ? "#e4e4e7" : "var(--ab-text-3)" }}
+                    style={{ color: isSelected || isShown ? "var(--ab-text-1)" : "var(--ab-text-3)" }}
                     title={ext.extname ?? undefined}
                   >
                     {nameLabel}
@@ -296,7 +291,7 @@ export default function HduSelectorPanel({
                   {chip && (
                     <span
                       className="text-[9px] font-bold px-1.5 py-px rounded shrink-0"
-                      style={{ background: TAG_STYLES[chip.tone].bg, border: `1px solid ${TAG_STYLES[chip.tone].border}`, color: TAG_STYLES[chip.tone].text }}
+                      style={LAYER_TAG_STYLES[chip.tone]}
                       title={chip.title}
                     >
                       {chip.label}
@@ -395,40 +390,30 @@ export default function HduSelectorPanel({
       </div>
 
       {activateError && (
-        <div className="flex items-center gap-2 px-3 py-2" style={{ borderTop: "1px solid var(--ab-border)" }}>
-          <p role="alert" className="text-[10px] text-red-400/80 flex-1 truncate select-text" title={activateError}>
-            Failed to display plane: {activateError}
-          </p>
-        </div>
+        <ErrorAlert compact className="m-2 select-text" message={`Failed to display plane: ${activateError}`} />
       )}
 
       {headerLoading && (
         <div className="flex items-center justify-center py-4" style={{ borderTop: "1px solid var(--ab-border)" }}>
           <div
             className="w-4 h-4 rounded-full animate-spin"
-            style={{ border: "2px solid transparent", borderTopColor: "var(--ab-rose)", borderRightColor: "rgba(244,63,94,0.3)" }}
+            style={{ border: "2px solid transparent", borderTopColor: "var(--ab-rose)", borderRightColor: tint("--ab-rose", 30) }}
           />
         </div>
       )}
 
       {headerError && !headerLoading && (
-        <div className="flex items-center gap-2 px-3 py-2" style={{ borderTop: "1px solid var(--ab-border)" }}>
-          <p role="alert" className="text-[10px] text-red-400/80 flex-1 truncate select-text" title={headerError}>
-            Failed to read HDU header: {headerError}
-          </p>
-          <button
-            onClick={() => { if (selectedIdx !== null) handleSelectHdu(selectedIdx); }}
-            className="text-[10px] shrink-0 px-2 py-0.5 rounded transition-colors"
-            style={{ color: "var(--ab-rose)", border: "1px solid rgba(244,63,94,0.25)", background: "rgba(244,63,94,0.06)" }}
-          >
-            Retry
-          </button>
-        </div>
+        <ErrorAlert
+          compact
+          className="m-2 select-text"
+          message={`Failed to read HDU header: ${headerError}`}
+          action={{ label: "Retry", onClick: () => { if (selectedIdx !== null) handleSelectHdu(selectedIdx); } }}
+        />
       )}
 
       {hduHeader && !headerLoading && (
         <div style={{ borderTop: "1px solid var(--ab-border)" }}>
-          <div className="flex items-center gap-2 px-3 py-1.5" style={{ background: "rgba(244,63,94,0.03)" }}>
+          <div className="flex items-center gap-2 px-3 py-1.5" style={{ background: tint("--ab-rose", 3) }}>
             <FileText size={10} style={{ color: "var(--ab-rose)", opacity: 0.6 }} />
             <span className="text-[10px] font-medium text-zinc-400">
               HDU #{selectedIdx}
@@ -451,7 +436,7 @@ export default function HduSelectorPanel({
                   className="w-full pl-6 pr-6 py-1 text-[10px] text-zinc-300 rounded placeholder:text-zinc-600 transition-colors"
                   style={{
                     background: "rgba(24,24,32,0.6)",
-                    border: hduSearch ? "1px solid rgba(244,63,94,0.2)" : "1px solid rgba(63,63,70,0.3)",
+                    border: hduSearch ? `1px solid ${tint("--ab-rose", 20)}` : "1px solid rgba(63,63,70,0.3)",
                   }}
                 />
                 {hduSearch && (
@@ -472,9 +457,7 @@ export default function HduSelectorPanel({
             {filteredHduEntries.map(([key, val]) => (
               <div
                 key={key}
-                className="group flex items-center gap-2 px-2 py-[3px] rounded transition-colors"
-                onMouseOver={(e) => (e.currentTarget.style.background = "rgba(63,63,70,0.2)")}
-                onMouseOut={(e) => (e.currentTarget.style.background = "")}
+                className="ab-header-card-row group flex items-center gap-2 px-2 py-[3px] rounded transition-colors"
               >
                 <span className="text-[10px] font-mono w-[80px] shrink-0 truncate text-zinc-500" title={key}>
                   {key}

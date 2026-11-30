@@ -19,12 +19,14 @@ export interface WizardRunGuard {
   begin: (inputs: InputKey) => () => boolean;
   beginComposite: () => () => boolean;
   discardLateComposite: () => void;
+  trackRun: <T>(run: Promise<T>) => Promise<T>;
 }
 
 export const UNGUARDED_RUNS: WizardRunGuard = {
   begin: () => () => true,
   beginComposite: () => () => true,
   discardLateComposite: () => {},
+  trackRun: (run) => run,
 };
 
 export function channelInputKey(binId: string, upTo: PipelineStage): InputKey {

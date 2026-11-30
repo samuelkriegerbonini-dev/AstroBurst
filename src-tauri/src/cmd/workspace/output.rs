@@ -295,8 +295,20 @@ pub(crate) fn cleanup_output_in(
     }))
 }
 
-pub(crate) fn claim_output_at_launch(data_dir: &Path) -> Option<OutputOwner> {
-    match try_instance_lock(data_dir) {
+pub(crate) struct InstanceClaim(std::io::Result<Option<HeldLock>>);
+
+impl InstanceClaim {
+    pub(crate) fn holds_lock(&self) -> bool {
+        matches!(self.0, Ok(Some(_)))
+    }
+}
+
+pub(crate) fn lock_instance_at_launch(data_dir: &Path) -> InstanceClaim {
+    InstanceClaim(try_instance_lock(data_dir))
+}
+
+pub(crate) fn claim_output_at_launch(data_dir: &Path, claim: InstanceClaim) -> Option<OutputOwner> {
+    match claim.0 {
         Ok(Some(lock)) => {
             clear_output_dir(data_dir);
             Some(OutputOwner { _lock: lock })
@@ -680,14 +692,16 @@ mod tests {
     #[test]
     fn a_second_instance_leaves_the_output_folder_of_the_first_alone() {
         let data = tempfile::tempdir().unwrap();
-        let first = claim_output_at_launch(data.path());
+        let launch = || claim_output_at_launch(data.path(), lock_instance_at_launch(data.path()));
+        let first = launch();
         assert!(first.is_some(), "the first instance did not get the instance lock");
+        assert!(!lock_instance_at_launch(data.path()).holds_lock(), "a second launch holds the lock of the first");
         let product = write_file(&data.path().join(OUTPUT_DIR_NAME), "moment0.fits", 2880);
-        let second = claim_output_at_launch(data.path());
+        let second = launch();
         assert!(product.exists(), "the second launch deleted the first instance's product");
         assert!(second.is_none(), "two instances held the instance lock");
         drop(first);
-        let third = claim_output_at_launch(data.path());
+        let third = launch();
         assert!(third.is_some());
         assert!(!product.exists(), "the next first instance did not clear the output folder");
         assert!(data.path().join(OUTPUT_DIR_NAME).is_dir());

@@ -18,6 +18,7 @@ const NO_VALUE = "--";
 const LOCAL_SOLVER = "local";
 const NOVA_SOLVER = "astrometry.net";
 const DEFAULT_NOVA_HOST = "nova.astrometry.net";
+const NOVA_MAX_UPLOAD_PX = 2048;
 const TIER0_MIN_EXPECTED_STARS = 50;
 const MIN_MATCHES = 8;
 const MAX_RMS_PX = 1;
@@ -93,12 +94,21 @@ function distortionField(result: PlateSolveResult): SolveField | null {
   return { ...field, value: `SIP order ${order} (SIPMXERR ${formatSignificant(maxErr, 2)} px)`, title: SIP_RESIDUAL_TITLE };
 }
 
+export const CATALOG_HOST_TITLE =
+  "The VizieR server that answered the Gaia DR3 star list of this field; the mirror answers when the main server cannot be reached";
+
+export function catalogHostField(key: string, host: string | null | undefined): SolveField | null {
+  const name = host?.trim() ?? "";
+  return name ? { key, label: "Catalogue server", value: name, title: CATALOG_HOST_TITLE } : null;
+}
+
 export function resultBlockFields(result: PlateSolveResult): SolveField[] {
   const rms = finite(result.rms_px);
   const elapsed = finite(result.elapsed_ms);
   const entries: (SolveField | null)[] = [
     result.solver ? { key: "solver", label: "Solved by", value: SOLVER_NAMES[result.solver] ?? result.solver } : null,
     ((tier) => (tier ? { key: "catalog", label: "Catalogue", value: tier } : null))(solveTierLabel(result.catalog, result.tier)),
+    catalogHostField("catalog-host", result.catalog_host),
     ((text) => (text ? { key: "matched", label: "Matched", value: text } : null))(
       matchedText(finite(result.matched), finite(result.predicted)),
     ),
@@ -323,12 +333,12 @@ export function fallbackOffer(
 ): FallbackOffer {
   if (!failure || !failure.canFallback || lastSolver === null || lastSolver === NOVA_SOLVER) return NOT_OFFERED;
   if (!allowed) return NOVA_OFF;
-  const host = hostOf(apiUrl);
+  const upload = `Uploads only the pixels of this image plane to ${hostOf(apiUrl)}, with no header and no other extension of the file (an image larger than ${NOVA_MAX_UPLOAD_PX} px on a side is reduced first),`;
   return hasApiKey
-    ? { offered: true, note: `Uploads this image to ${host} with your API key; the solve runs there.` }
+    ? { offered: true, note: `${upload} together with your API key and the solve hints; the solve runs there.` }
     : {
         offered: true,
-        note: `Uploads this image to ${host} and needs an astrometry.net API key: save it in Settings, then click Try astrometry.net.`,
+        note: `${upload} and needs an astrometry.net API key: save it in Settings, then click Try astrometry.net.`,
       };
 }
 

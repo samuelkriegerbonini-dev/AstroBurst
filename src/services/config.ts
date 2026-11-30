@@ -1,10 +1,10 @@
 import { typedInvoke } from "../infrastructure/tauri";
-import type { AppConfig, ApiKeyResult } from "../shared/types/config";
+import type { AppConfig, ApiKeyResult, LoadedConfig } from "../shared/types/config";
 
-export type { AppConfig, ApiKeyResult } from "../shared/types/config";
+export type { AppConfig, ApiKeyResult, LoadedConfig } from "../shared/types/config";
 
-export function getConfig(): Promise<AppConfig> {
-  return typedInvoke<AppConfig>("get_config");
+export function getConfig(): Promise<LoadedConfig> {
+  return typedInvoke<LoadedConfig>("get_config");
 }
 
 export const DATA_FOLDER_FIELD = "data_dir_override";

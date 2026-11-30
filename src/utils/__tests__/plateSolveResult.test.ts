@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { TauriCommandError } from "../../shared/types/errors";
 import type { PlateSolveResult } from "../../services/astrometry";
 import {
+  CATALOG_HOST_TITLE,
   NOVA_OFF_NOTE,
   NO_API_KEY_NOTICE,
   ORIENTATION_TITLE,
@@ -128,6 +129,19 @@ describe("resultBlockFields", () => {
       ["elapsed", "Time", "0.78 s"],
     ]);
     expect(resultBlockFields(LOCAL_RESULT).find((f) => f.key === "orientation")?.title).toBe(ORIENTATION_TITLE);
+  });
+
+  it("names the VizieR server that answered the star list next to the catalogue", () => {
+    const online = { ...LOCAL_RESULT, catalog: "tier2-gaia-vizier", catalog_host: "vizier.cfa.harvard.edu" };
+    const fields = resultBlockFields(online);
+    const host = fields.find((f) => f.key === "catalog-host");
+    expect(host).toEqual({ key: "catalog-host", label: "Catalogue server", value: "vizier.cfa.harvard.edu", title: CATALOG_HOST_TITLE });
+    expect(fields.map((f) => f.key).indexOf("catalog-host")).toBe(fields.map((f) => f.key).indexOf("catalog") + 1);
+    expect(CATALOG_HOST_TITLE).toMatch(/VizieR/);
+    expect(CATALOG_HOST_TITLE).toMatch(/mirror/);
+    for (const absent of [undefined, null, "", "  "]) {
+      expect(field({ ...LOCAL_RESULT, catalog_host: absent }, "catalog-host"), String(absent)).toBeUndefined();
+    }
   });
 
   it("names the SIP residual as the SIPMXERR card and says it is not the error on the sky", () => {
@@ -378,7 +392,7 @@ describe("fallbackOffer", () => {
   it("fallback_state_is_offered_only_after_a_local_no_solution_error", () => {
     expect(fallbackOffer(failure, "auto", true)).toEqual({
       offered: true,
-      note: "Uploads this image to nova.astrometry.net with your API key; the solve runs there.",
+      note: "Uploads only the pixels of this image plane to nova.astrometry.net, with no header and no other extension of the file (an image larger than 2048 px on a side is reduced first), together with your API key and the solve hints; the solve runs there.",
     });
     expect(fallbackOffer(failure, "local", true).offered).toBe(true);
     expect(fallbackOffer(null, "auto", true).offered).toBe(false);
@@ -391,16 +405,27 @@ describe("fallbackOffer", () => {
   it("says the upload needs a key without one, and leaves the button to check the key at the click", () => {
     expect(fallbackOffer(failure, "auto", false)).toEqual({
       offered: true,
-      note: "Uploads this image to nova.astrometry.net and needs an astrometry.net API key: save it in Settings, then click Try astrometry.net.",
+      note: "Uploads only the pixels of this image plane to nova.astrometry.net, with no header and no other extension of the file (an image larger than 2048 px on a side is reduced first), and needs an astrometry.net API key: save it in Settings, then click Try astrometry.net.",
     });
     expect(NO_API_KEY_NOTICE).toBe("No astrometry.net API key is saved, so nothing was uploaded. Save it in Settings, then click Try astrometry.net again.");
   });
 
   it("names the configured astrometry.net host", () => {
     expect(fallbackOffer(failure, "auto", true, "https://astro.example.org/api").note).toBe(
-      "Uploads this image to astro.example.org with your API key; the solve runs there.",
+      "Uploads only the pixels of this image plane to astro.example.org, with no header and no other extension of the file (an image larger than 2048 px on a side is reduced first), together with your API key and the solve hints; the solve runs there.",
     );
     expect(fallbackOffer(failure, "auto", true, "not a url").note).toContain("nova.astrometry.net");
+  });
+
+  it("says what leaves the computer: one plane of pixels, never the header or the other extensions", () => {
+    for (const hasKey of [true, false]) {
+      const note = fallbackOffer(failure, "auto", hasKey).note;
+      expect(note, String(hasKey)).toContain("only the pixels of this image plane");
+      expect(note, String(hasKey)).toContain("no header and no other extension of the file");
+      expect(note, String(hasKey)).toContain("larger than 2048 px on a side is reduced first");
+      expect(note, String(hasKey)).not.toContain("Uploads this image");
+      expect(note, String(hasKey)).not.toContain(String.fromCharCode(0x2014));
+    }
   });
 
   it("offers nothing and says nothing when it is not offered", () => {

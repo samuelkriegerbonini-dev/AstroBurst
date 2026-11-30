@@ -33,6 +33,31 @@ function statusOf(node: HistoryNode): string | null {
   return node.replayable === false ? "files removed · cannot be rebuilt" : "evicted · replayable";
 }
 
+function rebuiltByOtherVersion(node: HistoryNode): boolean {
+  return node.rebuilt_app !== undefined && node.rebuilt_app !== node.app;
+}
+
+function rebuildLine(node: HistoryNode): string | null {
+  if (node.rebuilt_app === undefined) return null;
+  const when = node.rebuilt_at ? ` on ${node.rebuilt_at}` : "";
+  const origin = rebuiltByOtherVersion(node) ? `, first computed by ${node.app}` : "";
+  return `rebuilt by AstroBurst ${node.rebuilt_app}${when}${origin}`;
+}
+
+function rebuildWarnings(doc: HistoryDoc): string[] {
+  const byVersion = new Map<string, string[]>();
+  for (const node of doc.nodes) {
+    if (!rebuiltByOtherVersion(node)) continue;
+    const version = node.rebuilt_app as string;
+    byVersion.set(version, [...(byVersion.get(version) ?? []), node.id]);
+  }
+  return [...byVersion].map(([version, ids]) =>
+    ids.length === 1
+      ? `Rebuilt with AstroBurst ${version}: ${ids[0]} was first computed by another version; its pixels may differ from the original.`
+      : `Rebuilt with AstroBurst ${version}: ${ids.join(", ")} were first computed by another version; their pixels may differ from the originals.`,
+  );
+}
+
 interface RowActions {
   onGoTo: (node: string | null) => void;
   blocked: boolean;
@@ -55,6 +80,7 @@ interface NodeRowProps {
 function NodeRow({ node, masks, current, undone, nested, hasDownstream, actions }: NodeRowProps) {
   const label = stepLabel(masks, node);
   const status = statusOf(node);
+  const rebuilt = rebuildLine(node);
   const rerunnable = sectionForOp(node.op) !== null;
   const armed = actions.armedKey === node.id;
   return (
@@ -76,6 +102,7 @@ function NodeRow({ node, masks, current, undone, nested, hasDownstream, actions 
         </span>
         <span className="block text-[10px] font-mono text-zinc-500 truncate">{opSummary(node.op)}</span>
         {status && <span className="block text-[9px] text-amber-400/80">{status}</span>}
+        {rebuilt && <span className={`block text-[9px] ${rebuiltByOtherVersion(node) ? "text-amber-400/80" : "text-zinc-500"}`}>{rebuilt}</span>}
       </button>
       <span className="flex items-center gap-0.5 shrink-0">
         {rerunnable && (
@@ -223,6 +250,17 @@ export function HistoryPanelView({ snapshot, estimate, fileName, blockedReason, 
       {doc && state?.fingerprint_matches === false && (
         <div role="note" className="text-[10px] text-amber-300/90 bg-amber-900/15 border border-amber-700/25 rounded px-2 py-1.5">
           The source file changed since this history was recorded, so the original is shown. The steps below were computed from the old file: they can still be shown, but evicted ones cannot be rebuilt. The next step you run records from the new file.
+        </div>
+      )}
+      {doc &&
+        rebuildWarnings(doc).map((warning) => (
+          <div key={warning} role="note" className="text-[10px] text-amber-300/90 bg-amber-900/15 border border-amber-700/25 rounded px-2 py-1.5">
+            {warning}
+          </div>
+        ))}
+      {doc?.image.sha256 && (
+        <div className="text-[10px] font-mono text-zinc-500 truncate" title={doc.image.sha256}>
+          Source SHA-256: {doc.image.sha256.slice(0, 12)}…
         </div>
       )}
       <ErrorAlert message={snapshot.error} />

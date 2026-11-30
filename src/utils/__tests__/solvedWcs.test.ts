@@ -21,6 +21,7 @@ import {
   solvedWcsSummary,
   solvedWcsVersion,
   creditedSolveTier,
+  solveHistoryForWrite,
   headerWcsProbe,
   solveTargetMissing,
   spccSolvedWcsPath,
@@ -565,6 +566,27 @@ describe("Gaia DR3 refinement text", () => {
     expect(refined("header")?.value).toBe("Header WCS");
     expect(refined("gwcs")?.value).toBe("gWCS (JWST distortion model)");
     expect(refined(null)).toBeUndefined();
+  });
+
+  it("names the VizieR server that answered the Gaia DR3 star list, after the catalogue", () => {
+    const fields = gaiaRefineFields({ ...FGS_TIE, catalog_host: "vizier.cds.unistra.fr" });
+    const host = fields.find((f) => f.key === "refine-catalog-host");
+    expect(host?.label).toBe("Catalogue server");
+    expect(host?.value).toBe("vizier.cds.unistra.fr");
+    expect(host?.title).toMatch(/mirror/);
+    expect(fields.map((f) => f.key).indexOf("refine-catalog-host")).toBe(fields.map((f) => f.key).indexOf("refine-catalog") + 1);
+    for (const absent of [undefined, null, ""]) {
+      expect(gaiaRefineFields({ ...FGS_TIE, catalog_host: absent }).map((f) => f.key), String(absent)).not.toContain("refine-catalog-host");
+    }
+  });
+
+  it("hands Write WCS the HISTORY lines of the solve only while the solve's own WCS is the one written", () => {
+    const line = "Plate solved against tier1-2mass, star positions at J2000.0 without proper motions: the WCS is tied to the sky of J2000.0";
+    expect(solveHistoryForWrite({ history: [line] }, null)).toEqual([line]);
+    expect(solveHistoryForWrite({ history: [line] }, FGS_TIE)).toBeNull();
+    expect(solveHistoryForWrite({ history: [] }, null)).toBeNull();
+    expect(solveHistoryForWrite({}, null)).toBeNull();
+    expect(solveHistoryForWrite(null, null)).toBeNull();
   });
 
   it("names a typed epoch", () => {

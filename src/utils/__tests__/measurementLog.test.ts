@@ -788,6 +788,47 @@ describe("helpers", () => {
     expect(statisticsLogReady(composite, { composite: false, noise: false, excludeDq: true, region: null })).toBe(false);
     expect(statisticsLogReady(composite, { composite: true, noise: true, excludeDq: true, region: null })).toBe(false);
   });
+
+  it("statisticsLogReady and regionLogReady treat a changed zero rule as a stale result", () => {
+    const single = statisticsInput({ region: CIRCLE, excludeDq: true, noise: false, zeroRule: "padding" });
+    expect(statisticsLogReady(single, { composite: false, noise: false, excludeDq: true, region: CIRCLE, zeroRule: "padding" })).toBe(true);
+    expect(statisticsLogReady(single, { composite: false, noise: false, excludeDq: true, region: CIRCLE, zeroRule: "auto" })).toBe(false);
+    const regions = [region("r1")];
+    const measured: RegionStatsMeasured = {
+      regions, excludeDq: true, sigma: 3, maxiters: 5, masked: true, dqExcluded: 4, regionExcluded: 0, elapsedMs: 2, zeroRule: "data",
+    };
+    expect(regionLogReady(measured, { regions, excludeDq: true, sigma: 3, maxiters: 5, zeroRule: "data" })).toBe(true);
+    expect(regionLogReady(measured, { regions, excludeDq: true, sigma: 3, maxiters: 5, zeroRule: "auto" })).toBe(false);
+  });
+});
+
+describe("zero rule in the log", () => {
+  it("statisticsEntry records the requested rule, the rule applied and the zeros left out of each channel", () => {
+    const body = channelBody(2.5);
+    const padded = {
+      ...body,
+      statistics: { ...body.statistics, padding: 812, zero_rule: { requested: "auto" as const, applied: "padding" as const, zeros_left_out: 812, nonfinite_left_out: 0 } },
+    };
+    const entry = statisticsEntry(PROV, statisticsInput({ channels: [{ label: "K", body: padded }], zeroRule: "auto" }));
+    expect(entry.params.zero_rule).toBe("auto");
+    expect(entry.values.zero_rule).toBe("padding");
+    expect(entry.values.padding).toBe(812);
+  });
+
+  it("regionStatsEntries records the rule, the rule applied and the pixels without a usable error", () => {
+    const r1 = region("r1");
+    const measured: RegionStatsMeasured = {
+      regions: [r1], excludeDq: false, sigma: null, maxiters: null, masked: false, dqExcluded: null, regionExcluded: 0, elapsedMs: 3, zeroRule: "padding",
+    };
+    const table = new Map<string, RegionStatsEntry>([
+      ["r1", { id: "r1", stats: stats({ n_no_err: 3, n_padding: 5, zero_rule: { requested: "padding", applied: "padding", zeros_left_out: 5, nonfinite_left_out: 0 } }), error: null }],
+    ]);
+    const [row] = regionStatsEntries(PROV, measured, table, null);
+    expect(row.params.zero_rule).toBe("padding");
+    expect(row.values.zero_rule).toBe("padding");
+    expect(row.values.n_no_err).toBe(3);
+    expect(row.values.n_padding).toBe(5);
+  });
 });
 
 describe("builders", () => {
@@ -885,7 +926,7 @@ describe("builders", () => {
     expect(rows).toHaveLength(4);
     expect(rows.every((r) => r.kind === "region_stats" && r.dq === "requested" && r.unit === "MJy/sr")).toBe(true);
     expect(rows[0].source).toBe(JSON.stringify({ kind: "region", label: "core", shape: CIRCLE, background: ANNULUS }));
-    expect(rows[0].params).toEqual({ sigma: 3, maxiters: 5, dq_excluded_px: null, region_excluded_px: 0, photcal: "JWST MJy/sr" });
+    expect(rows[0].params).toEqual({ sigma: 3, maxiters: 5, dq_excluded_px: null, region_excluded_px: 0, photcal: "JWST MJy/sr", zero_rule: "auto" });
     expect(rows[0].values.count).toBe(49);
     expect(rows[0].values.n_excluded).toBe(2);
     expect(rows[0].values.area_px).toBe(50.27);
@@ -1362,7 +1403,7 @@ describe("builders", () => {
     expect(composite.dq).toBe("not_applied");
     expect(composite.source).toBe('{"kind":"image"}');
     expect(composite.unit).toBeNull();
-    expect(composite.params).toEqual({ noise: true, region_kind: null, dq_excluded_px: null });
+    expect(composite.params).toEqual({ noise: true, region_kind: null, dq_excluded_px: null, zero_rule: "auto" });
     expect(composite.values.r_mean).toBe(1);
     expect(composite.values.g_mean).toBe(2);
     expect(composite.values.b_mean).toBe(3);
@@ -1373,7 +1414,7 @@ describe("builders", () => {
     expect(single.dq).toBe("excluded");
     expect(single.unit).toBe("ADU");
     expect(single.source).toBe(JSON.stringify({ kind: "region", label: null, shape: CIRCLE, background: null }));
-    expect(single.params).toEqual({ noise: true, region_kind: "circle", dq_excluded_px: 17 });
+    expect(single.params).toEqual({ noise: true, region_kind: "circle", dq_excluded_px: 17, zero_rule: "auto" });
     expect(single.values.mean).toBe(2.5);
     expect(single.values.std_dev).toBe(0.2);
     expect(single.values.excluded).toBe(3);
@@ -1892,8 +1933,9 @@ describe("log entries of the results corrected in wave 0", () => {
       "fit_amplitude_err",
       "fit_iterations",
     ];
-    expect(Object.keys(entry.params).slice(-newParams.length)).toEqual(newParams);
-    expect(Object.keys(entry.values).slice(-newValues.length)).toEqual(newValues);
+    const run = (keys: string[], names: string[]) => keys.slice(keys.indexOf(names[0]), keys.indexOf(names[0]) + names.length);
+    expect(run(Object.keys(entry.params), newParams)).toEqual(newParams);
+    expect(run(Object.keys(entry.values), newValues)).toEqual(newValues);
     const bare = lineEntry("C:\\d\\x.fits", lineMeasurement({ velocity: null, fit: null }), "none");
     expect(newParams.map((key) => bare.params[key])).toEqual(newParams.map(() => null));
     expect(newValues.map((key) => bare.values[key])).toEqual(newValues.map(() => null));
@@ -1907,6 +1949,49 @@ describe("log entries of the results corrected in wave 0", () => {
     expect(note).toContain("flux_si, flux_si_err in W m^-2");
     expect(note).toContain("fit_amplitude_err in the spectrum unit (Jy)");
     expect(note.endsWith("z_line, z_line_err dimensionless")).toBe(true);
+  });
+
+  it("lineEntry records the resolving power, the widths corrected for it, the unresolved flag, the bound fit parameters and the origin of the wavelength unit", () => {
+    const base = lineMeasurement();
+    const corrected = lineMeasurement({
+      wavelength_unit_source: "assumed",
+      velocity: {
+        ...base.velocity!,
+        resolving_power: 2700,
+        sigma_inst_kms: 47.151901878024134,
+        sigma_corr_kms: 88.185589238181,
+        sigma_corr_err_kms: 5.669860623707429,
+        fwhm_corr_kms: 207.66119322093417,
+        source_sigma_corr_kms: 88.185589238181,
+        source_sigma_corr_err_kms: 5.669860623707429,
+        source_fwhm_corr_kms: 207.66119322093417,
+        unresolved: false,
+      },
+      fit: { ...base.fit!, sigma_err: null, at_bound: ["sigma"] },
+    });
+    const entry = lineEntry("C:\\d\\x.fits", corrected, "gaussian", true);
+    expect(entry.params.resolving_power).toBe(2700);
+    expect(entry.params.wavelength_unit_source).toBe("assumed");
+    expect(entry.values.sigma_inst_kms).toBe(47.151901878024134);
+    expect(entry.values.sigma_corr_kms).toBe(88.185589238181);
+    expect(entry.values.sigma_corr_err_kms).toBe(5.669860623707429);
+    expect(entry.values.fwhm_corr_kms).toBe(207.66119322093417);
+    expect(entry.values.source_sigma_corr_kms).toBe(88.185589238181);
+    expect(entry.values.source_sigma_corr_err_kms).toBe(5.669860623707429);
+    expect(entry.values.source_fwhm_corr_kms).toBe(207.66119322093417);
+    expect(entry.values.unresolved).toBe(false);
+    expect(entry.values.fit_at_bound).toBe("sigma");
+    expect(entry.values.fit_sigma_err).toBeNull();
+    const unresolved = lineEntry("C:\\d\\x.fits", lineMeasurement({ velocity: { ...base.velocity!, resolving_power: 100, sigma_inst_kms: 1273.1013507066516, unresolved: true } }), "none");
+    expect(unresolved.values.unresolved).toBe(true);
+    expect(unresolved.values.sigma_corr_kms).toBeNull();
+    const bare = lineEntry("C:\\d\\x.fits", lineMeasurement({ velocity: null, fit: null }), "none");
+    const added = ["sigma_inst_kms", "sigma_corr_kms", "sigma_corr_err_kms", "fwhm_corr_kms", "source_sigma_corr_kms", "source_sigma_corr_err_kms", "source_fwhm_corr_kms", "unresolved", "fit_at_bound"];
+    expect(added.map((key) => bare.values[key])).toEqual(added.map(() => null));
+    expect(bare.params.resolving_power).toBeNull();
+    expect(bare.params.wavelength_unit_source).toBeNull();
+    expect(lineEntry("C:\\d\\x.fits", lineMeasurement({ fit: { ...base.fit!, at_bound: [] } }), "gaussian").values.fit_at_bound).toBe("");
+    expect(lineUnitNote("Jy x um", "um")).toContain("sigma_inst_kms, sigma_corr_kms, fwhm_corr_kms, source_sigma_corr_kms, source_fwhm_corr_kms in km/s");
   });
 
   it("timeSeriesEntry counts the frames with a saturated comparison star, names each one with its frame count and records where BJD_TDB came from (W0-F2 B1, W0-R5)", () => {
@@ -2126,7 +2211,7 @@ describe("log entries of the results corrected in wave 0", () => {
       expect(ringRow.values.bg_sigma).toBeNull();
       expect(ringRow.values.bg_n).toBeNull();
       expect(ringRow.values.n_padding).toBe(0);
-      expect(coreRow.params).toEqual({ sigma: 3, maxiters: 5, dq_excluded_px: null, region_excluded_px: 0, photcal: "JWST MJy/sr" });
+      expect(coreRow.params).toEqual({ sigma: 3, maxiters: 5, dq_excluded_px: null, region_excluded_px: 0, photcal: "JWST MJy/sr", zero_rule: "auto" });
     });
 
     it("regionStatsEntries names the unit of an uncalibrated image and ends each row with the notes of the command", () => {

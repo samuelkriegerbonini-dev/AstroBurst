@@ -7,6 +7,7 @@ import type {
   ChannelStatisticsBody,
   DataRange,
   StatisticsUnit,
+  ZeroRule,
 } from "../../shared/types/statistics";
 import type { RegionShape } from "../../shared/types";
 import { useDqContext, useFileContext } from "../../context/PreviewContext";
@@ -18,17 +19,21 @@ import { statisticsRunKey } from "../../utils/analysisTarget";
 import { Toggle, RunButton, ErrorAlert } from "../ui";
 import MeasurementBadge from "./MeasurementBadge";
 import {
-  EMPTY_SELECTION_REASON,
   STATISTIC_ROWS,
   UNIT_LABELS,
+  ZERO_RULES,
+  ZERO_RULE_LABELS,
+  ZERO_RULE_TITLE,
   convertScaleValue,
   convertStatistics,
+  emptySelectionText,
   fitsSixteenBit,
   formatStatistic,
-  isEmptySelection,
   statisticValue,
   statisticsToCsv,
   withoutEmptyMoments,
+  zeroRuleApplied,
+  zeroRuleSummary,
 } from "../../utils/statisticsUnits";
 import { DQ_NOT_APPLIED_PREFIX, STATISTICS_DESCRIPTION, dqExclusionGap } from "../../utils/statisticsNotes";
 import { statisticsClipboardCsv } from "../../utils/statisticsExport";
@@ -56,6 +61,7 @@ interface PanelResult {
   noise: boolean;
   excludeDq: boolean;
   region: RegionShape | null;
+  zeroRule: ZeroRule;
 }
 
 const UNITS: readonly StatisticsUnit[] = ["raw", "normalized", "16bit"];
@@ -79,6 +85,7 @@ function StatisticsPanel({ filePath, composite: isShowingComposite, rgbPath, mea
   const [unit, setUnit] = useState<StatisticsUnit>("raw");
   const [useRegion, setUseRegion] = useState(false);
   const [noise, setNoise] = useState(false);
+  const [zeroRule, setZeroRule] = useState<ZeroRule>("auto");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<PanelResult | null>(null);
@@ -92,7 +99,7 @@ function StatisticsPanel({ filePath, composite: isShowingComposite, rgbPath, mea
     setError(null);
     try {
       if (isShowingComposite) {
-        const res = await computeStatisticsComposite(noise, rgbPath);
+        const res = await computeStatisticsComposite(noise, rgbPath, zeroRule);
         if (requestSeqRef.current !== seq) return;
         setResult({
           channels: [
@@ -109,10 +116,11 @@ function StatisticsPanel({ filePath, composite: isShowingComposite, rgbPath, mea
           noise,
           excludeDq,
           region: null,
+          zeroRule,
         });
       } else if (filePath) {
         const region = useRegion ? selectedShape : null;
-        const res = await computeStatistics(filePath, { excludeDq, region, noise });
+        const res = await computeStatistics(filePath, { excludeDq, region, noise, zeroRule });
         if (requestSeqRef.current !== seq) return;
         setResult({
           channels: [{ label: "K", body: res }],
@@ -125,6 +133,7 @@ function StatisticsPanel({ filePath, composite: isShowingComposite, rgbPath, mea
           noise,
           excludeDq,
           region,
+          zeroRule,
         });
       }
     } catch (e: unknown) {
@@ -132,7 +141,7 @@ function StatisticsPanel({ filePath, composite: isShowingComposite, rgbPath, mea
     } finally {
       if (requestSeqRef.current === seq) setLoading(false);
     }
-  }, [filePath, isShowingComposite, rgbPath, noise, useRegion, selectedShape, excludeDq]);
+  }, [filePath, isShowingComposite, rgbPath, noise, useRegion, selectedShape, excludeDq, zeroRule]);
 
   const runRef = useRef(run);
   runRef.current = run;
@@ -189,15 +198,15 @@ function StatisticsPanel({ filePath, composite: isShowingComposite, rgbPath, mea
     noise,
     excludeDq,
     region: useRegion && !isShowingComposite ? selectedShape : null,
+    zeroRule,
   });
   const stale = result !== null && !logReady;
-  const emptyChannels = result ? result.channels.filter((c) => isEmptySelection(c.body.statistics)).map((c) => c.label) : [];
-  const emptySelection =
-    emptyChannels.length === 0
-      ? null
-      : emptyChannels.length === result?.channels.length
-        ? EMPTY_SELECTION_REASON
-        : `${emptyChannels.join(", ")}: ${EMPTY_SELECTION_REASON}`;
+  const rawColumns = useMemo(
+    () => (result ? result.channels.map((c) => ({ label: c.label, stats: c.body.statistics })) : []),
+    [result],
+  );
+  const emptySelection = emptySelectionText(rawColumns);
+  const zeroSummary = zeroRuleSummary(rawColumns);
   const dqGap =
     result && result.excludeDq && !result.masked && !result.composite
       ? dqExclusionGap({ planeReason: file?.path === filePath ? file.result?.plane?.dq_unavailable : null, flagTable })
@@ -222,10 +231,12 @@ function StatisticsPanel({ filePath, composite: isShowingComposite, rgbPath, mea
       noiseMethod: result.channels.find((c) => c.body.noise)?.body.noise?.method ?? null,
       exportedUtc: new Date().toISOString(),
       emptySelection,
+      zeroRuleRequested: result.zeroRule,
+      zeroRuleApplied: zeroRuleApplied(rawColumns),
     });
     navigator.clipboard?.writeText(csv);
     flagCopied();
-  }, [result, stale, converted, noiseSigmas, unit, flagCopied, provenance.file, dqGap, emptySelection]);
+  }, [result, stale, converted, noiseSigmas, unit, flagCopied, provenance.file, dqGap, emptySelection, rawColumns]);
 
   const handleLog = useCallback(() => {
     if (!logReady || !result) return;
@@ -234,7 +245,6 @@ function StatisticsPanel({ filePath, composite: isShowingComposite, rgbPath, mea
   }, [logReady, result, provenance]);
 
   const hasTarget = Boolean(filePath) || isShowingComposite;
-  const zerosLeftOut = result && !result.composite ? result.channels[0].body.statistics.padding : 0;
 
   return (
     <div className="ab-panel overflow-hidden">
@@ -273,6 +283,30 @@ function StatisticsPanel({ filePath, composite: isShowingComposite, rgbPath, mea
           </div>
         </div>
 
+        <div className="flex items-center justify-between">
+          <span className="text-xs text-zinc-400" title={ZERO_RULE_TITLE}>
+            Zeros
+          </span>
+          <div role="group" aria-label="Zero rule" title={ZERO_RULE_TITLE} className="flex rounded overflow-hidden border border-zinc-800">
+            {ZERO_RULES.map((rule) => {
+              const active = zeroRule === rule;
+              return (
+                <button
+                  key={rule}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setZeroRule(rule)}
+                  className={`px-2 py-0.5 text-[9px] font-mono transition-colors ${
+                    active ? "bg-sky-600/30 text-sky-200" : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {ZERO_RULE_LABELS[rule]}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <Toggle
           label={selectedShape ? `Selected region only (${selectedShape.shape})` : "Selected region only"}
           checked={useRegion}
@@ -301,7 +335,7 @@ function StatisticsPanel({ filePath, composite: isShowingComposite, rgbPath, mea
                 {result.elapsedMs}ms
                 {result.regionKind ? ` | ${result.regionKind} region` : " | full frame"}
                 {result.masked ? ` | DQ excluded: ${result.dqExcluded ?? 0}` : ""}
-                {zerosLeftOut > 0 ? ` | zeros left out: ${zerosLeftOut}` : ""}
+                {zeroSummary ? ` | ${zeroSummary}` : ""}
                 {result.unit ? ` | BUNIT ${result.unit}` : ""}
               </span>
               <button

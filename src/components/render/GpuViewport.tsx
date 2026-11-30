@@ -1,7 +1,8 @@
 import { useCallback, useRef, useState, memo } from "react";
 import { ZoomIn, ZoomOut, Maximize, Move, Crosshair, Eye } from "lucide-react";
-import { useViewerTransform, ZOOM_PRESETS } from "../../hooks/useViewerTransform";
-import { screenToImagePixel } from "../../utils/pixelMapping";
+import { VIEWER_KEY_SHORTCUTS, useViewerTransform, ZOOM_PRESETS } from "../../hooks/useViewerTransform";
+import { useViewerFrameKeys, useViewerFrameStep } from "../preview/useViewerFrameKeys";
+import { DEFAULT_ROW_ORDER, rasterFlip, screenToImagePixel, type RowOrder } from "../../utils/pixelMapping";
 import { imageRenderingFor, previewTextureBadge, screenPixelRatio } from "../../utils/viewerZoom";
 import { CANVAS_HINT_CLASS, previewTextureTitle, viewerClickRoute } from "../../utils/previewShell";
 import { viewScaleAttributes } from "../../utils/starOverlay";
@@ -22,6 +23,7 @@ interface GpuViewportProps {
   renderH: number;
   fitsW?: number;
   fitsH?: number;
+  rowOrder?: RowOrder;
   deepZoomOffered?: boolean;
   crosshairEnabled?: boolean;
   regionsEnabled?: boolean;
@@ -44,6 +46,7 @@ function GpuViewport({
   renderH,
   fitsW,
   fitsH,
+  rowOrder = DEFAULT_ROW_ORDER,
   deepZoomOffered = true,
   crosshairEnabled = false,
   regionsEnabled = false,
@@ -74,7 +77,7 @@ function GpuViewport({
   const {
     attachContainer,
     transform, transformRef, setTransform,
-    fitToWindow, zoomToFits, zoomIn, zoomOut, setOneToOne,
+    fitToWindow, zoomToFits, zoomIn, zoomOut, setOneToOne, onKeyDown: viewerKeyDown,
     hasRenderDims, zoomPct, isPresetActive,
   } = useViewerTransform({ containerRef, renderW, renderH, fitsW: effFitsW, fitsH: effFitsH });
 
@@ -84,6 +87,11 @@ function GpuViewport({
   if (holdOriginal && !originalUsable) setHoldOriginal(false);
   const showOriginal = holdOriginal && originalUsable;
   const textureBadge = previewTextureBadge(renderW, effFitsW);
+  const frameKeys = useViewerFrameKeys(useViewerFrameStep());
+  const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
+    frameKeys?.onKeyDown(e);
+    viewerKeyDown(e);
+  }, [frameKeys, viewerKeyDown]);
 
   const startHold = useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0) return;
@@ -130,12 +138,12 @@ function GpuViewport({
         if (!rect) return;
         const coord = screenToImagePixel(
           e.clientX, e.clientY, rect, transformRef.current,
-          renderW, renderH, effFitsW, effFitsH,
+          renderW, renderH, effFitsW, effFitsH, rowOrder,
         );
         if (coord) onMousePixel(coord.x, coord.y);
       }
     },
-    [onMousePixel, hasRenderDims, renderW, renderH, effFitsW, effFitsH, setTransform, transformRef],
+    [onMousePixel, hasRenderDims, renderW, renderH, effFitsW, effFitsH, rowOrder, setTransform, transformRef],
   );
 
   const handlePointerUp = useCallback(() => {
@@ -147,7 +155,7 @@ function GpuViewport({
     (e: React.MouseEvent<HTMLElement>) => {
       const rect = hasRenderDims ? containerRef.current?.getBoundingClientRect() : undefined;
       const coord = rect
-        ? screenToImagePixel(e.clientX, e.clientY, rect, transformRef.current, renderW, renderH, effFitsW, effFitsH)
+        ? screenToImagePixel(e.clientX, e.clientY, rect, transformRef.current, renderW, renderH, effFitsW, effFitsH, rowOrder)
         : null;
       const route = viewerClickRoute({
         press: clickStart.current,
@@ -161,8 +169,10 @@ function GpuViewport({
       if (route === "pixel") onPixelClick?.(coord.x, coord.y);
       else onCanvasPixelClick?.(coord.x, coord.y);
     },
-    [cursorMode, onPixelClick, hasRenderDims, renderW, renderH, effFitsW, effFitsH, onCanvasPixelClick, transformRef],
+    [cursorMode, onPixelClick, hasRenderDims, renderW, renderH, effFitsW, effFitsH, rowOrder, onCanvasPixelClick, transformRef],
   );
+
+  const rasterTransform = rasterFlip(rowOrder);
 
   const canvasLayerStyle: React.CSSProperties = {
     transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})`,
@@ -183,7 +193,7 @@ function GpuViewport({
           <button onClick={zoomIn} className="ab-viewer-btn" title="Zoom in" aria-label="Zoom in"><ZoomIn size={14} /></button>
           <button onClick={zoomOut} className="ab-viewer-btn" title="Zoom out" aria-label="Zoom out"><ZoomOut size={14} /></button>
           <button onClick={fitToWindow} className="ab-viewer-btn" title="Fit to window" aria-label="Fit to window"><Maximize size={14} /></button>
-          <button onClick={setOneToOne} className="ab-viewer-btn ab-viewer-btn-text" title="1:1 Pixel (one FITS pixel per screen pixel)">1:1</button>
+          <button onClick={setOneToOne} className="ab-viewer-btn ab-viewer-btn-text" title="1:1 Pixel (one FITS pixel per screen pixel)" aria-label="One FITS pixel per screen pixel">1:1</button>
         </div>
 
         {crosshairEnabled && (
@@ -194,6 +204,7 @@ function GpuViewport({
                 onClick={() => pointerModeStore.set("pan")}
                 className={`ab-viewer-btn ${cursorMode === "pan" ? "ab-viewer-btn-active" : ""}`}
                 title="Pan"
+                aria-label="Pan"
                 aria-pressed={cursorMode === "pan"}
               >
                 <Move size={14} />
@@ -202,6 +213,7 @@ function GpuViewport({
                 onClick={() => pointerModeStore.set("crosshair")}
                 className={`ab-viewer-btn ${cursorMode === "crosshair" ? "ab-viewer-btn-active" : ""}`}
                 title="Crosshair"
+                aria-label="Crosshair"
                 aria-pressed={cursorMode === "crosshair"}
               >
                 <Crosshair size={14} />
@@ -251,6 +263,7 @@ function GpuViewport({
               key={z}
               onClick={() => zoomToFits(z)}
               className={`ab-viewer-zoom-preset ${isPresetActive(z) ? "ab-viewer-zoom-preset-active" : ""}`}
+              aria-pressed={isPresetActive(z)}
             >
               {z >= 1 ? `${z}x` : `${Math.round(z * 100)}%`}
             </button>
@@ -261,6 +274,11 @@ function GpuViewport({
       <div
         ref={attachContainer}
         className="ab-viewer-canvas"
+        tabIndex={0}
+        role="group"
+        aria-label="Image viewer"
+        aria-keyshortcuts={VIEWER_KEY_SHORTCUTS}
+        onKeyDown={handleKeyDown}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -269,24 +287,26 @@ function GpuViewport({
         style={{ cursor: isPanning ? "grabbing" : cursorMode === "pan" ? "grab" : "crosshair" }}
       >
         <div style={canvasLayerStyle}>
-          {children}
-          {original && originalUsable && (
-            <img
-              src={original.url}
-              alt="Original"
-              draggable={false}
-              style={{
-                position: "absolute",
-                top: 0,
-                left: 0,
-                width: "100%",
-                height: "100%",
-                maxWidth: "none",
-                pointerEvents: "none",
-                display: showOriginal ? "block" : "none",
-              }}
-            />
-          )}
+          <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", transform: rasterTransform }}>
+            {children}
+            {original && originalUsable && (
+              <img
+                src={original.url}
+                alt="Original"
+                draggable={false}
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  left: 0,
+                  width: "100%",
+                  height: "100%",
+                  maxWidth: "none",
+                  pointerEvents: "none",
+                  display: showOriginal ? "block" : "none",
+                }}
+              />
+            )}
+          </div>
           {overlayCanvasRef && (
             <canvas
               ref={overlayCanvasRef}
@@ -297,7 +317,7 @@ function GpuViewport({
           {dqCanvasRef && (
             <canvas
               ref={dqCanvasRef}
-              style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none", display: "none" }}
+              style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none", display: "none", transform: rasterTransform }}
             />
           )}
         </div>
@@ -308,6 +328,7 @@ function GpuViewport({
           renderH={renderH}
           fitsW={effFitsW}
           fitsH={effFitsH}
+          rowOrder={rowOrder}
           enabled={regionsActive}
         />
         <RegionsLayer
@@ -317,6 +338,7 @@ function GpuViewport({
           renderH={renderH}
           fitsW={effFitsW}
           fitsH={effFitsH}
+          rowOrder={rowOrder}
           enabled={regionsActive}
         />
         {(canvasHint || regionHint) && (

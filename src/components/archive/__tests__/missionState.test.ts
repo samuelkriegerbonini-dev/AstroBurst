@@ -76,6 +76,16 @@ describe("missionEntries", () => {
     expect(missionEntries(probed, "locked").find((e) => e.id === "tess")).toMatchObject({ enabled: true, reason: "search and metadata; no preview images at MAST", status: "open" });
   });
 
+  it("says what the engine says about a mission MAST does not publish, instead of an HTTP status", () => {
+    const note = "MAST does not publish this mission today (checked 2026-11-25)";
+    const published = MISSIONS.map((m) => (m.availability === "not_deployed" ? { ...m, note, checkedOn: "2026-11-25" } : m));
+    const entries = missionEntries(published, "locked");
+    for (const id of ["roman_spectra", "tess", "multi_mission"]) {
+      expect(entries.find((e) => e.id === id)).toMatchObject({ enabled: false, reason: note, status: "not served by MAST" });
+    }
+    expect(moreMenuView(published, "locked", {}, "jwst", Date.now()).notServed.map((e) => e.reason)).toEqual([note, note, note]);
+  });
+
   it("uses the probe date in the reason", () => {
     const probed = MISSIONS.map((m) => (m.id === "tess" ? { ...m, checkedOn: "2026-11-02" } : m));
     expect(missionEntries(probed, "locked").find((e) => e.id === "tess")?.reason).toBe("not deployed by MAST (HTTP 404, checked 2026-11-02)");

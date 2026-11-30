@@ -7,6 +7,11 @@ export interface AppConfig {
   mast_quota_gb: number | null;
 }
 
+export interface LoadedConfig extends AppConfig {
+  version: number;
+  warnings: string[];
+}
+
 export interface ApiKeyResult {
   stored: boolean;
   hint: string | null;

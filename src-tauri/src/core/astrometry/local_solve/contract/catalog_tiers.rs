@@ -1,7 +1,7 @@
 #[cfg(test)]
 use std::path::Path;
 
-use crate::core::astrometry::catalog::CatalogRow;
+use crate::core::astrometry::catalog::{CatalogRow, GAIA_REFERENCE_EPOCH_YEAR};
 #[cfg(test)]
 use crate::core::astrometry::healpix_cat::{HealpixCatalog, MmapSource};
 
@@ -44,6 +44,12 @@ pub trait CatalogProvider: Send + Sync {
 
     fn fixed_epoch_year(&self) -> Option<f64> {
         None
+    }
+
+    fn reference_epoch_year(&self) -> f64 {
+        self.fixed_epoch_year()
+            .filter(|year| year.is_finite())
+            .unwrap_or(GAIA_REFERENCE_EPOCH_YEAR)
     }
 
     fn answering_host(&self) -> Option<String> {

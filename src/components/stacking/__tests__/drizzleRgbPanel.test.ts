@@ -105,6 +105,14 @@ describe("DrizzleRgbPanel Open in Files", () => {
   it("offers no Open in Files when the drizzle wrote no FITS", async () => {
     expect(named(await drizzled({ fits_path: null }), "Open in Files")).toBeUndefined();
   });
+
+  it("says which ERR and WHT planes the colour cube carries, and nothing for frames without planes", async () => {
+    const planes = { error_extension: "ERR", weight_extension: "WHT", weight_kind: "overlap" as const, dq_frames: 4, error_frames: 4, weight_frames: 0, excluded_pixels: 3 };
+    const line = "ERR and WHT extensions written (WHT: sum of drop overlap areas). 3 flagged pixels left out; DQ planes in 4 frames, error planes in 4, weight planes in 0.";
+    expect(textOf(await drizzled({ companion_planes: planes }))).toContain(line);
+    hooks.mount();
+    expect(textOf(await drizzled({ companion_planes: null }))).not.toContain("extension");
+  });
 });
 
 const SX13_LIGHTS = ["frame_0001.fits", "frame_0002.fits", "frame_0003.fits", "frame_0004.fits", "frame_0005.fits", "frame_0006.fits"].map((name) =>
@@ -206,6 +214,17 @@ describe("DrizzleRgbPanel in mono", () => {
     expect(stackProgressHolder()).toBeNull();
   });
 
+  it("says which ERR and WHT planes the mono drizzle wrote", async () => {
+    const planes = { error_extension: null, weight_extension: "WHT", weight_kind: "overlap_ivar" as const, dq_frames: 0, error_frames: 1, weight_frames: 2, excluded_pixels: 0 };
+    vi.mocked(drizzleFrames).mockResolvedValue({ ...MONO_REPLY, companion_planes: planes });
+    const view = autoAssigned(SX13);
+    void (runButton(view())?.props.onClick as () => Promise<void>)();
+    await vi.waitFor(() => expect(textOf(view())).toContain("Drizzle R (mono) Complete"));
+    expect(textOf(view())).toContain(
+      "WHT extension written (WHT: sum of drop overlap times inverse variance), no ERR (see warnings). 0 flagged pixels left out; DQ planes in 0 frames, error planes in 1, weight planes in 2.",
+    );
+  });
+
   it("shows a mono result card with the one channel and no white balance", async () => {
     vi.mocked(drizzleFrames).mockResolvedValue(MONO_REPLY);
     const view = autoAssigned(SX13);
@@ -215,6 +234,39 @@ describe("DrizzleRgbPanel in mono", () => {
     expect(items.map((i) => i.label)).toEqual(["Output", "Scale", "Kernel", "R frames", "Rejected"]);
     (named(view(), "Open in Files")?.props.onClick as () => void)();
     expect(ingest.showWhenLoaded).toHaveBeenLastCalledWith("C:/out/frame_0001_drizzle6.fits");
+  });
+
+  it("disables pixfrac for the Lanczos3 kernel, says it is not used, and sends the pixfrac 1 that Lanczos3 works with", async () => {
+    vi.mocked(drizzleFrames).mockResolvedValue(MONO_REPLY);
+    const view = autoAssigned(SX13);
+    expect(labelled(view(), "Pixfrac")?.props.value).toBe(0.7);
+    expect(labelled(view(), "Pixfrac")?.props.disabled ?? false).toBe(false);
+    const kernelSelect = nodes(view()).find((el) => el.type === "select" && el.props.value === "square");
+    (kernelSelect?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "lanczos3" } });
+    expect(labelled(view(), "Pixfrac")?.props).toMatchObject({ value: 1, disabled: true, hint: "Not used by Lanczos3" });
+    void (runButton(view())?.props.onClick as () => Promise<void>)();
+    await vi.waitFor(() => expect(vi.mocked(drizzleFrames)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(drizzleFrames).mock.calls[0][2]).toMatchObject({ kernel: "lanczos3", pixfrac: 1 });
+    await vi.waitFor(() => expect(textOf(view())).toContain("Drizzle R (mono) Complete"));
+    const lanczos = nodes(view()).find((el) => el.type === "select" && el.props.value === "lanczos3");
+    (lanczos?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "gaussian" } });
+    expect(labelled(view(), "Pixfrac")?.props).toMatchObject({ value: 0.7, hint: undefined });
+    expect(labelled(view(), "Pixfrac")?.props.disabled ?? false).toBe(false);
+  });
+
+  it("lists the alignment of every drizzled frame with the star fit when there is one", async () => {
+    vi.mocked(drizzleFrames).mockResolvedValue({
+      ...MONO_REPLY,
+      alignment: [
+        { path: SX13_LIGHTS[0].path, method_used: "reference", confidence: null, included: true, matched_stars: null, inliers: null, residual_px: null },
+        { path: SX13_LIGHTS[1].path, method_used: "affine", confidence: 1, included: true, matched_stars: 25, inliers: 22, residual_px: 0.347 },
+      ],
+    });
+    const view = autoAssigned(SX13);
+    void (runButton(view())?.props.onClick as () => Promise<void>)();
+    await vi.waitFor(() => expect(textOf(view())).toContain("Drizzle R (mono) Complete"));
+    const lines = nodes(byTestId(view(), "stack-alignment")).filter((el) => el.type === "li").map((el) => textOf(el.props.children));
+    expect(lines).toEqual(["frame_0001.fits: reference", "frame_0002.fits: affine, 22 of 25 stars, 0.35 px"]);
   });
 
   it("names a mono drizzle of Ha frames put in R after their filter and hands the result to the viewer", async () => {

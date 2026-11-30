@@ -2,7 +2,7 @@ import type { MastDownloadAction, MastDownloadInput, MastDownloadItem, MastError
 import { isTextTableFile, isValidFitsFile } from "../../../utils/validation";
 import { cubeClickOpensCube } from "../../../utils/previewShell";
 import type { DockLayout, DockToolId } from "../../../utils/dockLayout";
-import { calibrationOf, formatBytes } from "./productView";
+import { calibrationOf, formatBytes, versionText } from "./productView";
 
 export const CONFIRM_ABOVE_BYTES = 1_000_000_000;
 export const NOT_VERIFIED_TEXT = "not verified against MAST";
@@ -18,7 +18,6 @@ export const ACTION_LABELS: Readonly<Record<MastDownloadAction, string>> = {
 const OPENS_IN_WORKSPACE: readonly MastOpensAs[] = ["image", "cube", "spectrum", "ramp"];
 const OPENS_SPECTRA_TOOL: readonly MastOpensAs[] = ["cube", "spectrum", "ramp"];
 const MAST_URI_PREFIX = "mast:";
-const DEFAULT_PRODUCT_URI = /^mast:[A-Za-z_]+\/product\/[^/]+$/;
 const FIELD_PREFIX = /^[A-Za-z]+: /;
 const MAST_FOLDER = /^(.*?[\\/]mast)[\\/]/i;
 
@@ -97,7 +96,7 @@ export function downloadInput(product: MastProduct, program: string | null, repl
     filename: product.filename,
     program: trimmed ? trimmed : null,
     sizeBytes: product.sizeBytes,
-    uri: product.mastUri.startsWith(MAST_URI_PREFIX) && !DEFAULT_PRODUCT_URI.test(product.mastUri) ? product.mastUri : null,
+    uri: product.mastUri.startsWith(MAST_URI_PREFIX) ? product.mastUri : null,
     opensAs: product.opensAs,
     replace,
   };
@@ -105,7 +104,7 @@ export function downloadInput(product: MastProduct, program: string | null, repl
 }
 
 export function recoveryInput(item: MastDownloadItem): MastDownloadInput {
-  return {
+  const input: MastDownloadInput = {
     datasetId: item.datasetId,
     filename: item.filename,
     program: item.program,
@@ -114,6 +113,12 @@ export function recoveryInput(item: MastDownloadItem): MastDownloadInput {
     opensAs: item.opensAs,
     replace: item.replace || item.action === "replace" || item.action === "redownload",
   };
+  return item.calibration ? { ...input, calibration: item.calibration } : input;
+}
+
+export function downloadVersionText(item: MastDownloadItem): string | null {
+  if (item.state !== "done" || !item.calibration) return null;
+  return versionText({ jdavizUri: null, calibrationVersion: item.calibration.calibrationSoftwareVersion || null, crdsVersion: item.calibration.crdsContext || null });
 }
 
 function percent(item: MastDownloadItem): number | null {

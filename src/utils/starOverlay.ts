@@ -1,20 +1,22 @@
-import { centreToEdge } from "./pixelMapping";
+import { centreToEdge, rowFromTop, type RowOrder } from "./pixelMapping";
 
 export interface CanvasFit {
   scale: number;
   ox: number;
   oy: number;
+  imageH: number;
+  rowOrder: RowOrder;
 }
 
-export function fitImageToCanvas(canvasW: number, canvasH: number, imageW: number, imageH: number): CanvasFit {
+export function fitImageToCanvas(canvasW: number, canvasH: number, imageW: number, imageH: number, rowOrder: RowOrder): CanvasFit {
   const iw = imageW > 0 ? imageW : 1;
   const ih = imageH > 0 ? imageH : 1;
   const scale = Math.min(canvasW / iw, canvasH / ih);
-  return { scale, ox: (canvasW - iw * scale) / 2, oy: (canvasH - ih * scale) / 2 };
+  return { scale, ox: (canvasW - iw * scale) / 2, oy: (canvasH - ih * scale) / 2, imageH: ih, rowOrder };
 }
 
 export function imagePointToCanvas(x: number, y: number, fit: CanvasFit): { x: number; y: number } {
-  return { x: fit.ox + centreToEdge(x) * fit.scale, y: fit.oy + centreToEdge(y) * fit.scale };
+  return { x: fit.ox + centreToEdge(x) * fit.scale, y: fit.oy + rowFromTop(centreToEdge(y), fit.imageH, fit.rowOrder) * fit.scale };
 }
 
 export function fitsPixelToCanvas(x: number, y: number, fit: CanvasFit): { x: number; y: number } {

@@ -7,6 +7,10 @@ use rayon::prelude::*;
 
 use crate::core::alignment::pair;
 use crate::core::imaging::stats::is_valid_pixel;
+use crate::core::stacking::planes::{
+    check_planes, cropped_plane, plan_planes, planes_in_use, resampled_sigma, typical_inverse_variance,
+    without_excluded, FramePlanes,
+};
 use crate::core::stacking::{
     never_cancelled, no_stage, stop_if_cancelled, CancelCheck, StageCallback, STAGE_ALIGN, STAGE_COMBINE,
 };
@@ -14,7 +18,7 @@ use crate::math::median::{exact_mad_mut, f32_cmp, median_f32_mut};
 use crate::types::constants::MAD_TO_SIGMA;
 use crate::types::stacking::{
     CombineMethod, FrameAlignment, NormalizationMethod, RejectionMethod, RejectionNormalization,
-    RejectionParams, StackConfig, StackResult, StarFit,
+    RejectionParams, StackConfig, StackResult, StarFit, WeightKind,
 };
 
 const MEAN_ABS_DEV_TO_SIGMA: f64 = 1.2533141;
@@ -35,6 +39,7 @@ const SMALL_SAMPLE_MAX: usize = 5;
 const STUDENT3_SERIES_FROM: f64 = 30.0;
 const STUDENT3_SERIES_TERMS: i32 = 8;
 const STUDENT3_BISECTIONS: usize = 80;
+const NEGLIGIBLE_WEIGHT: f64 = 1e-12;
 
 pub const E_SIZES_ALIGN_OFF: &str = "Frames have different sizes (frame 1 is {w1}x{h1}, frame {k} is {wk}x{hk}); with alignment off they would be stacked by their top-left corner. Turn alignment on, or crop/resample the frames to one size first.";
 pub const W_SIZES_CROPPED: &str = "Frames {list} were cropped to the smallest frame ({w}x{h}) at the top-left before alignment.";
@@ -568,12 +573,26 @@ fn weighted_mean(kept: &[Sample], weights: &[f64]) -> f32 {
         vsum += s.value as f64 * w;
         wsum += w;
     }
-    if wsum > 1e-12 {
+    if wsum > NEGLIGIBLE_WEIGHT {
         (vsum / wsum) as f32
-    } else if weights.iter().any(|w| *w > 1e-12) {
+    } else if weights.iter().any(|w| *w > NEGLIGIBLE_WEIGHT) {
         f32::NAN
     } else {
         plain_mean(kept)
+    }
+}
+
+fn kept_weight_sum(kept: &[Sample], weights: Option<&[f64]>, combine: CombineMethod) -> (f64, bool) {
+    let Some(weights) = weights.filter(|_| combine == CombineMethod::Mean) else {
+        return (kept.len() as f64, true);
+    };
+    let sum: f64 = kept.iter().map(|s| weights.get(s.frame as usize).copied().unwrap_or(1.0)).sum();
+    if sum > NEGLIGIBLE_WEIGHT {
+        (sum, false)
+    } else if weights.iter().any(|w| *w > NEGLIGIBLE_WEIGHT) {
+        (0.0, false)
+    } else {
+        (kept.len() as f64, true)
     }
 }
 
@@ -795,6 +814,50 @@ pub(crate) fn rejection_rescaling(
         .collect()
 }
 
+struct PlaneRows<'a> {
+    sigmas: Vec<Option<&'a [f32]>>,
+    sigma_scales: Vec<f64>,
+    frame_factors: Vec<f64>,
+    weighted: bool,
+    weight_unit: f64,
+    propagate: bool,
+}
+
+impl PlaneRows<'_> {
+    fn sigma_at(&self, frame: usize, idx: usize) -> f64 {
+        self.sigmas[frame].map_or(f64::NAN, |sigma| sigma[idx] as f64 * self.sigma_scales[frame])
+    }
+
+    fn pixel_weight(&self, frame: usize, idx: usize) -> f64 {
+        let sigma = self.sigma_at(frame, idx);
+        if sigma.is_finite() && sigma > 0.0 {
+            self.frame_factors[frame] / (sigma * sigma * self.weight_unit)
+        } else {
+            0.0
+        }
+    }
+
+    fn error_and_weight(&self, kept: &[Sample], weights: Option<&[f64]>, combine: CombineMethod, idx: usize) -> (f32, f32) {
+        let (sum, unit_weights) = kept_weight_sum(kept, weights, combine);
+        let weight = if self.weighted { sum * self.weight_unit } else { sum };
+        if !self.propagate || !(sum > 0.0) {
+            return (f32::NAN, weight as f32);
+        }
+        let variance: f64 = kept
+            .iter()
+            .map(|s| {
+                let frame = s.frame as usize;
+                let w = match weights.filter(|_| !unit_weights) {
+                    Some(weights) => weights.get(frame).copied().unwrap_or(1.0),
+                    None => 1.0,
+                };
+                (w * self.sigma_at(frame, idx)).powi(2)
+            })
+            .sum();
+        ((variance.sqrt() / sum) as f32, weight as f32)
+    }
+}
+
 struct RowCombiner<'a> {
     slices: &'a [&'a [f32]],
     cols: usize,
@@ -802,6 +865,7 @@ struct RowCombiner<'a> {
     reference_location: f32,
     weights: Option<&'a [f64]>,
     params: &'a RejectionParams,
+    planes: Option<&'a PlaneRows<'a>>,
 }
 
 impl RowCombiner<'_> {
@@ -811,13 +875,19 @@ impl RowCombiner<'_> {
         row_buf: &mut [f32],
         mut low_map: Option<&mut [u16]>,
         mut high_map: Option<&mut [u16]>,
+        mut error_and_weight: Option<(&mut [f32], &mut [f32])>,
     ) -> u64 {
         let base = y * self.cols;
         let mut rejected: u64 = 0;
         let mut samples: Vec<Sample> = Vec::with_capacity(self.slices.len());
         let mut scratch = KernelScratch::default();
+        let mut pixel_weights: Vec<f64> = match self.planes {
+            Some(planes) if planes.weighted => vec![0.0; self.slices.len()],
+            _ => Vec::new(),
+        };
         for x in 0..self.cols {
             samples.clear();
+            pixel_weights.fill(0.0);
             let idx = base + x;
             for (i, s) in self.slices.iter().enumerate() {
                 let v = s[idx];
@@ -829,8 +899,12 @@ impl RowCombiner<'_> {
                     None => v,
                 };
                 samples.push(Sample::normalized(v, cmp, i as u16));
+                if let (Some(planes), Some(weight)) = (self.planes, pixel_weights.get_mut(i)) {
+                    *weight = planes.pixel_weight(i, idx);
+                }
             }
-            let out = reject_and_combine_with(&mut samples, self.weights, self.params, &mut scratch);
+            let weights = if pixel_weights.is_empty() { self.weights } else { Some(pixel_weights.as_slice()) };
+            let out = reject_and_combine_with(&mut samples, weights, self.params, &mut scratch);
             row_buf[x] = out.value;
             rejected += out.rejected_low as u64 + out.rejected_high as u64;
             if let Some(low) = low_map.as_deref_mut() {
@@ -838,6 +912,9 @@ impl RowCombiner<'_> {
             }
             if let Some(high) = high_map.as_deref_mut() {
                 high[x] = out.rejected_high;
+            }
+            if let (Some(planes), Some((error, weight))) = (self.planes, error_and_weight.as_mut()) {
+                (error[x], weight[x]) = planes.error_and_weight(&samples[..out.kept], weights, self.params.combine, idx);
             }
         }
         rejected
@@ -865,6 +942,16 @@ pub fn stack_images_staged(
     cancelled: CancelCheck,
     on_stage: StageCallback,
 ) -> Result<StackResult> {
+    stack_images_with_planes(images, &[], config, cancelled, on_stage)
+}
+
+pub fn stack_images_with_planes(
+    images: &[Array2<f32>],
+    planes: &[FramePlanes],
+    config: &StackConfig,
+    cancelled: CancelCheck,
+    on_stage: StageCallback,
+) -> Result<StackResult> {
     if images.is_empty() {
         bail!("No images to stack");
     }
@@ -872,6 +959,7 @@ pub fn stack_images_staged(
     let n = images.len();
     validate_frame_weights(config.weights.as_deref(), n)?;
     validate_minmax_counts(config.rejection, config.minmax_low, config.minmax_high, n)?;
+    check_planes(images, planes)?;
 
     let min_rows = images.iter().map(|img| img.dim().0).min().unwrap_or(0);
     let min_cols = images.iter().map(|img| img.dim().1).min().unwrap_or(0);
@@ -905,24 +993,40 @@ pub fn stack_images_staged(
         }
     }
 
-    let ref_cropped = crop_to(&images[0], min_rows, min_cols);
+    let mut excluded_pixels = 0u64;
+    let frames: Vec<Cow<Array2<f32>>> = images
+        .iter()
+        .enumerate()
+        .map(|(i, image)| {
+            let (frame, blanked) = without_excluded(image, planes.get(i));
+            excluded_pixels += blanked;
+            frame
+        })
+        .collect();
+    let sigma_plane =
+        |i: usize| planes.get(i).and_then(|frame| frame.sigma.as_ref()).map(|sigma| cropped_plane(sigma, min_rows, min_cols));
+
+    let ref_cropped = crop_to(frames[0].as_ref(), min_rows, min_cols);
     let reference = pair::AlignReference::new(ref_cropped.as_ref());
 
     let mut aligned: Vec<Cow<Array2<f32>>> = Vec::with_capacity(n);
+    let mut sigmas: Vec<Option<Cow<Array2<f32>>>> = Vec::with_capacity(n);
     let mut members: Vec<usize> = Vec::with_capacity(n);
     let mut offsets: Vec<(i32, i32)> = vec![(0, 0); n];
     let mut alignment: Vec<FrameAlignment> = Vec::with_capacity(n);
 
     aligned.push(Cow::Borrowed(ref_cropped.as_ref()));
+    sigmas.push(sigma_plane(0));
     members.push(0);
     alignment.push(FrameAlignment::reference());
 
-    for (i, image) in images.iter().enumerate().skip(1) {
+    for (i, image) in frames.iter().enumerate().skip(1) {
         stop_if_cancelled(cancelled)?;
-        let cropped = crop_to(image, min_rows, min_cols);
+        let cropped = crop_to(image.as_ref(), min_rows, min_cols);
 
         if !config.align {
             aligned.push(cropped);
+            sigmas.push(sigma_plane(i));
             members.push(i);
             alignment.push(FrameAlignment::unaligned());
             continue;
@@ -947,6 +1051,9 @@ pub fn stack_images_staged(
         });
         if result.registered {
             offsets[i] = (result.center_offset.0.round() as i32, result.center_offset.1.round() as i32);
+            sigmas.push(sigma_plane(i).map(|sigma| {
+                Cow::Owned(resampled_sigma(cropped.as_ref(), sigma.as_ref(), &transform, min_rows, min_cols))
+            }));
             aligned.push(Cow::Owned(result.aligned));
             members.push(i);
             if let Some(reason) = result.rejection.as_deref() {
@@ -1083,6 +1190,36 @@ pub fn stack_images_staged(
         }
     }
 
+    let plan = planes_in_use(planes).then(|| {
+        let other_combine = (config.combine != CombineMethod::Mean).then(|| config.combine.name());
+        plan_planes(planes, &members, n, other_combine)
+    });
+    if let Some(plan) = &plan {
+        warnings.extend(plan.warnings.iter().cloned());
+    }
+    let plane_rows = plan.as_ref().map(|plan| {
+        let sigma_scales: Vec<f64> = applied.iter().map(|&(_, scale)| scale.abs()).collect();
+        let sigma_slices: Vec<Option<&[f32]>> = sigmas
+            .iter()
+            .map(|sigma| sigma.as_ref().map(|sigma| sigma.as_slice().expect("contiguous")))
+            .collect();
+        let weight_unit = match sigma_slices[0].filter(|_| plan.weighted) {
+            Some(sigma) => typical_inverse_variance(sigma, sigma_scales[0]),
+            None => 1.0,
+        };
+        PlaneRows {
+            frame_factors: match config.weights.as_ref() {
+                Some(given) => members.iter().map(|&i| given[i]).collect(),
+                None => vec![1.0; m],
+            },
+            sigmas: sigma_slices,
+            sigma_scales,
+            weighted: plan.weighted,
+            weight_unit,
+            propagate: plan.propagate,
+        }
+    });
+
     let combiner = RowCombiner {
         slices: &aligned_slices,
         cols,
@@ -1090,20 +1227,41 @@ pub fn stack_images_staged(
         reference_location,
         weights: weights.as_deref(),
         params: &params,
+        planes: plane_rows.as_ref(),
     };
 
     let mut result_data = vec![0.0f32; npix];
     let total_rejected = AtomicU64::new(0);
 
-    let (mut low_map, mut high_map) = if config.rejection_maps {
+    let (mut low_map, mut high_map) = if config.rejection_maps || plane_rows.is_some() {
         (vec![0u16; npix], vec![0u16; npix])
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let (mut error_plane, mut weight_plane) = if plane_rows.is_some() {
+        (vec![f32::NAN; npix], vec![0.0f32; npix])
     } else {
         (Vec::new(), Vec::new())
     };
 
     stop_if_cancelled(cancelled)?;
     on_stage(STAGE_COMBINE);
-    if config.rejection_maps {
+    if plane_rows.is_some() {
+        result_data
+            .par_chunks_mut(cols)
+            .zip(low_map.par_chunks_mut(cols))
+            .zip(high_map.par_chunks_mut(cols))
+            .zip(error_plane.par_chunks_mut(cols))
+            .zip(weight_plane.par_chunks_mut(cols))
+            .enumerate()
+            .for_each(|(y, ((((row_buf, low), high), error), weight))| {
+                if cancelled() {
+                    return;
+                }
+                let rejected = combiner.combine_row(y, row_buf, Some(low), Some(high), Some((error, weight)));
+                total_rejected.fetch_add(rejected, Ordering::Relaxed);
+            });
+    } else if config.rejection_maps {
         result_data
             .par_chunks_mut(cols)
             .zip(low_map.par_chunks_mut(cols))
@@ -1113,7 +1271,7 @@ pub fn stack_images_staged(
                 if cancelled() {
                     return;
                 }
-                let rejected = combiner.combine_row(y, row_buf, Some(low), Some(high));
+                let rejected = combiner.combine_row(y, row_buf, Some(low), Some(high), None);
                 total_rejected.fetch_add(rejected, Ordering::Relaxed);
             });
     } else {
@@ -1124,7 +1282,7 @@ pub fn stack_images_staged(
                 if cancelled() {
                     return;
                 }
-                let rejected = combiner.combine_row(y, row_buf, None, None);
+                let rejected = combiner.combine_row(y, row_buf, None, None, None);
                 total_rejected.fetch_add(rejected, Ordering::Relaxed);
             });
     }
@@ -1141,6 +1299,24 @@ pub fn stack_images_staged(
         (None, None)
     };
 
+    let product_planes = match plan {
+        Some(plan) => {
+            let error = Array2::from_shape_vec((rows, cols), error_plane).context("Failed to reshape the error plane")?;
+            let weight = Array2::from_shape_vec((rows, cols), weight_plane).context("Failed to reshape the weight plane")?;
+            let weight_kind = if plan.weighted && weights.is_some() {
+                WeightKind::FrameWeightsInverseVariance
+            } else if plan.weighted {
+                WeightKind::InverseVariance
+            } else if weights.is_some() && config.combine == CombineMethod::Mean {
+                WeightKind::FrameWeights
+            } else {
+                WeightKind::FrameCount
+            };
+            Some(plan.product(Some(error), weight, weight_kind, excluded_pixels))
+        }
+        None => None,
+    };
+
     Ok(StackResult {
         image: Array2::from_shape_vec((rows, cols), result_data)
             .context("Failed to reshape stacked image")?,
@@ -1153,6 +1329,7 @@ pub fn stack_images_staged(
         weights_applied,
         alignment,
         warnings,
+        planes: product_planes,
     })
 }
 

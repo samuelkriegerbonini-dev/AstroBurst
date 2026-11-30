@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,6 +8,7 @@ use std::time::Instant;
 
 use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::{Client, Url};
+use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
 
@@ -15,12 +17,13 @@ use crate::infra::mast::client::{auth_header, AuthTransport};
 use crate::infra::mast::secret::SecretToken;
 use super::download::ProgressThrottle;
 use super::transfer::{self, Storage, Target, MAX_PRODUCT_BYTES, QUOTA_FOLDERS};
-use crate::core::mast::errors::{bad_input, internal};
+use crate::core::mast::errors::{bad_input, internal, io_cause};
 use crate::core::mast::ids::validate_request_id;
 use crate::core::mast::types::{
     MastCmdError, MastDownloadAction, MastDownloadInput, MastDownloadItem, MastDownloadState,
     MastErrorCode, MastErrorContext, MastMissionId,
 };
+use crate::infra::app::file_lock::try_lock_temporary_file;
 use crate::infra::net::download::{
     download, DownloadError, DownloadObserver, DownloadOutcome, DownloadRequest,
 };
@@ -33,7 +36,12 @@ const SIZE_UNITS: [(f64, &str); 4] = [(1e12, "TB"), (1e9, "GB"), (1e6, "MB"), (1
 const TWO_DECIMALS_FROM: f64 = 1e9;
 const ONE_DECIMAL_BELOW: f64 = 10.0;
 const PART_SUFFIX: &str = ".part";
+const PART_EXTENSION: &str = "part";
+const PART_SIDECAR_SUFFIX: &str = ".part.json";
+const PART_LOCK_SUFFIX: &str = ".part.lock";
 const RECORD_SUFFIX: &str = ".done.json";
+const ITEM_SUFFIX: &str = ".item.json";
+const ITEM_RECORD_VERSION: u32 = 1;
 
 pub type Emit = Arc<dyn Fn(&MastDownloadItem) + Send + Sync>;
 pub type StorageSource = Arc<dyn Fn() -> Result<Storage, MastCmdError> + Send + Sync>;
@@ -127,6 +135,38 @@ struct Job {
     cancel: Arc<AtomicBool>,
     replace: bool,
     mission: MastMissionId,
+    record: ItemRecord,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ItemRecord {
+    version: u32,
+    id: String,
+    request_id: String,
+    mission: MastMissionId,
+    input: MastDownloadInput,
+}
+
+impl ItemRecord {
+    fn of(item: &MastDownloadItem) -> Self {
+        Self {
+            version: ITEM_RECORD_VERSION,
+            id: item.id.clone(),
+            request_id: item.request_id.clone(),
+            mission: item.mission,
+            input: MastDownloadInput {
+                dataset_id: item.dataset_id.clone(),
+                filename: item.filename.clone(),
+                program: item.program.clone(),
+                size_bytes: item.size_bytes,
+                uri: Some(item.uri.clone()),
+                opens_as: item.opens_as,
+                replace: item.replace,
+                calibration: item.calibration.clone(),
+            },
+        }
+    }
 }
 
 fn size_text(bytes: u64) -> String {
@@ -216,6 +256,125 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
 
 fn file_len(path: &Path) -> u64 {
     std::fs::metadata(path).map_or(0, |meta| meta.len())
+}
+
+fn part_bytes(dest: &Path) -> Option<u64> {
+    Some(file_len(&beside(dest, PART_SUFFIX))).filter(|len| *len > 0)
+}
+
+fn remove_present(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+fn busy_part() -> MastCmdError {
+    MastCmdError::new(
+        MastErrorCode::Busy,
+        "the partial file is being written by another AstroBurst window",
+    )
+}
+
+fn discard_part(dest: &Path) -> Result<(), MastCmdError> {
+    let cache = |error: io::Error| MastCmdError::new(MastErrorCode::Cache, io_cause(&error));
+    let _held = try_lock_temporary_file(&beside(dest, PART_LOCK_SUFFIX))
+        .map_err(cache)?
+        .ok_or_else(busy_part)?;
+    for suffix in [PART_SUFFIX, PART_SIDECAR_SUFFIX, ITEM_SUFFIX] {
+        remove_present(&beside(dest, suffix)).map_err(cache)?;
+    }
+    Ok(())
+}
+
+fn scanned_parts(root: &Path) -> Vec<PathBuf> {
+    let mut parts = Vec::new();
+    for folder in QUOTA_FOLDERS {
+        let Ok(groups) = std::fs::read_dir(root.join(folder)) else {
+            continue;
+        };
+        for group in groups.flatten() {
+            let Ok(files) = std::fs::read_dir(group.path()) else {
+                continue;
+            };
+            parts.extend(
+                files
+                    .flatten()
+                    .filter(|file| file.file_type().is_ok_and(|kind| kind.is_file()))
+                    .map(|file| file.path())
+                    .filter(|path| path.extension() == Some(OsStr::new(PART_EXTENSION))),
+            );
+        }
+    }
+    parts.sort();
+    parts
+}
+
+fn interrupted(root: &Path, part: &Path, base_url: &str) -> Option<Entry> {
+    let dest = part.with_extension("");
+    let record: ItemRecord = serde_json::from_slice(&std::fs::read(beside(&dest, ITEM_SUFFIX)).ok()?).ok()?;
+    if record.version != ITEM_RECORD_VERSION
+        || validate_request_id(&record.id).is_err()
+        || validate_request_id(&record.request_id).is_err()
+    {
+        return None;
+    }
+    let target = transfer::plan(record.mission, &record.input).ok()?;
+    if !same_place(&transfer::destination(root, &target).ok()?, &dest) {
+        return None;
+    }
+    let held = try_lock_temporary_file(&beside(&dest, PART_LOCK_SUFFIX)).ok()??;
+    let kept = file_len(part);
+    drop(held);
+    let url = transfer::download_url(base_url, &target.uri).ok()?;
+    let input = record.input;
+    let item = MastDownloadItem {
+        id: record.id,
+        request_id: record.request_id,
+        mission: record.mission,
+        dataset_id: input.dataset_id,
+        filename: target.filename,
+        program: target.program,
+        uri: target.uri,
+        size_bytes: input.size_bytes,
+        opens_as: input.opens_as,
+        open: false,
+        replace: input.replace,
+        state: MastDownloadState::Cancelled,
+        received: kept,
+        total: None,
+        path: dest.to_string_lossy().into_owned(),
+        resumed_from: 0,
+        reused: false,
+        verified: None,
+        action: Some(MastDownloadAction::Resume),
+        error: None,
+        calibration: input.calibration,
+        part_bytes: Some(kept).filter(|len| *len > 0),
+    };
+    Some(Entry {
+        item,
+        url,
+        auth: None,
+        dest,
+        replace: input.replace,
+        on_disk: kept,
+        cancel: Arc::new(AtomicBool::new(false)),
+        task: None,
+    })
+}
+
+fn interrupted_entries(storage: &StorageSource, base_url: &str) -> Vec<Entry> {
+    match storage() {
+        Ok(storage) => scanned_parts(&storage.root)
+            .iter()
+            .filter_map(|part| interrupted(&storage.root, part, base_url))
+            .collect(),
+        Err(error) => {
+            log::warn!("interrupted MAST downloads could not be listed: {}", error.message);
+            Vec::new()
+        }
+    }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -418,6 +577,7 @@ impl Inner {
                 action: None,
                 error: None,
                 calibration: planned.input.calibration.clone(),
+                part_bytes: None,
             };
             entries.push(Entry {
                 item,
@@ -478,6 +638,7 @@ impl Inner {
                 cancel: Arc::clone(&entry.cancel),
                 replace: entry.replace,
                 mission: entry.item.mission,
+                record: ItemRecord::of(&entry.item),
             };
             (job, entry.item.clone())
         };
@@ -546,6 +707,10 @@ impl Inner {
                     item.error = Some(error);
                 }
             }
+            item.part_bytes = match item.state {
+                MastDownloadState::Done => None,
+                _ => part_bytes(&entry.dest),
+            };
             let item = item.clone();
             prune(&mut entries);
             item
@@ -586,12 +751,42 @@ async fn run(inner: Arc<Inner>, id: String, client: Client) {
                 }
             }
         }
+        write_item_record(&dest, &job.record).await;
         let result = download(&client, &job.request, &observer).await;
         if let (Err(_), Some(bytes)) = (&result, &kept_record) {
             restore_record(&dest, &record, bytes).await;
         }
+        forget_item_record(&dest).await;
         if inner.finish(&id, job.mission, result, existed && !job.replace) {
             return;
+        }
+    }
+}
+
+async fn write_item_record(dest: &Path, record: &ItemRecord) {
+    let written = match (serde_json::to_vec(record), dest.parent()) {
+        (Ok(bytes), Some(folder)) => match tokio::fs::create_dir_all(folder).await {
+            Ok(()) => tokio::fs::write(beside(dest, ITEM_SUFFIX), bytes).await,
+            Err(error) => Err(error),
+        },
+        (Ok(_), None) => Err(io::Error::other("the destination has no folder")),
+        (Err(error), _) => Err(io::Error::other(error)),
+    };
+    if let Err(error) = written {
+        log::warn!(
+            "{} will not be listed after a restart if it stops: {error}",
+            dest.display()
+        );
+    }
+}
+
+async fn forget_item_record(dest: &Path) {
+    if tokio::fs::metadata(beside(dest, PART_SUFFIX)).await.is_ok() {
+        return;
+    }
+    if let Err(error) = tokio::fs::remove_file(beside(dest, ITEM_SUFFIX)).await {
+        if error.kind() != io::ErrorKind::NotFound {
+            log::warn!("the queue record of {} could not be removed: {error}", dest.display());
         }
     }
 }
@@ -618,6 +813,7 @@ impl DownloadQueue {
             log::warn!("the MAST download client could not be created: {error}");
             error.to_string()
         });
+        let restored = interrupted_entries(&config.storage, &config.base_url);
         Self {
             inner: Arc::new(Inner {
                 client,
@@ -626,7 +822,7 @@ impl DownloadQueue {
                 free_space: config.free_space,
                 emit: config.emit,
                 permits: Arc::new(Semaphore::new(DOWNLOAD_PERMITS)),
-                entries: Mutex::new(Vec::new()),
+                entries: Mutex::new(restored),
             }),
             credential: None,
         }
@@ -694,10 +890,14 @@ impl DownloadQueue {
         let prefix = format!("{request_id}:");
         let mut count = 0;
         let mut stopped = Vec::new();
+        let mut discarded = None;
         {
             let mut entries = guard(&self.inner.entries);
             for entry in entries.iter_mut() {
                 let hit = entry.item.id == request_id || entry.item.id.starts_with(&prefix);
+                if entry.item.id == request_id && Self::discardable(&entry.item) {
+                    discarded = Some(entry.dest.clone());
+                }
                 if !hit || !entry.item.state.is_active() {
                     continue;
                 }
@@ -709,12 +909,24 @@ impl DownloadQueue {
                     }
                     entry.item.state = MastDownloadState::Cancelled;
                     entry.item.action = Some(MastDownloadAction::Retry);
+                    entry.item.part_bytes = part_bytes(&entry.dest);
                     stopped.push(entry.item.clone());
                 }
             }
         }
         self.inner.emit_all(&stopped);
+        if let Some(dest) = discarded {
+            discard_part(&dest)?;
+            let mut entries = guard(&self.inner.entries);
+            let before = entries.len();
+            entries.retain(|e| !(e.item.id == request_id && Self::discardable(&e.item)));
+            count += before - entries.len();
+        }
         Ok(count)
+    }
+
+    fn discardable(item: &MastDownloadItem) -> bool {
+        matches!(item.state, MastDownloadState::Cancelled | MastDownloadState::Error)
     }
 
     pub fn snapshot(&self) -> Vec<MastDownloadItem> {
@@ -949,6 +1161,166 @@ mod tests {
         assert_eq!(accepted[0].calibration.as_ref(), Some(&calibration));
         let done = settle(&rig.queue, "c1:0").await;
         assert_eq!((done.state, done.calibration), (MastDownloadState::Done, Some(calibration)));
+    }
+
+    #[tokio::test]
+    async fn a_roman_download_with_the_listed_uri_follows_a_redirect_to_a_one_label_wildcard_host() {
+        let payload = body(4 * KIB, 40);
+        let bucket = serve(Resource::new(payload.clone()));
+        let file = "r0000101001001001001_0001_wfi01_cal.asdf";
+        let published = format!("api/v0.1/Download/file?uri=mast%3AROMAN%2Fproduct%2F{file}");
+        let mast = serve(Resource::redirect_to(&bucket.base, &[published.as_str()]));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("mast-test");
+        let storage_root = root.clone();
+        let queue = DownloadQueue::new(QueueConfig {
+            client: build_client(&HttpProfile {
+                redirect: RedirectRule { https_only: false, max_hops: 3, hosts: &["127.0.0.*"] },
+                ..HttpProfile::transfer()
+            }),
+            base_url: mast.base.clone(),
+            storage: Arc::new(move || Ok(Storage { root: storage_root.clone(), quota_bytes: 20_000_000_000 })),
+            free_space: plenty,
+            emit: Arc::new(|_: &MastDownloadItem| {}),
+        });
+        let input = MastDownloadInput {
+            dataset_id: "r0000101001001001001_0001_wfi01".to_owned(),
+            filename: file.to_owned(),
+            program: Some("1".to_owned()),
+            size_bytes: 4 * KIB,
+            uri: Some(format!("mast:ROMAN/product/{file}")),
+            opens_as: Some(OpensAs::Image),
+            replace: false,
+            calibration: None,
+        };
+        queue
+            .enqueue(EnqueueRequest { mission: MastMissionId::Roman, ..request("rm1", vec![input]) })
+            .await
+            .unwrap();
+        let done = settle(&queue, "rm1:0").await;
+        assert_eq!(done.state, MastDownloadState::Done, "{done:?}");
+        assert_eq!(std::fs::read(root.join("ROMAN").join("1").join(file)).unwrap(), payload);
+        assert_eq!(mast.requests().len(), 1);
+        assert_eq!(bucket.requests().len(), 1);
+    }
+
+    async fn paused_with_part(rig: &Rig, id: &str, input: MastDownloadInput) -> (MastDownloadItem, PathBuf, u64) {
+        rig.queue.enqueue(request(id, vec![input])).await.unwrap();
+        let item_id = format!("{id}:0");
+        until(&rig.queue, &item_id, |i| i.state == MastDownloadState::Downloading).await;
+        tokio::time::timeout(PATIENCE, rig.server.received(1))
+            .await
+            .expect("the download reaches the server");
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert_eq!(rig.queue.cancel(id).unwrap(), 1);
+        let paused = settle(&rig.queue, &item_id).await;
+        assert_eq!((paused.state, paused.action), (MastDownloadState::Cancelled, Some(MastDownloadAction::Resume)));
+        let path = PathBuf::from(&paused.path);
+        let kept = std::fs::metadata(part_of(&path)).unwrap().len();
+        assert!(kept > 0 && kept <= 512 * KIB, "{kept}");
+        (paused, path, kept)
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_download_is_listed_after_a_restart_with_its_partial_size_and_resumes() {
+        let payload = body(1024 * KIB, 41);
+        let rig = rig(Resource::new(payload.clone()).stall_after(512 * KIB));
+        let calibration = crate::core::mast::types::MastCalibration {
+            calibration_software_version: "0.19.1".to_owned(),
+            crds_context: "roman_0042.pmap".to_owned(),
+            crds_software_version: "12.1.4".to_owned(),
+        };
+        let input = MastDownloadInput { calibration: Some(calibration.clone()), ..item("a_cal.fits", 1024 * KIB) };
+        let (paused, path, kept) = paused_with_part(&rig, "r1", input).await;
+
+        let restarted = queue_at(&rig.server.base, rig.root.clone());
+        let listed = restarted.snapshot();
+        assert_eq!(listed.len(), 1, "the interrupted download is not listed after a restart: {listed:?}");
+        let found = &listed[0];
+        assert_eq!(
+            (found.id.as_str(), found.request_id.as_str(), found.state, found.action),
+            ("r1:0", "r1", MastDownloadState::Cancelled, Some(MastDownloadAction::Resume))
+        );
+        assert_eq!((found.part_bytes, found.received, found.open), (Some(kept), kept, false));
+        assert_eq!(
+            (found.uri.as_str(), found.path.as_str(), found.dataset_id.as_str(), found.program.as_deref(), found.mission),
+            (paused.uri.as_str(), paused.path.as_str(), paused.dataset_id.as_str(), Some("2739"), MastMissionId::Jwst)
+        );
+        assert_eq!((found.size_bytes, found.opens_as, found.calibration.as_ref()), (1024 * KIB, Some(OpensAs::Image), Some(&calibration)));
+        assert_eq!(serde_json::to_value(found).unwrap()["partBytes"], serde_json::json!(kept));
+
+        let resume = MastDownloadInput {
+            dataset_id: found.dataset_id.clone(),
+            filename: found.filename.clone(),
+            program: found.program.clone(),
+            size_bytes: found.size_bytes,
+            uri: Some(found.uri.clone()),
+            opens_as: found.opens_as,
+            replace: found.replace,
+            calibration: found.calibration.clone(),
+        };
+        restarted.enqueue(request("r2", vec![resume])).await.unwrap();
+        let done = settle(&restarted, "r2:0").await;
+        assert_eq!((done.state, done.resumed_from, done.part_bytes), (MastDownloadState::Done, kept, None));
+        assert_eq!(std::fs::read(&path).unwrap(), payload);
+        assert!(find(&restarted, "r1:0").is_none());
+        let record = beside(&path, ".item.json");
+        let start = Instant::now();
+        while record.exists() {
+            assert!(start.elapsed() < PATIENCE, "the record of a finished download was left behind");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(queue_at(&rig.server.base, rig.root.clone()).snapshot().is_empty());
+    }
+
+    #[tokio::test]
+    async fn discarding_a_stopped_download_deletes_its_part_and_drops_it_from_the_list() {
+        let rig = rig(Resource::new(body(1024 * KIB, 42)).stall_after(512 * KIB));
+        let (paused, path, kept) = paused_with_part(&rig, "x1", item("a_cal.fits", 1024 * KIB)).await;
+        assert_eq!(rig.queue.cancel("x1:0").unwrap(), 1, "Discard did not act on the stopped item");
+        assert!(find(&rig.queue, "x1:0").is_none());
+        for leftover in [part_of(&path), beside(&path, ".part.json"), beside(&path, ".item.json"), beside(&path, ".part.lock")] {
+            assert!(!leftover.exists(), "{} was left behind", leftover.display());
+        }
+        assert!(!path.exists());
+        assert_eq!(paused.part_bytes, Some(kept));
+        assert!(queue_at(&rig.server.base, rig.root.clone()).snapshot().is_empty());
+        assert_eq!(rig.queue.cancel("x1:0").unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn parts_without_a_record_records_without_a_part_and_parts_another_process_writes_are_left_alone() {
+        let rig = rig(Resource::new(body(1024 * KIB, 43)).stall_after(512 * KIB));
+        let (_, path, kept) = paused_with_part(&rig, "e1", item("a_cal.fits", 1024 * KIB)).await;
+        let folder = path.parent().unwrap().to_path_buf();
+        let orphan = folder.join("b_cal.fits.part");
+        std::fs::write(&orphan, vec![7u8; 100]).unwrap();
+        let lonely = folder.join("c_cal.fits.item.json");
+        let record = serde_json::json!({
+            "version": 1,
+            "id": "e9:0",
+            "requestId": "e9",
+            "mission": "jwst",
+            "input": {
+                "datasetId": "jw02739001001_02105_00001_nrca1",
+                "filename": "c_cal.fits",
+                "program": "2739",
+                "sizeBytes": 1024,
+                "uri": "mast:JWST/product/c_cal.fits"
+            }
+        });
+        std::fs::write(&lonely, serde_json::to_vec(&record).unwrap()).unwrap();
+        let other_process = crate::infra::app::file_lock::try_lock_file(&beside(&path, ".part.lock"))
+            .unwrap()
+            .expect("the test holds the part lock as another process would");
+        assert!(queue_at(&rig.server.base, rig.root.clone()).snapshot().is_empty(), "a part another process writes was listed");
+        let busy = rig.queue.cancel("e1:0").expect_err("a part another process writes was discarded");
+        assert_eq!(busy.code, MastErrorCode::Busy);
+        assert_eq!(std::fs::metadata(part_of(&path)).unwrap().len(), kept);
+        drop(other_process);
+        let listed: Vec<String> = queue_at(&rig.server.base, rig.root.clone()).snapshot().into_iter().map(|i| i.id).collect();
+        assert_eq!(listed, ["e1:0"]);
+        assert!(orphan.exists() && lonely.exists(), "files the queue cannot describe were touched");
     }
 
     #[tokio::test]

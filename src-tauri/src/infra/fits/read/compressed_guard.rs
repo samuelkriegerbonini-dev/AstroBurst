@@ -31,11 +31,51 @@ const DECODER_INDEXED_KEYS: [&str; 7] = [
 #[cfg(test)]
 thread_local! {
     static TILE_ROWS_DECODED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static TILE_INFLATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
 pub(crate) fn tile_rows_decoded_on_this_thread() -> u64 {
     TILE_ROWS_DECODED.with(|count| count.get())
+}
+
+#[cfg(test)]
+fn tile_inflations_on_this_thread() -> u64 {
+    TILE_INFLATIONS.with(|count| count.get())
+}
+
+#[cfg(test)]
+fn count_tile_inflations(tiles: u64) {
+    TILE_INFLATIONS.with(|count| count.set(count.get() + tiles));
+}
+
+#[cfg(test)]
+fn tiles_the_decoder_inflates(mmap: &[u8], header: &HduHeader, data_start: usize) -> u64 {
+    let Ok(table) = table_shape(header) else {
+        return 0;
+    };
+    let data = mmap.get(data_start..).unwrap_or_default();
+    let gzip_codec = single(header, "ZCMPTYPE")
+        .ok()
+        .flatten()
+        .is_some_and(|codec| matches!(codec.trim(), "GZIP_1" | "GZIP_2"));
+    let count_at = |column: Option<&HeapColumn>, row: u64| {
+        column
+            .and_then(|column| {
+                let at = usize::try_from(row * table.naxis1 + column.offset).ok()?;
+                data.get(at..)?.get(..column.descriptor.bytes).map(|entry| read_descriptor(entry).0)
+            })
+            .unwrap_or(0)
+    };
+    (0..table.naxis2)
+        .filter(|&row| match count_at(table.heap_column("COMPRESSED_DATA"), row) {
+            0 => {
+                table.heap_column("UNCOMPRESSED_DATA").is_none()
+                    && count_at(table.heap_column("GZIP_COMPRESSED_DATA"), row) > 0
+            }
+            _ => gzip_codec,
+        })
+        .count() as u64
 }
 
 pub fn decode_planes(
@@ -46,8 +86,14 @@ pub fn decode_planes(
     #[cfg(test)]
     TILE_ROWS_DECODED.with(|count| count.set(count.get() + header.get_i64("NAXIS2").unwrap_or(0).max(0) as u64));
     reject_non_ascii(header)?;
-    validate_layout(mmap, header, data_start, effective_memory())?;
+    let inflated = validate_layout(mmap, header, data_start, effective_memory())?;
+    let (mmap, header, data_start) = match &inflated {
+        Some(table) => (&table.bytes[..], &table.header, 0),
+        None => (mmap, header, data_start),
+    };
     let decoder_header = with_zblank_as_blank(header)?;
+    #[cfg(test)]
+    count_tile_inflations(tiles_the_decoder_inflates(mmap, &decoder_header, data_start));
     compress::decode_compressed_planes(mmap, &decoder_header, data_start)
 }
 
@@ -61,7 +107,13 @@ pub fn decode_int_planes(
 ) -> Result<Vec<IntPlane>> {
     int_tiles::refuse_unless_lossless_integers(header, hdu_index)?;
     reject_non_ascii(header)?;
-    validate_layout(mmap, header, data_start, effective_memory())?;
+    let inflated = validate_layout(mmap, header, data_start, effective_memory())?;
+    let (mmap, header, data_start) = match &inflated {
+        Some(table) => (&table.bytes[..], &table.header, 0),
+        None => (mmap, header, data_start),
+    };
+    #[cfg(test)]
+    count_tile_inflations(tiles_the_decoder_inflates(mmap, header, data_start));
     int_tiles::decode_int_planes(mmap, header, data_start, hdu_index, bscale, bzero)
 }
 
@@ -205,7 +257,7 @@ fn validate_layout(
     header: &HduHeader,
     data_start: usize,
     memory: Option<MemoryInfo>,
-) -> Result<()> {
+) -> Result<Option<InflatedTable>> {
     let table = table_shape(header)?;
     check_heap_offset(header, &table)?;
     let axes = image_axes(header)?;
@@ -221,9 +273,12 @@ fn validate_layout(
     }
     let data = mmap.get(data_start..).unwrap_or_default();
     let pcount = check_data_size(header, table.naxis1, table.naxis2, data.len() as u64)?;
-    check_memory_budget(header, &axes, memory)?;
+    let holds_inflated_tiles = is_gzip_codec(single(header, "ZCMPTYPE")?.unwrap_or_default().trim())
+        || table.heap_column("GZIP_COMPRESSED_DATA").is_some();
+    check_memory_budget(header, &axes, holds_inflated_tiles, memory)?;
     check_descriptors(data, &table, pcount)?;
-    check_tiles(header, data, &table, &axes, &tiles, pcount)
+    let inflated = check_tiles(header, data, &table, &axes, &tiles, pcount)?;
+    Ok(inflated.and_then(|tiles| inflated_table(header, data, &table, pcount, tiles)))
 }
 
 fn single<'a>(header: &'a HduHeader, key: &str) -> Result<Option<&'a str>> {
@@ -594,25 +649,24 @@ const WIDEST_TILE_INTEGER: u64 = 4;
 const INFLATE_SCRATCH: usize = 64 * 1024;
 
 struct Inflated {
-    bytes: u64,
     consumed: usize,
     complete: bool,
 }
 
-fn inflate_counting(stream: &[u8], zlib: bool, limit: u64) -> Inflated {
+fn inflate_into(stream: &[u8], zlib: bool, limit: u64, out: &mut Vec<u8>) -> Inflated {
     let mut state = flate2::Decompress::new(zlib);
     let mut scratch = vec![0u8; limit.saturating_add(1).min(INFLATE_SCRATCH as u64) as usize];
     loop {
         let (before_in, before_out) = (state.total_in(), state.total_out());
         let input = stream.get(before_in as usize..).unwrap_or_default();
         let status = state.decompress(input, &mut scratch, flate2::FlushDecompress::None);
+        out.extend_from_slice(&scratch[..(state.total_out() - before_out) as usize]);
         let inflated = Inflated {
-            bytes: state.total_out(),
             consumed: state.total_in() as usize,
             complete: matches!(status, Ok(flate2::Status::StreamEnd)),
         };
         let progressed = (state.total_in(), state.total_out()) != (before_in, before_out);
-        if inflated.complete || status.is_err() || !progressed || inflated.bytes > limit {
+        if inflated.complete || status.is_err() || !progressed || out.len() as u64 > limit {
             return inflated;
         }
     }
@@ -639,42 +693,173 @@ fn gzip_member_body(member: &[u8]) -> Option<usize> {
     (at < member.len()).then_some(at)
 }
 
-fn gzip_inflated_bytes(stream: &[u8], limit: u64) -> u64 {
-    let mut total = 0u64;
+fn inflate_gzip(stream: &[u8], limit: u64) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
     let mut rest = stream;
-    while let Some(body) = gzip_member_body(rest) {
-        let member = inflate_counting(&rest[body..], false, limit - total);
-        total += member.bytes;
-        let next = body + member.consumed + 8;
-        if total > limit || !member.complete || next > rest.len() {
-            break;
+    loop {
+        let body = gzip_member_body(rest)?;
+        let start = out.len();
+        let member = inflate_into(&rest[body..], false, limit, &mut out);
+        if out.len() as u64 > limit {
+            return Some(out);
         }
-        rest = &rest[next..];
+        let trailer_at = body + member.consumed;
+        let trailer = rest.get(trailer_at..trailer_at + 8).filter(|_| member.complete)?;
+        let mut crc = flate2::Crc::new();
+        crc.update(&out[start..]);
+        let size = (out.len() - start) as u32;
+        if trailer[..4] != crc.sum().to_le_bytes() || trailer[4..] != size.to_le_bytes() {
+            return None;
+        }
+        rest = &rest[trailer_at + 8..];
         if rest.iter().all(|&b| b == 0) {
-            break;
+            return Some(out);
         }
     }
-    total
 }
 
-fn inflated_bytes(stream: &[u8], limit: u64) -> u64 {
+fn inflate_stream(stream: &[u8], limit: u64) -> Option<Vec<u8>> {
     if stream.starts_with(&[0x1f, 0x8b]) {
-        return gzip_inflated_bytes(stream, limit);
+        return inflate_gzip(stream, limit);
     }
-    inflate_counting(stream, true, limit)
-        .bytes
-        .max(inflate_counting(stream, false, limit).bytes)
+    [true, false].into_iter().find_map(|zlib| {
+        let mut out = Vec::new();
+        let inflated = inflate_into(stream, zlib, limit, &mut out);
+        (inflated.complete || out.len() as u64 > limit).then_some(out)
+    })
 }
 
-fn check_inflation(tile: &[u8], limit: u64, row: u64, column: &HeapColumn) -> Result<()> {
-    if inflated_bytes(tile, limit) > limit {
-        bail!(
+fn inflate_tile(tile: &[u8], limit: u64, row: u64, column: &HeapColumn) -> Result<Option<Vec<u8>>> {
+    if tile.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    #[cfg(test)]
+    count_tile_inflations(1);
+    match inflate_stream(tile, limit) {
+        Some(inflated) if inflated.len() as u64 > limit => bail!(
             "compressed image table: row {} of {} inflates past the {limit} bytes its tile can hold",
             row + 1,
             column.label()
-        );
+        ),
+        Some(inflated) if inflated.is_empty() => Ok(None),
+        inflated => Ok(inflated),
     }
-    Ok(())
+}
+
+fn unshuffle(shuffled: Vec<u8>, pixels: u64) -> Vec<u8> {
+    let Some(pixels) = usize::try_from(pixels).ok().filter(|&pixels| pixels > 0 && shuffled.len() % pixels == 0) else {
+        return shuffled;
+    };
+    let width = shuffled.len() / pixels;
+    let mut plain = vec![0u8; shuffled.len()];
+    for (plane, bytes) in shuffled.chunks_exact(pixels).enumerate() {
+        for (pixel, &byte) in bytes.iter().enumerate() {
+            plain[pixel * width + plane] = byte;
+        }
+    }
+    plain
+}
+
+struct InflatedTiles {
+    columns: Vec<String>,
+    rows: Vec<Vec<Vec<u8>>>,
+}
+
+#[derive(Debug)]
+struct InflatedTable {
+    bytes: Vec<u8>,
+    header: HduHeader,
+}
+
+fn write_descriptor(entry: &mut [u8], count: u64, offset: u64) -> Option<()> {
+    let half = entry.len() / 2;
+    let largest = if half >= 8 { u64::MAX } else { i32::MAX as u64 };
+    if count > largest || offset > largest {
+        return None;
+    }
+    entry[..half].copy_from_slice(&count.to_be_bytes()[8 - half..]);
+    entry[half..].copy_from_slice(&offset.to_be_bytes()[8 - half..]);
+    Some(())
+}
+
+fn inflated_table(
+    header: &HduHeader,
+    data: &[u8],
+    table: &TableShape,
+    pcount: u64,
+    tiles: InflatedTiles,
+) -> Option<InflatedTable> {
+    let renames_fallback = table.heap_column("UNCOMPRESSED_DATA").is_none();
+    let replaced = |column: &HeapColumn| {
+        let position = tiles.columns.iter().position(|name| *name == column.name)?;
+        (column.name != "GZIP_COMPRESSED_DATA" || renames_fallback).then_some(position)
+    };
+    let rewritable = table.heap_columns.iter().all(|column| {
+        column.single && (replaced(column).is_none() || column.descriptor.element_bits == 8)
+    });
+    if !rewritable || !table.heap_columns.iter().any(|column| replaced(column).is_some()) {
+        return None;
+    }
+    let fallback = table.heap_column("GZIP_COMPRESSED_DATA").filter(|_| renames_fallback);
+    let compressed = table.heap_column("COMPRESSED_DATA");
+    let row_bytes = usize::try_from(table.naxis1).ok()?;
+    let table_len = usize::try_from(table.naxis1.checked_mul(table.naxis2)?).ok()?;
+    let mut rows = data.get(..table_len)?.to_vec();
+    let mut heap: Vec<u8> = Vec::new();
+    let mut longest = vec![0u64; table.heap_columns.len()];
+    for (row, inflated) in tiles.rows.into_iter().enumerate() {
+        let mut inflated: Vec<Option<Vec<u8>>> = inflated.into_iter().map(Some).collect();
+        let empty_at = |column: Option<&HeapColumn>, inflated: &[Option<Vec<u8>>]| {
+            column.is_none_or(|column| match replaced(column) {
+                Some(position) => inflated[position].as_ref().is_none_or(Vec::is_empty),
+                None => {
+                    let at = row * row_bytes + column.offset as usize;
+                    read_descriptor(&rows[at..at + column.descriptor.bytes]).0 == 0
+                }
+            })
+        };
+        if fallback.is_some() && empty_at(compressed, &inflated) && empty_at(fallback, &inflated) {
+            return None;
+        }
+        for (index, column) in table.heap_columns.iter().enumerate() {
+            let at = row * row_bytes + usize::try_from(column.offset).ok()?;
+            let start = heap.len() as u64;
+            let count = match replaced(column) {
+                Some(position) => {
+                    let bytes = inflated[position].take()?;
+                    heap.extend_from_slice(&bytes);
+                    bytes.len() as u64
+                }
+                None => {
+                    let (from, to) = heap_range(data, table, column, row as u64, pcount).ok()?;
+                    let from = table_len.checked_add(usize::try_from(from).ok()?)?;
+                    let to = table_len.checked_add(usize::try_from(to).ok()?)?;
+                    heap.extend_from_slice(data.get(from..to)?);
+                    read_descriptor(&rows[at..at + column.descriptor.bytes]).0
+                }
+            };
+            longest[index] = longest[index].max(count);
+            write_descriptor(&mut rows[at..at + column.descriptor.bytes], count, start)?;
+        }
+    }
+
+    let mut inflated_header = header.clone();
+    inflated_header.set("PCOUNT", heap.len().to_string());
+    inflated_header.remove("THEAP");
+    if compressed.is_some_and(|column| replaced(column).is_some()) {
+        inflated_header.set("ZCMPTYPE", "NOCOMPRESS".to_string());
+    }
+    if let Some(column) = fallback.filter(|column| replaced(column).is_some()) {
+        inflated_header.set(&format!("TTYPE{}", column.field), "UNCOMPRESSED_DATA".to_string());
+    }
+    for (column, longest) in table.heap_columns.iter().zip(&longest) {
+        if replaced(column).is_some() {
+            let kind = if column.descriptor.bytes == 8 { 'P' } else { 'Q' };
+            inflated_header.set(&format!("TFORM{}", column.field), format!("1{kind}B({longest})"));
+        }
+    }
+    rows.extend_from_slice(&heap);
+    Some(InflatedTable { bytes: rows, header: inflated_header })
 }
 
 const HCOMPRESS_LONGEST_SAFE_LINE: i32 = 4;
@@ -701,38 +886,53 @@ fn check_tiles(
     axes: &[u64],
     tiles: &[u64],
     pcount: u64,
-) -> Result<()> {
+) -> Result<Option<InflatedTiles>> {
     let codec = single(header, "ZCMPTYPE")?.unwrap_or_default().trim();
     let widest = stored_bytes(required(header, "ZBITPIX")?)?.max(WIDEST_TILE_INTEGER);
     let compressed = table.heap_column("COMPRESSED_DATA");
-    let gzip_fallback = table.heap_column("GZIP_COMPRESSED_DATA");
-    let check_row = |row: u64| -> Result<()> {
-        let limit = tile_pixels(axes, tiles, row).saturating_mul(widest);
-        if let Some(column) = compressed {
-            let tile = tile_bytes(data, table, column, row, pcount)?;
-            match codec {
-                "GZIP_1" | "GZIP_2" => check_inflation(tile, limit, row, column)?,
-                "HCOMPRESS_1" => check_hcompress_shape(tile, row)?,
-                _ => {}
+    let inflated_columns: Vec<&HeapColumn> = compressed
+        .filter(|_| is_gzip_codec(codec))
+        .into_iter()
+        .chain(table.heap_column("GZIP_COMPRESSED_DATA"))
+        .collect();
+    let inflate_row = |row: u64| -> Result<Option<Vec<Vec<u8>>>> {
+        let pixels = tile_pixels(axes, tiles, row);
+        let limit = pixels.saturating_mul(widest);
+        if let (Some(column), "HCOMPRESS_1") = (compressed, codec) {
+            check_hcompress_shape(tile_bytes(data, table, column, row, pcount)?, row)?;
+        }
+        let mut inflated = Vec::with_capacity(inflated_columns.len());
+        let mut readable = true;
+        for column in &inflated_columns {
+            match inflate_tile(tile_bytes(data, table, column, row, pcount)?, limit, row, column)? {
+                Some(bytes) if codec == "GZIP_2" && column.name == "COMPRESSED_DATA" => inflated.push(unshuffle(bytes, pixels)),
+                Some(bytes) => inflated.push(bytes),
+                None => readable = false,
             }
         }
-        if let Some(column) = gzip_fallback {
-            check_inflation(
-                tile_bytes(data, table, column, row, pcount)?,
-                limit,
-                row,
-                column,
-            )?;
-        }
-        Ok(())
+        Ok(readable.then_some(inflated))
     };
-    match (0..table.naxis2)
-        .into_par_iter()
-        .find_map_first(|row| check_row(row).err())
-    {
-        Some(err) => Err(err),
-        None => Ok(()),
+    let rows: Vec<Result<Option<Vec<Vec<u8>>>>> = (0..table.naxis2).into_par_iter().map(inflate_row).collect();
+    let mut inflated_rows = Vec::with_capacity(rows.len());
+    let mut readable = true;
+    for row in rows {
+        match row? {
+            Some(tiles) if readable => inflated_rows.push(tiles),
+            Some(_) => {}
+            None => {
+                readable = false;
+                inflated_rows.clear();
+            }
+        }
     }
+    Ok((readable && !inflated_columns.is_empty()).then(|| InflatedTiles {
+        columns: inflated_columns.iter().map(|column| column.name.clone()).collect(),
+        rows: inflated_rows,
+    }))
+}
+
+fn is_gzip_codec(codec: &str) -> bool {
+    matches!(codec, "GZIP_1" | "GZIP_2")
 }
 
 fn stored_bytes(zbitpix: i64) -> Result<u64> {
@@ -745,14 +945,21 @@ fn stored_bytes(zbitpix: i64) -> Result<u64> {
     }
 }
 
-fn check_memory_budget(header: &HduHeader, axes: &[u64], memory: Option<MemoryInfo>) -> Result<()> {
+fn check_memory_budget(
+    header: &HduHeader,
+    axes: &[u64],
+    holds_inflated_tiles: bool,
+    memory: Option<MemoryInfo>,
+) -> Result<()> {
     let stored = stored_bytes(required(header, "ZBITPIX")?)?;
     let pixels = axes
         .iter()
         .try_fold(1u64, |total, &axis| total.checked_mul(axis))
         .context("compressed image header: the image size overflows")?;
     let planes: u64 = axes.iter().skip(2).product();
-    let per_pixel = F32_BYTES + stored + if planes > 1 { F32_BYTES } else { 0 };
+    let inflated_tiles = if holds_inflated_tiles { stored.max(WIDEST_TILE_INTEGER) } else { 0 };
+    let plane_copies = if planes > 1 { F32_BYTES } else { 0 };
+    let per_pixel = F32_BYTES + stored + plane_copies + inflated_tiles;
     let needed = pixels.saturating_mul(per_pixel);
     let available = memory.map_or(isize::MAX as u64, |info| info.commit_available);
     if needed > available {
@@ -1464,6 +1671,92 @@ mod tests {
             .unwrap_or_else(|err| panic!("{label}: {err:#}"));
             assert_eq!(image.iter().copied().collect::<Vec<_>>(), wanted, "{label}");
         }
+    }
+
+    const ROW_TILE_COLS: u64 = 4;
+
+    fn row_tiled_file(image: Cards, names: &[&str], tiles: &[Vec<Vec<u8>>]) -> Vec<u8> {
+        let heap: Vec<u8> = tiles.iter().flatten().flatten().copied().collect();
+        let tforms: Vec<String> = (0..names.len())
+            .map(|column| format!("1PB({})", tiles.iter().map(|row| row[column].len()).max().unwrap_or(0)))
+            .collect();
+        let layout: Vec<(&str, &str)> = names.iter().copied().zip(tforms.iter().map(String::as_str)).collect();
+        let cards = [table_cards(&layout, 8 * names.len(), tiles.len(), heap.len()), image].concat();
+        let mut data = Vec::new();
+        let mut offset = 0u32;
+        for tile in tiles.iter().flatten() {
+            data.extend_from_slice(&(tile.len() as u32).to_be_bytes());
+            data.extend_from_slice(&offset.to_be_bytes());
+            offset += tile.len() as u32;
+        }
+        data.extend_from_slice(&heap);
+        table_file(&cards, &data)
+    }
+
+    fn int16_row(row: u64) -> Vec<u8> {
+        (0..ROW_TILE_COLS).flat_map(|col| ((row * ROW_TILE_COLS + col) as i16).to_be_bytes()).collect()
+    }
+
+    fn shuffled(raw: &[u8], width: usize) -> Vec<u8> {
+        (0..width).flat_map(|plane| raw.iter().skip(plane).step_by(width).copied()).collect()
+    }
+
+    fn on_one_thread<T: Send>(work: impl FnOnce() -> T + Send) -> (T, u64) {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        pool.install(|| {
+            let before = tile_inflations_on_this_thread();
+            let result = work();
+            (result, tile_inflations_on_this_thread() - before)
+        })
+    }
+
+    #[test]
+    fn gzip_tiles_are_inflated_in_one_pass_and_still_refuse_a_bomb() {
+        let rows = 3u64;
+        let axes = [(ROW_TILE_COLS, ROW_TILE_COLS), (rows, 1)];
+        let gzip_rows = |encode: &dyn Fn(&[u8]) -> Vec<u8>| -> Vec<Vec<Vec<u8>>> {
+            (0..rows).map(|row| vec![encode(&int16_row(row))]).collect()
+        };
+        let fallback_rows: Vec<Vec<Vec<u8>>> = (0..rows).map(|row| vec![Vec::new(), gzip(&int16_row(row))]).collect();
+        let cases: [(&str, Vec<u8>); 5] = [
+            ("GZIP_1 gzip", row_tiled_file(image_cards("GZIP_1", 16, &axes), &["COMPRESSED_DATA"], &gzip_rows(&gzip))),
+            ("GZIP_1 zlib", row_tiled_file(image_cards("GZIP_1", 16, &axes), &["COMPRESSED_DATA"], &gzip_rows(&zlib))),
+            ("GZIP_1 raw deflate", row_tiled_file(image_cards("GZIP_1", 16, &axes), &["COMPRESSED_DATA"], &gzip_rows(&deflate))),
+            (
+                "GZIP_2 shuffled",
+                row_tiled_file(image_cards("GZIP_2", 16, &axes), &["COMPRESSED_DATA"], &gzip_rows(&|raw| gzip(&shuffled(raw, 2)))),
+            ),
+            (
+                "RICE_1 with GZIP_COMPRESSED_DATA rows",
+                row_tiled_file(rice_image_cards(16, 2, &axes), &["COMPRESSED_DATA", "GZIP_COMPRESSED_DATA"], &fallback_rows),
+            ),
+        ];
+        let wanted: Vec<f32> = (0..rows * ROW_TILE_COLS).map(|v| v as f32).collect();
+        let wanted_ints: Vec<i64> = (0..rows * ROW_TILE_COLS).map(|v| v as i64).collect();
+        for (label, bytes) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let (image, inflations) = on_one_thread(|| load(dir.path(), &bytes));
+            let image = image.unwrap_or_else(|err| panic!("{label}: {err:#}"));
+            assert_eq!(image.iter().copied().collect::<Vec<_>>(), wanted, "{label}");
+            assert_eq!(inflations, rows, "{label}: {inflations} tile inflations for {rows} gzip tiles");
+
+            let path = dir.path().join("patched.fits");
+            let (plane, inflations) =
+                on_one_thread(|| crate::infra::fits::reader::extract_int_plane_by_index(&File::open(&path).unwrap(), 1));
+            let plane = plane.unwrap_or_else(|err| panic!("{label} as integers: {err:#}"));
+            let ints: Vec<i64> = (0..rows as usize)
+                .flat_map(|y| (0..ROW_TILE_COLS as usize).map(move |x| (y, x)))
+                .map(|(y, x)| plane.value_at(y, x))
+                .collect();
+            assert_eq!(ints, wanted_ints, "{label} as integers");
+            assert_eq!(inflations, rows, "{label} as integers: {inflations} tile inflations for {rows} gzip tiles");
+        }
+
+        let mut bomb_rows = gzip_rows(&gzip);
+        bomb_rows[1] = vec![gzip(&vec![0u8; INFLATED_BOMB])];
+        let dir = tempfile::tempdir().unwrap();
+        let err = load_error(dir.path(), &row_tiled_file(image_cards("GZIP_1", 16, &axes), &["COMPRESSED_DATA"], &bomb_rows));
+        assert!(err.contains("row 2 of column 1 (COMPRESSED_DATA)") && err.contains("16 bytes"), "{err}");
     }
 
     fn hcompress_file(rows: i32, columns: i32, bit_planes: [u8; 3], body: &[u8]) -> Vec<u8> {

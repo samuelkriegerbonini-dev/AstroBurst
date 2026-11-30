@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::core::astrometry::catalog::{propagate_epoch, CatalogRow};
+use crate::core::astrometry::catalog::{propagate_epoch_from, CatalogRow};
 use crate::core::registration::poly::{PolyModel, TanParams};
 
 use crate::core::astrometry::local_solve::constants::{
@@ -142,7 +142,7 @@ fn footprint_catalogue(tan: &TanParams, ctx: &SearchContext) -> Result<Vec<(f64,
     let radius = ctx.params.footprint_margin * half_diagonal_deg;
     let mut rows = ctx.catalog.cone(tan.crval.0, tan.crval.1, radius)?;
     if let Some(epoch) = ctx.epoch_year {
-        propagate_epoch(&mut rows, epoch);
+        propagate_epoch_from(&mut rows, ctx.catalog.reference_epoch_year(), epoch);
     }
     let deepest = ctx.detections.len().max(ctx.sip_detections.len());
     Ok(ranked_sky(&rows, 0, usize::MAX, ctx.ranking)
@@ -313,7 +313,7 @@ pub(in crate::core::astrometry::local_solve) fn try_centre(
         .catalog
         .cone(centre.0, centre.1, hypothesis.cone_radius_deg)?;
     if let Some(epoch) = ctx.epoch_year {
-        propagate_epoch(&mut rows, epoch);
+        propagate_epoch_from(&mut rows, ctx.catalog.reference_epoch_year(), epoch);
     }
     let sky = ranked_sky(
         &rows,

@@ -12,6 +12,7 @@ export interface SaguiConfig {
   starlet_scales: number[];
   starlet_threshold: number;
   dq_exclude_bits: number;
+  dq_exclude_by_table?: Record<string, number>;
   psf_target: string;
   mode: "ward" | "sparse";
   knn_k: number;
@@ -30,7 +31,12 @@ export interface SaguiPlaneDqFlags {
   filter: string;
   table: string;
   flagged_finite: Record<string, number>;
+  flag_bits?: Record<string, number>;
+  mask?: number;
+  removed_by_mask?: number;
 }
+
+export type SaguiDqPolicy = Pick<SaguiConfig, "dq_exclude_bits" | "dq_exclude_by_table">;
 
 export interface SaguiInputInfo {
   width: number;
@@ -80,7 +86,8 @@ export interface SaguiResult {
   manifest_path: string;
   width: number;
   height: number;
-  labels: number[];
+  labels?: number[];
+  labels_bin_path?: string;
   labels_width?: number;
   labels_height?: number;
   regions: SaguiRegion[];

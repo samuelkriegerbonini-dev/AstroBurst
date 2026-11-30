@@ -370,19 +370,26 @@ fn static_entry(id: MastMissionId) -> (MastAvailability, (bool, bool, bool), Opt
     }
 }
 
+fn downloads_note(id: MastMissionId) -> Option<String> {
+    (id == MastMissionId::Roman).then(|| {
+        format!("need the saved MAST token, which goes to MAST only; MAST may hand the file over from the Roman storage bucket; not verified live (checked {CHECKED_ON})")
+    })
+}
+
 pub fn mission(id: MastMissionId) -> MastMission {
     let (availability, (search, images, products), note) = static_entry(id);
     MastMission {
         id,
         label: label(id).to_owned(),
         availability,
-        capabilities: MissionCapabilities { search, images, products },
+        capabilities: MissionCapabilities { search, images, products, downloads: products },
         views: MissionViews { gallery: images, table: search },
         quick_filters: quick_filters(id),
         default_columns: default_column_names(id).iter().map(|name| column(id, name, None, true)).collect(),
         note,
         checked_on: CHECKED_ON.to_owned(),
         filter_groups: filter_groups(id),
+        downloads_note: downloads_note(id),
     }
 }
 
@@ -396,7 +403,7 @@ pub fn merge_probe(base: MastMission, availability: MastAvailability, checked_on
     merged.availability = availability;
     merged.checked_on = checked_on.to_owned();
     if availability == MastAvailability::NotDeployed {
-        merged.capabilities = MissionCapabilities { search: false, images: false, products: false };
+        merged.capabilities = MissionCapabilities { search: false, images: false, products: false, downloads: false };
         merged.views = MissionViews { gallery: false, table: false };
         merged.note = Some(not_deployed_note(checked_on));
         return merged;
@@ -624,6 +631,23 @@ mod tests {
             assert!(entry.note.as_deref().unwrap().contains("(checked 2026-11-25)"), "{id:?}");
         }
         assert!(mission(MastMissionId::Roman).note.as_deref().unwrap().contains("not verified live"));
+    }
+
+    #[test]
+    fn every_mission_whose_products_are_listed_offers_their_download_on_the_wire() {
+        for entry in missions() {
+            assert_eq!(entry.capabilities.downloads, entry.capabilities.products, "{:?}", entry.id);
+        }
+        assert!(mission(MastMissionId::Roman).capabilities.downloads);
+        assert!(!mission(MastMissionId::RomanCgi).capabilities.downloads);
+        let roman_note = mission(MastMissionId::Roman).downloads_note.unwrap_or_default();
+        assert!(roman_note.contains("token") && roman_note.contains("not verified live"), "{roman_note}");
+        let gone = merge_probe(mission(MastMissionId::Jwst), MastAvailability::NotDeployed, "2026-12-01");
+        assert!(!gone.capabilities.downloads);
+        let wire = serde_json::to_value(mission(MastMissionId::Roman)).unwrap();
+        assert_eq!(wire["capabilities"]["downloads"], serde_json::json!(true));
+        assert!(wire["downloadsNote"].is_string(), "{wire}");
+        assert_eq!(serde_json::to_value(mission(MastMissionId::Jwst)).unwrap()["downloadsNote"], serde_json::Value::Null);
     }
 
     #[test]

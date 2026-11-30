@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use crate::science::state::ScienceState;
 use crate::state::AppState;
 
-const ROUTES: [(&str, &str); 45] = [
+const ROUTES: [(&str, &str); 48] = [
     ("GET", "/health"),
     ("POST", "/sessions"),
     ("POST", "/sessions/:sid/fits/open"),
@@ -57,6 +57,9 @@ const ROUTES: [(&str, &str); 45] = [
     ("POST", "/v2/sessions/:sid/synth"),
     ("GET", "/v2/cubeprep/filters"),
     ("POST", "/v2/sessions/:sid/cubeprep/jobs"),
+    ("POST", "/v2/sessions/:sid/stack/jobs"),
+    ("POST", "/v2/sessions/:sid/drizzle/jobs"),
+    ("POST", "/v2/sessions/:sid/pipeline/jobs"),
 ];
 
 pub(crate) async fn capabilities(

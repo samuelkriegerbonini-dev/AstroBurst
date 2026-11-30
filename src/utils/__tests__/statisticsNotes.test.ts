@@ -23,9 +23,10 @@ describe("dqExclusionGap", () => {
 });
 
 describe("STATISTICS_DESCRIPTION", () => {
-  it("the description does not claim that zeros are included", () => {
-    expect(STATISTICS_DESCRIPTION).toContain("exact zeros are counted as padding (0)");
-    expect(STATISTICS_DESCRIPTION).toContain("left out");
+  it("the description states the zero rule instead of a fixed treatment of zeros", () => {
+    expect(STATISTICS_DESCRIPTION).toContain("Exact zeros follow the zero rule");
+    expect(STATISTICS_DESCRIPTION).toContain("data in an image whose finite pixels are all integers (counts)");
+    expect(STATISTICS_DESCRIPTION).toContain("padding (0), left out, in any other image");
     expect(STATISTICS_DESCRIPTION).not.toContain("zeros included");
   });
 });

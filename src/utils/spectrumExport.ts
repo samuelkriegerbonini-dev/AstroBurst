@@ -104,6 +104,8 @@ const ERR_BASIS: Record<SpectrumView, string> = {
   jy: "the aperture sum in Jy",
 };
 const ERR_SCALED_BASIS = "err_scaled = err x the noise factor";
+const INCOMPLETE_CHANNELS_NOTE =
+  "lost aperture spaxels that other channels kept; their sum and Jy are blank; coverage is the fraction of the aperture each channel kept, used_weight the pixels it kept";
 const DQ_HEADER = "dq";
 const DQ_TABLE_KEY = "dq_table";
 const FILE_IMAGE_NOTE = "spectrum file, read from disk";
@@ -546,6 +548,7 @@ function exportLines(input: SpectrumExportInput, plan: ExportPlan): string[] {
     lines.push(provenanceLine("flux_jy_note", plan.jy.reason));
   }
   lines.push(...regionErrorLines(input, plan));
+  lines.push(...coverageLines(input, plan));
   const dqTable = plan.dq?.table ?? null;
   if (dqTable !== null) lines.push(provenanceLine(DQ_TABLE_KEY, dqTable));
   if (input.fileSpectrum?.precision === F32_WIDENED) lines.push(provenanceLine(PRECISION_KEY, F32_WIDENED));
@@ -629,7 +632,25 @@ function exportColumns(input: SpectrumExportInput, plan: ExportPlan): ExportColu
       columns.push({ header: "err_display", value: (i) => viewErrors[i], unit: view.unit });
     }
   }
+  const coverage = regionCoverage(input, plan.n);
+  if (coverage !== null) {
+    columns.push({ header: "coverage", value: (i) => coverage.fraction[i], unit: null });
+    columns.push({ header: "used_weight", value: (i) => coverage.usedWeight[i], unit: "pix" });
+  }
   return columns;
+}
+
+function regionCoverage(input: SpectrumExportInput, n: number): { fraction: number[]; usedWeight: number[] } | null {
+  const region = input.source.kind === "region" ? input.region : null;
+  const fraction = region?.coverage ?? null;
+  if (region === null || fraction === null || fraction.length !== n || region.used_weight.length !== n) return null;
+  return { fraction, usedWeight: region.used_weight };
+}
+
+function coverageLines(input: SpectrumExportInput, plan: ExportPlan): string[] {
+  const incomplete = input.region?.n_incomplete_channels;
+  if (regionCoverage(input, plan.n) === null || incomplete === undefined) return [];
+  return [provenanceLine("incomplete_channels", `${incomplete} of ${plan.n} channels ${INCOMPLETE_CHANNELS_NOTE}`)];
 }
 
 export function spectrumProvenance(input: SpectrumExportInput): string[] {

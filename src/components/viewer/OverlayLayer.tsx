@@ -9,7 +9,7 @@ import { horizontalPixelScaleArcsec, overlayWcsPath } from "../../utils/compass"
 import { overlayStore, type OverlayPaintContext } from "../../utils/overlayStore";
 import { subscribeSolvedWcs, wcsRevision } from "../../utils/solvedWcs";
 import { wcsOverlayStatus } from "../../utils/wcsOverlayStatus";
-import { screenPxPerImagePx, type ViewerTransform } from "../../utils/pixelMapping";
+import { DEFAULT_ROW_ORDER, screenPxPerImagePx, type RowOrder, type ViewerTransform } from "../../utils/pixelMapping";
 import { isRegionMappingUsable, regionPointToScreen, resolveRegionHost, type RegionMapping } from "../../utils/regionCoords";
 import type { Pt } from "../../utils/regionGeometry";
 import { COMPASS_LAYER_ID, COMPASS_LAYER_KIND, createCompassPainter } from "./painters/compassPainter";
@@ -23,6 +23,7 @@ interface OverlayLayerProps {
   renderH: number;
   fitsW: number;
   fitsH: number;
+  rowOrder?: RowOrder;
   enabled: boolean;
   layerKey?: string | null;
 }
@@ -110,7 +111,7 @@ function useCompassLayer(fileKey: string | null, wcsPath: string | null, compass
   }, [fileKey, wcsPath, compass, revision]);
 }
 
-function OverlayLayer({ containerRef, transform, renderW, renderH, fitsW, fitsH, enabled, layerKey }: OverlayLayerProps) {
+function OverlayLayer({ containerRef, transform, renderW, renderH, fitsW, fitsH, rowOrder = DEFAULT_ROW_ORDER, enabled, layerKey }: OverlayLayerProps) {
   const regionKey = useRegionKey();
   const inheritedLayerKey = useOverlayLayerKey();
   const shownLayerKey = layerKey ?? inheritedLayerKey;
@@ -125,7 +126,7 @@ function OverlayLayer({ containerRef, transform, renderW, renderH, fitsW, fitsH,
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [hostEl, setHostEl] = useState<HTMLElement | null>(null);
 
-  const mapping: RegionMapping = { transform, renderW, renderH, fitsW, fitsH };
+  const mapping: RegionMapping = { transform, renderW, renderH, fitsW, fitsH, rowOrder };
   const active = fileKey !== null && isRegionMappingUsable(mapping);
   const mappingRef = useRef(mapping);
   mappingRef.current = mapping;
@@ -176,7 +177,7 @@ function OverlayLayer({ containerRef, transform, renderW, renderH, fitsW, fitsH,
     for (const layer of doc.layers) {
       if (layer.visible) layer.paint(paint);
     }
-  }, [active, size, transform, renderW, renderH, fitsW, fitsH, doc, toScreen]);
+  }, [active, size, transform, renderW, renderH, fitsW, fitsH, rowOrder, doc, toScreen]);
 
   if (!active || !hasLayers) return null;
 

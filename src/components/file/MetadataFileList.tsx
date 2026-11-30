@@ -51,6 +51,7 @@ export interface MetadataFile {
   layer?: LayerGuess | null;
   metadata?: FileMetadata;
   previewUrl?: string;
+  rowOrder?: RowOrder;
   dimensions?: [number, number];
   elapsed_ms?: number;
 }
@@ -64,6 +65,7 @@ import type { TableProbe } from "../../shared/types/tables";
 import { fileListNames } from "../../utils/fileListNames";
 import { rowTops, rowWindow } from "../../utils/fileListRows";
 import { getFilterColor } from "../../utils/filterColors";
+import { DEFAULT_ROW_ORDER, rasterFlip, type RowOrder } from "../../utils/pixelMapping";
 
 const OPEN_TABLE_TITLE = "Select its cube, open the Spectra tool and compare this x1d with the cube spectrum";
 const OPEN_SPECTRUM_TITLE = "Select this spectrum and open the Spectra tool";
@@ -209,6 +211,7 @@ function MetadataFileItem({ file, displayName, clipStart, isSelected, height, on
             loading="lazy"
             decoding="async"
             className={`ab-mfl-thumb-img ${thumbLoaded ? "opacity-100" : "opacity-0"}`}
+            style={{ transform: rasterFlip(file.rowOrder ?? DEFAULT_ROW_ORDER) }}
             onLoad={() => setThumbLoaded(true)}
             onError={() => setThumbError(true)}
           />

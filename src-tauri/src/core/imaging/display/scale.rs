@@ -1,6 +1,7 @@
 use ndarray::Array2;
 use rayon::prelude::*;
 
+use crate::core::imaging::dq_flags::{apply_exclusion, exclusion_map};
 use crate::core::imaging::stats::{is_padding, is_valid_pixel, percentile};
 use crate::core::imaging::zscale::{zscale_limits, DEFAULT_CONTRAST};
 use crate::types::constants::{
@@ -202,6 +203,21 @@ pub fn resolve_limits(data: &Array2<f32>, mode: LimitMode) -> (f64, f64) {
             let vmax = percentile(&mut valid, (high / 100.0).clamp(0.0, 1.0)) as f64;
             (vmin, vmax)
         }
+    }
+}
+
+pub fn dq_exclusion_for(bits: &Array2<u32>, exclusion: u32, dims: (usize, usize)) -> Option<Array2<u8>> {
+    (exclusion != 0 && bits.dim() == dims).then(|| exclusion_map(bits, exclusion))
+}
+
+pub fn resolve_limits_leaving_out_flagged(
+    data: &Array2<f32>,
+    excluded: Option<&Array2<u8>>,
+    mode: LimitMode,
+) -> anyhow::Result<(f64, f64)> {
+    match excluded {
+        Some(map) => Ok(resolve_limits(&apply_exclusion(data, map)?, mode)),
+        None => Ok(resolve_limits(data, mode)),
     }
 }
 
@@ -678,6 +694,18 @@ mod tests {
             assert_eq!(got, resolve_limits(&nan_padded, mode), "{mode:?}");
             assert!(got.0 > 800.0, "{mode:?} vmin pulled to {}", got.0);
         }
+    }
+
+    #[test]
+    fn limits_leave_out_only_the_pixels_whose_dq_bits_meet_the_exclusion_mask() {
+        let data = Array2::from_shape_vec((2, 3), vec![-500.0f32, 2.0, 3.0, 4.0, 5.0, 1000.0]).unwrap();
+        let bits = Array2::from_shape_vec((2, 3), vec![1u32, 0, 4, 0, 0, 5]).unwrap();
+        let excluded = dq_exclusion_for(&bits, 1, data.dim()).expect("a DO_NOT_USE mask");
+        assert_eq!(excluded.iter().filter(|&&v| v != 0).count(), 2);
+        assert_eq!(resolve_limits_leaving_out_flagged(&data, Some(&excluded), LimitMode::MinMax).unwrap(), (2.0, 5.0));
+        assert_eq!(resolve_limits_leaving_out_flagged(&data, None, LimitMode::MinMax).unwrap(), (-500.0, 1000.0));
+        assert!(dq_exclusion_for(&bits, 0, data.dim()).is_none());
+        assert!(dq_exclusion_for(&bits, 1, (3, 2)).is_none());
     }
 
     #[test]

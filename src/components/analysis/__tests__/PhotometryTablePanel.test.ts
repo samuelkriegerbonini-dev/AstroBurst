@@ -206,7 +206,7 @@ describe("PhotometryTablePanel Saved notice", () => {
   });
 });
 
-const SORTABLE_HEADERS = ["label", "x", "y", "flux", "SNR", "AB", "inst", "FWHM", "EE50", "corr"];
+const SORTABLE_HEADERS = ["label", "x", "y", "flux", "SNR", "AB", "inst", "FWHM", "EE50", "corr", "masked"];
 const SNR_COLUMN = SORTABLE_HEADERS.indexOf("SNR");
 const FWHM_FALLBACK = "FWHM not measured: the automatic aperture radius of 6.0 px is a fallback, not 1.5 x FWHM";
 const NO_DATA_3 = "3 aperture pixels without data (non-finite): the flux is a lower limit";
@@ -279,6 +279,17 @@ describe("PhotometryTablePanel fields added by wave 0", () => {
     await measured();
     const flags = elementsOf(show()).filter((e) => e.type === "td" && (e.props as Props)["data-column"] === undefined);
     expect(flags.map((td) => textOf((td.props as Props).children))).toEqual(["3 no data"]);
+  });
+
+  it("shows the share of each aperture cut by the edge or by masked pixels in a masked column", async () => {
+    const cut = (36 * Math.acos(2.5 / 6) - 2.5 * Math.sqrt(36 - 6.25)) / (36 * Math.PI);
+    backend.batch.mockReset().mockResolvedValue(batchOf([{ ...measuredStar(), masked_fraction: cut }, { ...measuredStar(), masked_fraction: 0 }, measuredStar()]));
+    await measured();
+    await vi.waitFor(() => expect(cellsOf("masked_fraction").map((td) => textOf((td.props as Props).children))).toEqual(["0.24", "0.00", "--"]));
+    const header = headerCells().find((th) => textOf((th.props as Props).children) === "masked")!;
+    expect((buttonIn(header)?.props as Props | undefined)?.title).toBe(
+      "Sort by masked\nShare of the aperture beyond the image edge or on masked or non-finite pixels (0 for a whole aperture)",
+    );
   });
 
   it("prints -- for a star whose FWHM was not measured", async () => {
@@ -1029,7 +1040,7 @@ describe("PhotometryTablePanel upper limits and the Depth factor", () => {
     const cell = (line: string, key: (typeof PHOTOMETRY_COLUMN_KEYS)[number]) => line.split(",")[PHOTOMETRY_COLUMN_KEYS.indexOf(key)];
     expect(cell(lines[header + 2], "upper_limit_ab")).toBe("26");
     expect(cell(lines[header + 2], "upper_limit_native")).toBe("75");
-    expect(lines[header + 2].endsWith(`,75,3,,,"${MEASURED_ROW_LIMIT.rule}",,`)).toBe(true);
+    expect(lines[header + 2].endsWith(`,75,3,,,"${MEASURED_ROW_LIMIT.rule}",,,`)).toBe(true);
     expect(cell(lines[header + 1], "upper_limit_ab")).toBe("");
   });
 
@@ -1056,9 +1067,9 @@ describe("PhotometryTablePanel upper limits and the Depth factor", () => {
     const lines = await savedLines();
     expect(lines).toContain(`# total_limit: ${PHOTOMETRY_TOTAL_LIMIT_NOTE}`);
     const header = lines.findIndex((line) => line.startsWith("index,label,"));
-    expect(lines[header].endsWith(",total_is_lower_limit,total_limit_reason")).toBe(true);
-    expect(lines[header + 1].endsWith(`,true,${reason}`)).toBe(true);
-    expect(lines[header + 2].endsWith(",false,")).toBe(true);
+    expect(lines[header].endsWith(",total_is_lower_limit,total_limit_reason,masked_fraction")).toBe(true);
+    expect(lines[header + 1].endsWith(`,true,${reason},`)).toBe(true);
+    expect(lines[header + 2].endsWith(",false,,")).toBe(true);
   });
 });
 

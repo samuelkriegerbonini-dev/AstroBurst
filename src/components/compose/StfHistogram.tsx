@@ -74,7 +74,17 @@ export default function StfHistogram(props: StfHistogramProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [channelSig, version]);
 
-  if (!curves || curves.length === 0) return null;
+  if (!curves || curves.length === 0) {
+    return (
+      <div
+        style={{ height }}
+        aria-busy={curves === null || undefined}
+        className="flex items-center justify-center rounded-md bg-zinc-900/70 border border-zinc-800/40 text-[9px] text-zinc-600"
+      >
+        {curves ? "Histogram unavailable" : null}
+      </div>
+    );
+  }
 
   const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
   const sharedFrame = props.symmetryPoint === undefined ? null : sharedHistogramFrame(curves);

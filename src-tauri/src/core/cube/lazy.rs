@@ -14,7 +14,7 @@ use crate::core::cube::companions::{check_companion, conservative_float_dq, DqPo
 use crate::core::cube::eager::DISPLAY_ASINH_ALPHA;
 use crate::core::cube::linefit::dq_flagged;
 use crate::core::imaging::region::RegionShape;
-use crate::core::imaging::stats::is_valid_pixel;
+use crate::core::imaging::stats::{is_valid_pixel, zero_decision_for_plane, ZeroDecision, ZeroOutcome, ZeroRule};
 use crate::core::ramp::info::{ramp_info, RampInfo};
 use crate::core::stacking::memory::{effective_memory, format_bytes, MemoryInfo, MEMORY_BUDGET_ENV};
 use crate::infra::fits::compress::is_compressed_image_hdu;
@@ -212,14 +212,18 @@ pub struct RangeCollapse {
     pub value: Array2<f32>,
     pub err: Option<Array2<f32>>,
     pub dq_excluded_samples: u64,
+    pub zero_rule: ZeroOutcome,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CollapseZeroPolicy {
+    #[serde(alias = "data")]
     IncludePhysicalZeros,
     #[default]
+    #[serde(alias = "padding")]
     ExcludeZeroPadding,
+    Auto,
 }
 
 impl CollapseZeroPolicy {
@@ -227,6 +231,7 @@ impl CollapseZeroPolicy {
         match self {
             Self::IncludePhysicalZeros => "include_physical_zeros",
             Self::ExcludeZeroPadding => "exclude_zero_padding",
+            Self::Auto => "auto",
         }
     }
 
@@ -234,11 +239,44 @@ impl CollapseZeroPolicy {
         match self {
             Self::IncludePhysicalZeros => "Finite zero samples contribute to values, sample counts and propagated ERR; nonfinite samples are excluded.",
             Self::ExcludeZeroPadding => "Legacy zero-padding policy: exact-zero and nonfinite SCI samples are excluded from values, sample counts and propagated ERR.",
+            Self::Auto => "Automatic zero rule: exact zeros are data when every finite SCI sample of the cube is an integer, and padding otherwise.",
         }
     }
 
-    fn accepts(self, value: f32) -> bool {
-        value.is_finite() && (self == Self::IncludePhysicalZeros || value != 0.0)
+    pub fn zero_rule(self) -> ZeroRule {
+        match self {
+            Self::IncludePhysicalZeros => ZeroRule::Data,
+            Self::ExcludeZeroPadding => ZeroRule::Padding,
+            Self::Auto => ZeroRule::Auto,
+        }
+    }
+
+    pub fn from_zero_rule(rule: ZeroRule) -> Self {
+        match rule {
+            ZeroRule::Data => Self::IncludePhysicalZeros,
+            ZeroRule::Padding => Self::ExcludeZeroPadding,
+            ZeroRule::Auto => Self::Auto,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct CollapseLeftOut {
+    zeros: u64,
+    nonfinite: u64,
+}
+
+impl CollapseLeftOut {
+    fn accepts(&mut self, value: f32, applied: ZeroRule) -> bool {
+        if !value.is_finite() {
+            self.nonfinite += 1;
+            false
+        } else if applied.leaves_out(value) {
+            self.zeros += 1;
+            false
+        } else {
+            true
+        }
     }
 }
 
@@ -1134,6 +1172,26 @@ impl LazyCube {
         Ok(self.collapse_range_with_err(z0, z1, mode, None)?.value)
     }
 
+    fn stores_integers(&self) -> bool {
+        let g = &self.geometry;
+        g.bitpix > 0 && g.bscale.fract() == 0.0 && g.bzero.fract() == 0.0
+    }
+
+    pub fn zero_decision(&self, requested: ZeroRule) -> Result<ZeroDecision> {
+        if requested != ZeroRule::Auto || self.stores_integers() {
+            return Ok(zero_decision_for_plane(requested, std::iter::empty()));
+        }
+        let g = &self.geometry;
+        for z in 0..g.depth {
+            let plane = self.decode_rows(z, 0, g.naxis2)?;
+            let decision = zero_decision_for_plane(requested, plane.iter().copied());
+            if decision.applied == ZeroRule::Padding {
+                return Ok(decision);
+            }
+        }
+        Ok(zero_decision_for_plane(requested, std::iter::empty()))
+    }
+
     fn collapse_range_linear(
         &self,
         z0: usize,
@@ -1151,6 +1209,8 @@ impl LazyCube {
         let mut variance = err.map(|_| vec![0.0f64; npix]);
         let per_batch = batch_channels(decoded_bytes(npix), usize::from(err.is_some()) + 4 * usize::from(dq.is_some()), BATCH_BYTES);
         let mut dq_excluded_samples = 0;
+        let zero = self.zero_decision(zero_policy.zero_rule())?;
+        let mut left_out = CollapseLeftOut::default();
 
         for batch_start in (z0..=z1).step_by(per_batch) {
             let batch_end = (batch_start + per_batch).min(z1 + 1);
@@ -1164,7 +1224,7 @@ impl LazyCube {
                         dq_excluded_samples += 1;
                         continue;
                     }
-                    if zero_policy.accepts(v) {
+                    if left_out.accepts(v, zero.applied) {
                         sum[i] += v as f64;
                         count[i] += 1;
                         if let (Some(variance), Some(sigma)) = (variance.as_mut(), sigma) {
@@ -1195,7 +1255,7 @@ impl LazyCube {
                 Array2::from_shape_vec((rows, cols), data).context("Failed to reshape the collapsed range error")
             })
             .transpose()?;
-        Ok(RangeCollapse { value, err, dq_excluded_samples })
+        Ok(RangeCollapse { value, err, dq_excluded_samples, zero_rule: zero.outcome(left_out.zeros, left_out.nonfinite) })
     }
 
     pub fn collapse_range_median_banded(&self, z0: usize, z1: usize, band_rows: usize) -> Result<Array2<f32>> {
@@ -1220,6 +1280,8 @@ impl LazyCube {
         let mut errors: Option<Vec<f32>> = err.map(|_| Vec::with_capacity(rows * cols));
         let per_batch = batch_channels(decoded_bytes(band_rows * cols), usize::from(err.is_some()) + 4 * usize::from(dq.is_some()), BATCH_BYTES);
         let mut dq_excluded_samples = 0;
+        let zero = self.zero_decision(zero_policy.zero_rule())?;
+        let mut left_out = CollapseLeftOut::default();
 
         for band_start in (0..rows).step_by(band_rows) {
             let band_end = (band_start + band_rows).min(rows);
@@ -1241,7 +1303,7 @@ impl LazyCube {
                             dq_excluded_samples += 1;
                             continue;
                         }
-                        if zero_policy.accepts(v) {
+                        if left_out.accepts(v, zero.applied) {
                             samples[i * range_len + counts[i] as usize] = v;
                             counts[i] += 1;
                             if let Some(sigma) = sigma {
@@ -1267,7 +1329,7 @@ impl LazyCube {
         let err = errors
             .map(|e| Array2::from_shape_vec((rows, cols), e).context("Failed to reshape the collapsed median error"))
             .transpose()?;
-        Ok(RangeCollapse { value, err, dq_excluded_samples })
+        Ok(RangeCollapse { value, err, dq_excluded_samples, zero_rule: zero.outcome(left_out.zeros, left_out.nonfinite) })
     }
 
     pub fn compute_global_stats_streaming(&self) -> Result<GlobalCubeStats> {
@@ -2664,6 +2726,41 @@ mod tests {
         let only_missing = cube.collapse_range(4, 4, CollapseMode::Median).unwrap();
         assert!(only_missing[[0, 0]].is_nan());
         assert_eq!(only_missing[[0, 1]], 2.0);
+    }
+
+    #[test]
+    fn zero_rule_collapse_policy_accepts_the_shared_rule_names_and_decides_once_per_cube() {
+        for (name, policy) in [
+            ("auto", CollapseZeroPolicy::Auto),
+            ("data", CollapseZeroPolicy::IncludePhysicalZeros),
+            ("padding", CollapseZeroPolicy::ExcludeZeroPadding),
+            ("include_physical_zeros", CollapseZeroPolicy::IncludePhysicalZeros),
+            ("exclude_zero_padding", CollapseZeroPolicy::ExcludeZeroPadding),
+        ] {
+            assert_eq!(serde_json::from_value::<CollapseZeroPolicy>(serde_json::json!(name)).unwrap(), policy, "{name}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let float_path = dir.path().join("float_with_zero_channels.fits");
+        write_cube(&float_path, 2, 2, 3, &[], |z, _, _| [0.0, 0.0, 1.5][z]);
+        let cube = LazyCube::open(float_path.to_str().unwrap()).unwrap();
+        assert_eq!(cube.zero_decision(ZeroRule::Auto).unwrap().applied, ZeroRule::Padding);
+        for mode in [CollapseMode::Mean, CollapseMode::Median] {
+            let all = cube.collapse_range_with_policy(0, 2, mode, None, CollapseZeroPolicy::Auto).unwrap();
+            assert_eq!(all.value[(0, 0)], 1.5, "{}", mode.name());
+            assert_eq!(all.zero_rule, ZeroOutcome { requested: ZeroRule::Auto, applied: ZeroRule::Padding, zeros_left_out: 8, nonfinite_left_out: 0 });
+            let only_zero_channels = cube.collapse_range_with_policy(0, 1, mode, None, CollapseZeroPolicy::Auto).unwrap();
+            assert!(only_zero_channels.value[(0, 0)].is_nan(), "the rule is decided on the cube, not on the selected channels");
+            let forced = cube.collapse_range_with_policy(0, 2, mode, None, CollapseZeroPolicy::IncludePhysicalZeros).unwrap();
+            assert_eq!(forced.value[(0, 0)], if mode == CollapseMode::Mean { 0.5 } else { 0.0 });
+            assert_eq!(forced.zero_rule.applied, ZeroRule::Data);
+        }
+        let int_path = dir.path().join("counts.fits");
+        write_i16_cube(&int_path, 2, 2, 3, &[], |z, _, _| [0, 0, 3][z]);
+        let counts = LazyCube::open(int_path.to_str().unwrap()).unwrap();
+        assert_eq!(counts.zero_decision(ZeroRule::Auto).unwrap().applied, ZeroRule::Data);
+        let mean = counts.collapse_range_with_policy(0, 2, CollapseMode::Mean, None, CollapseZeroPolicy::Auto).unwrap();
+        assert_eq!(mean.value[(0, 0)], 1.0);
+        assert_eq!(mean.zero_rule.zeros_left_out, 0);
     }
 
     #[test]

@@ -47,9 +47,10 @@ use crate::core::stacking::memory::{effective_memory, format_bytes, header_size,
 use crate::infra::cache::{ImageEntry, GLOBAL_IMAGE_CACHE};
 use crate::infra::config::load_config;
 use crate::infra::fits::dispatcher::resolve_single_image;
-use crate::infra::fits::file_bytes::read_file_bytes;
+use crate::infra::fits::file_bytes::{io_mode, FileView, IoMode};
 use crate::infra::fits::reader::{
-    extract_header_by_index, extract_image_planes_by_index, extract_int_planes_by_index, list_extensions, HduInfo,
+    extract_header_by_index, extract_image_planes_by_index, extract_int_planes_by_index, list_extensions, walk_file_hdus, walk_hdus,
+    HduInfo, ParsedHdu,
 };
 use crate::infra::fits::table::{find_bintable, load_bintable, BintableData};
 use crate::infra::fits::writer::{is_wcs_card, write_fits_cube, write_fits_f64, BinTableHdu, HduData, ImageHdu};
@@ -758,15 +759,34 @@ fn check_depth(name: &'static str, planes: usize, depth: usize) -> Result<()> {
 }
 
 fn noise_extension(fits_path: &std::path::Path) -> Result<Option<(HduHeader, Vec<Array2<f32>>)>> {
+    noise_extension_with_mode(fits_path, io_mode())
+}
+
+fn noise_extension_with_mode(fits_path: &std::path::Path, mode: IoMode) -> Result<Option<(HduHeader, Vec<Array2<f32>>)>> {
     let file = File::open(fits_path).with_context(|| format!("Failed to open {}", fits_path.display()))?;
-    let bytes = read_file_bytes(&file)?;
+    let view = FileView::open_with_mode(&file, mode)?;
     let label = fits_path.to_string_lossy();
-    let hdus = image_hdus(&bytes, &label)?;
-    let Some((_, parsed)) = hdus.iter().find(|(_, parsed)| card_text(&parsed.header, "EXTNAME").is_some_and(|name| name.eq_ignore_ascii_case(NOISCORR_EXTNAME))) else {
+    let walk = match view.whole() {
+        Some(bytes) => walk_hdus(bytes),
+        None => walk_file_hdus(&file),
+    }
+    .with_context(|| format!("{label} could not be read"))?;
+    let is_noise_map = |index: usize, header: &HduHeader| {
+        let axis = |n: u32| header.get_i64(&format!("NAXIS{n}")).unwrap_or(0) > 0;
+        (index == 0 || header.get("XTENSION").is_some_and(|kind| kind.trim().eq_ignore_ascii_case("IMAGE")))
+            && header.get_i64("NAXIS").unwrap_or(0) >= 2
+            && axis(1)
+            && axis(2)
+            && card_text(header, "EXTNAME").is_some_and(|name| name.eq_ignore_ascii_case(NOISCORR_EXTNAME))
+    };
+    let Some(parsed) = walk.hdus.into_iter().enumerate().find_map(|(index, parsed)| is_noise_map(index, &parsed.header).then_some(parsed)) else {
         return Ok(None);
     };
-    let maps = decode_planes_f64(&bytes, parsed, &label)?.into_iter().map(|plane| plane.mapv(|value| value as f32)).collect();
-    Ok(Some((parsed.header.clone(), maps)))
+    let end = parsed.data_start.saturating_add(parsed.header.data_byte_count()).min(view.len());
+    let unit = view.range(parsed.data_start.min(end)..end)?;
+    let windowed = ParsedHdu { data_start: 0, ..parsed };
+    let maps = decode_planes_f64(&unit, &windowed, &label)?.into_iter().map(|plane| plane.mapv(|value| value as f32)).collect();
+    Ok(Some((windowed.header, maps)))
 }
 
 fn read_cube_noise(fits_path: &std::path::Path, table: &BintableData, depth: usize) -> Result<Option<CubeNoise>> {
@@ -2638,6 +2658,34 @@ mod tests {
         let hdu = list_extensions(&file).unwrap().into_iter().find(|hdu| hdu.extname.as_deref() == Some("NOISCORR"))?;
         let (header, maps) = noise_extension(std::path::Path::new(path)).unwrap().unwrap();
         Some((hdu, header, maps))
+    }
+
+    #[test]
+    fn a_read_mode_noise_map_is_read_in_one_pass_without_the_science_planes() {
+        use crate::infra::fits::file_bytes::bytes_read_on_this_thread;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("aligned_with_noise.fits");
+        let side = 128usize;
+        let noise: Vec<f32> = (0..25).map(|i| 1.0 + i as f32 / 8.0).collect();
+        write_test_mef(
+            &path,
+            &[],
+            &[
+                TestHdu { extname: Some("SCI"), extver: Some(1), cols: side, rows: side, data: TestData::F32(vec![2.5; side * side]), extra_cards: vec![] },
+                TestHdu { extname: Some("NOISCORR"), extver: None, cols: 5, rows: 5, data: TestData::F32(noise.clone()), extra_cards: vec![] },
+            ],
+        );
+
+        let before = bytes_read_on_this_thread();
+        let (header, maps) = noise_extension_with_mode(&path, IoMode::Read).unwrap().expect("the NOISCORR map is found");
+        let fetched = bytes_read_on_this_thread() - before;
+
+        assert_eq!(card_text(&header, "EXTNAME").as_deref(), Some("NOISCORR"));
+        assert_eq!(maps.len(), 1);
+        assert_eq!(maps[0].iter().copied().collect::<Vec<_>>(), noise);
+        let science = side * side * 4;
+        assert!(fetched < science, "reading a 5 x 5 noise map fetched {fetched} bytes, the science plane alone is {science} bytes");
     }
 
     fn table_numbers(path: &str, column: &str) -> Vec<f64> {

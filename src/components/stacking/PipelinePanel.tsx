@@ -7,7 +7,7 @@ import { cancelProgress } from "../../services/progress";
 import { useProgress } from "../../hooks/useProgress";
 import { useTimer } from "../../hooks/useTimer";
 import { getOutputDir } from "../../infrastructure/tauri";
-import { PIPELINE_PROGRESS_EVENT, type CombineMethod, type NormalizationMethod, type PipelineDarkGroup, type PipelineMasterOutput, type PipelineResult, type PipelineStats } from "../../shared/types/stacking";
+import { PIPELINE_PROGRESS_EVENT, type CombineMethod, type NormalizationMethod, type PipelineChannelStats, type PipelineDarkGroup, type PipelineMasterOutput, type PipelineResult, type PipelineStats } from "../../shared/types/stacking";
 import { isCancelledRun } from "../../utils/drizzleRgbResult";
 import { pipelineProgressText } from "../../utils/pipelineProgress";
 import { formatTime } from "../../utils/format";
@@ -61,7 +61,9 @@ const PIPELINE_REJECTION_DEFAULTS: RejectionSettings = { ...boundRejectionSettin
 function normalizeNoteText(stackNormalization: NormalizationMethod | undefined, normalize: boolean): string | null {
   if (stackNormalization === undefined || (!normalize && stackNormalization === "none")) return null;
   const method = NORMALIZATION_OPTIONS.find((option) => option.value === stackNormalization)?.label ?? stackNormalization;
-  const pipeline = normalize ? "this divides each light by its own sky background instead." : "the Pipeline stacks these lights without normalization.";
+  const pipeline = normalize
+    ? "this divides each light by its own sky background and scales the master back to the sky level of the first light."
+    : "the Pipeline stacks these lights without normalization.";
   return `The Stack tab normalization is ${method}; ${pipeline}`;
 }
 
@@ -263,6 +265,40 @@ export const COSMETIC_AUTO_NOTE =
 export function CosmeticAutoNote({ enabled }: { enabled: boolean }) {
   if (!enabled) return null;
   return <p className="text-[10px] text-amber-400/80 leading-snug">{COSMETIC_AUTO_NOTE}</p>;
+}
+
+function skyNormalizationText(channel: PipelineChannelStats): string {
+  if (channel.normalized === false) return ", not normalized";
+  if (channel.normalized !== true) return "";
+  const reference = channel.sky_reference;
+  return reference != null && Number.isFinite(reference) ? `, sky normalized to ${reference.toFixed(1)} (first light)` : ", sky normalized";
+}
+
+function pipelineChannelLine(channel: PipelineChannelStats): string {
+  const parts = [`${channel.label}: ${stackedLights(channel)} lights, mean=${channel.mean.toFixed(1)} std=${channel.stddev.toFixed(1)}${skyNormalizationText(channel)}`];
+  if (channel.cosmetic_replaced != null) parts.push(`, ${formatCount(channel.cosmetic_replaced)} px repaired`);
+  if (channel.dark_scale_mean != null) parts.push(`, dark scale ${channel.dark_scale_mean.toFixed(3)}`);
+  if (channel.dark_scale_min != null && channel.dark_scale_max != null && channel.dark_scale_max - channel.dark_scale_min > 1e-3) {
+    parts.push(` (${channel.dark_scale_min.toFixed(3)}..${channel.dark_scale_max.toFixed(3)})`);
+  }
+  return parts.join("");
+}
+
+function pipelineLightLines(channel: PipelineChannelStats): string[] {
+  const sky = channel.sky_levels ?? [];
+  const darkScales = channel.dark_scales ?? [];
+  const rejected = channel.rejected_pixels_per_light ?? [];
+  const count = Math.max(sky.length, darkScales.length, rejected.length);
+  return Array.from({ length: count }, (_, i) => {
+    const skyLevel = sky[i];
+    const rejectedPixels = rejected[i];
+    if (skyLevel === null || rejectedPixels === null) return `Light ${i + 1}: left out by alignment`;
+    const parts: string[] = [];
+    if (skyLevel !== undefined) parts.push(`sky ${skyLevel.toFixed(1)}`);
+    if (darkScales[i] !== undefined) parts.push(`dark scale ${darkScales[i].toFixed(3)}`);
+    if (rejectedPixels !== undefined) parts.push(`${formatCount(rejectedPixels)} px rejected`);
+    return `Light ${i + 1}: ${parts.join(", ")}`;
+  });
 }
 
 export function PipelineMasterLines({ stats }: { stats: PipelineStats }) {
@@ -832,14 +868,22 @@ export default function PipelinePanel({ files = [], calibration, stackConfig, ru
           )}
 
           <div className="flex flex-col gap-1 text-[10px] text-zinc-500">
-            {result.stats.channels.map((ch) => (
-              <div key={ch.label}>
-                {ch.label}: {stackedLights(ch)} lights, mean={ch.mean.toFixed(1)} std={ch.stddev.toFixed(1)}
-                {ch.cosmetic_replaced != null && `, ${formatCount(ch.cosmetic_replaced)} px repaired`}
-                {ch.dark_scale_mean != null && `, dark scale ${ch.dark_scale_mean.toFixed(3)}`}
-                {ch.dark_scale_min != null && ch.dark_scale_max != null && ch.dark_scale_max - ch.dark_scale_min > 1e-3 && ` (${ch.dark_scale_min.toFixed(3)}..${ch.dark_scale_max.toFixed(3)})`}
-              </div>
-            ))}
+            {result.stats.channels.map((ch) => {
+              const lights = pipelineLightLines(ch);
+              return (
+                <div key={ch.label}>
+                  <div data-testid="pipeline-channel-line">{pipelineChannelLine(ch)}</div>
+                  {lights.length > 0 && (
+                    <details data-testid={`pipeline-light-lines-${ch.label}`} className="pl-2">
+                      <summary className="cursor-pointer">{`${ch.label} per light`}</summary>
+                      <ul className="pl-2">
+                        {lights.map((line) => <li key={line}>{line}</li>)}
+                      </ul>
+                    </details>
+                  )}
+                </div>
+              );
+            })}
             <PipelineMasterLines stats={result.stats} />
             {typeof result.elapsed_ms === "number" && <div>{`Finished in ${formatTime(result.elapsed_ms)}`}</div>}
           </div>

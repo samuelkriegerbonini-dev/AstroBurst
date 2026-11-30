@@ -224,8 +224,18 @@ mod tests {
         field
     }
 
-    fn bits_checksum(mask: &Array2<f32>) -> u64 {
-        mask.iter().fold(0xcbf29ce484222325u64, |acc, v| (acc ^ v.to_bits() as u64).wrapping_mul(0x100000001b3))
+    const RELATIVE_TOLERANCE_FOR_THE_LIBM_OF_THE_DETECTION: f64 = 1e-9;
+
+    fn mask_moments(mask: &Array2<f32>) -> [f64; 4] {
+        let mut moments = [0.0f64; 4];
+        for ((y, x), &v) in mask.indexed_iter() {
+            let v = v as f64;
+            moments[0] += v;
+            moments[1] += v * x as f64;
+            moments[2] += v * y as f64;
+            moments[3] += v * v;
+        }
+        moments
     }
 
     #[test]
@@ -235,19 +245,44 @@ mod tests {
         let default = StarMaskConfig::default();
         let narrow_limits = StarMaskConfig { min_fwhm: 3.0, max_fwhm: 8.0, ..default.clone() };
         let cases = [
-            ("default configuration", &field, &default, (56, 28854, 45863, 0x65197446e685a906u64)),
-            ("FWHM limits of 3 to 8 px", &field, &narrow_limits, (43, 23683, 37691, 0x4eb36983b83b2560)),
-            ("stars clipped at 9000", &clipped, &default, (57, 32631, 50223, 0x4f429dda78ccee00)),
+            (
+                "default configuration",
+                &field,
+                &default,
+                (56, 28854, 45863),
+                [38007.09768265486, 9337849.273986101, 8787304.947237313, 35686.86539592339],
+            ),
+            (
+                "FWHM limits of 3 to 8 px",
+                &field,
+                &narrow_limits,
+                (43, 23683, 37691),
+                [31205.487813055515, 8074439.607613087, 7504657.436899364, 29292.21072901481],
+            ),
+            (
+                "stars clipped at 9000",
+                &clipped,
+                &default,
+                (57, 32631, 50223),
+                [42113.11743235588, 10246968.288761258, 9536871.414506376, 39717.28037470323],
+            ),
         ];
-        for (name, image, config, at_c3f19b3) in cases {
+        for (name, image, config, counts_at_c3f19b3, moments_at_c3f19b3) in cases {
             let result = generate_star_mask(image, config).unwrap();
             let fully_masked = result.mask.iter().filter(|&&v| v >= 1.0).count();
             let covered = (result.coverage_fraction * image.len() as f64).round() as usize;
             assert_eq!(
-                (result.stars_masked, fully_masked, covered, bits_checksum(&result.mask)),
-                at_c3f19b3,
-                "{name}: stars masked, fully masked pixels, covered pixels and checksum of the mask bits"
+                (result.stars_masked, fully_masked, covered),
+                counts_at_c3f19b3,
+                "{name}: stars masked, fully masked pixels and covered pixels"
             );
+            let moments = mask_moments(&result.mask);
+            for (k, (measured, expected)) in moments.iter().zip(moments_at_c3f19b3).enumerate() {
+                assert!(
+                    (measured - expected).abs() <= RELATIVE_TOLERANCE_FOR_THE_LIBM_OF_THE_DETECTION * expected.abs(),
+                    "{name}: moment {k} (sum of m, m x, m y, m m) is {measured}, the mask made at c3f19b3 gives {expected}"
+                );
+            }
         }
     }
 }

@@ -162,13 +162,13 @@ describe("EmptyState archive entry", () => {
 
   it("offers no archive button unless onBrowseArchive is passed", () => {
     const html = renderToStaticMarkup(createElement(EmptyState, base));
-    expect(html).toContain("Browse Files");
-    expect(html).toContain("Select Folder");
+    expect(html).toContain("Open files...");
+    expect(html).toContain("Open folder...");
     expect(html).not.toContain("Browse the MAST archive");
     expect(html).not.toContain('data-testid="empty-browse-archive"');
   });
 
-  it("adds Browse the MAST archive with the Ctrl+2 hint after Select Folder", () => {
+  it("adds Browse the MAST archive with the Ctrl+2 hint after Open folder...", () => {
     vi.stubGlobal("navigator", { platform: "Win32" });
     const html = renderToStaticMarkup(createElement(EmptyState, { ...base, onBrowseArchive: () => {} }));
     const tag = /<button[^>]*data-testid="empty-browse-archive"[^>]*>/.exec(html)?.[0] ?? "";
@@ -177,7 +177,7 @@ describe("EmptyState archive entry", () => {
     const button = html.slice(html.indexOf(tag), html.indexOf("</button>", html.indexOf(tag)));
     expect(button).toContain("Browse the MAST archive");
     expect(button).toMatch(/<kbd[^>]*>Ctrl\+2<\/kbd>/);
-    expect(html.indexOf("Select Folder")).toBeLessThan(html.indexOf("Browse the MAST archive"));
+    expect(html.indexOf("Open folder...")).toBeLessThan(html.indexOf("Browse the MAST archive"));
   });
 
   it("shows the Command key hint on macOS", () => {
@@ -202,7 +202,7 @@ describe("EmptyState archive entry", () => {
 
   it("keeps the key chip of the primary button readable", () => {
     const html = renderToStaticMarkup(createElement(EmptyState, base));
-    const start = html.lastIndexOf("<button", html.indexOf("Browse Files"));
+    const start = html.lastIndexOf("<button", html.indexOf("Open files..."));
     const button = html.slice(start, html.indexOf("</button>", start));
     expect(/<kbd[^>]*>/.exec(button)?.[0]).toContain('style="background:rgba(0,0,0,0.25);color:#ffffff"');
     const linear = (channel: number) => {

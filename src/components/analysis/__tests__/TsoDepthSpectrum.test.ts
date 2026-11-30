@@ -984,6 +984,18 @@ describe("TsoDepthSpectrum model fit", () => {
     expect(withProp(forced, "data-tso-fit-origin").map(textOf)).toEqual([ORIGIN]);
   });
 
+  it("takes a white-light fit whose impact parameter ended on its bound 0 and says that every bin holds it there", () => {
+    const central = R.parameters.map((p) => (p.name === "b" ? { ...p, value: 0, err: null, free: true, at_bound: true } : p));
+    wfit.record = { ...WREC, result: { ...R, parameters: central } };
+    show();
+    const { tree } = show();
+    expect(button(tree, TAKE)?.props.disabled).toBe(false);
+    expect(texts(tree)).toEqual(WHITE_TEXTS.map((text, k) => (k === 3 ? "0" : text)));
+    expect(withProp(tree, "data-tso-fit-origin").map(textOf)).toEqual([
+      `${ORIGIN} b ended on its bound 0 in the white-light fit (a central transit): every bin is fitted with b fixed at 0.`,
+    ]);
+  });
+
   it("fits every bin with the curve request of the store, the typed orbit and the rows left out", async () => {
     left.fn.mockImplementation(() => [3, 7]);
     typeOrbit();

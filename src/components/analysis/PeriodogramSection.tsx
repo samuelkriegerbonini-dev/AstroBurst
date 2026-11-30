@@ -156,6 +156,11 @@ function PeriodogramSection({ group, model, csvName }: PeriodogramSectionProps) 
             {STALE_SEARCH}
           </div>
         )}
+        {result.warnings.map((warning, k) => (
+          <div key={k} className={NOTICE_CLASS} data-periodogram-warning>
+            {warning}
+          </div>
+        ))}
         <ProfilePlot
           series={[{ x: result.frequency, y: result.power, color: POWER_COLOR, label: "power", mode: "line" }]}
           xLabel="frequency (cycles per day)"

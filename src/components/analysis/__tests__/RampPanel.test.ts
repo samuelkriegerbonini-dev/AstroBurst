@@ -159,6 +159,43 @@ describe("Quick slope after a parameter edit", () => {
   });
 });
 
+function texts(node: ReactNode): string[] {
+  if (typeof node === "string" || typeof node === "number") return [String(node)];
+  if (Array.isArray(node)) return node.flatMap(texts);
+  if (!isValidElement<Props>(node)) return [];
+  return texts(node.props.children as ReactNode);
+}
+
+const panelText = (tree: ReactNode) => texts(tree).join("");
+const gainInputs = (tree: ReactNode) => all(tree, (p) => p.placeholder === "none" && p.inputMode === "decimal");
+const typeGain = (tree: ReactNode, value: string) => (gainInputs(tree)[0].onChange as (e: unknown) => void)({ target: { value } });
+
+describe("Quick slope gain", () => {
+  it("offers an optional gain, sends it with the parameters and names the noise plane the product will carry", async () => {
+    const props = rampProps();
+    expect(gainInputs(render(props))).toHaveLength(1);
+    expect(panelText(render(props))).toContain("SCI, NGOOD, DQ, RNOISE");
+    typeGain(render(props), "3.9");
+    expect(panelText(render(props))).toContain("SCI, NGOOD, DQ, NOISE");
+    backend.slope.mockResolvedValue(slope({ noise_model: "read_and_photon", noise_extname: "NOISE", params: { ...DEFAULT_QUICK_SLOPE_PARAMS, gain_e_per_dn: 3.9 } }));
+    await runSlope(render(props));
+    expect(backend.slope).toHaveBeenLastCalledWith("uncal.fits", undefined, 0, { ...DEFAULT_QUICK_SLOPE_PARAMS, gain_e_per_dn: 3.9 });
+    expect(panelText(render(props))).toContain("noise plane NOISE: read and photon noise");
+    typeGain(render(props), "");
+    expect(isStale(render(props))).toBe(true);
+    await runSlope(render(props));
+    expect(backend.slope).toHaveBeenLastCalledWith("uncal.fits", undefined, 0, { ...DEFAULT_QUICK_SLOPE_PARAMS, gain_e_per_dn: null });
+  });
+
+  it("hands the compare panel the configuration of the slope so its verdict can be scoped", async () => {
+    backend.slope.mockResolvedValue(slope({ ngroups: 10, readpatt: "NRSIRS2RAPID" }));
+    const props = rampProps();
+    await runSlope(render(props));
+    await pickRate(render(props));
+    expect(comparePanel(render(props))?.configuration).toEqual({ instrument: "NIRSPEC", readpatt: "NRSIRS2RAPID", ngroups: 10 });
+  });
+});
+
 describe("RAMP product of an earlier run on the viewer", () => {
   const OLD_PATH = "C:/out/qslope-1/slope.fits";
   const product = (label: string, path: string | null = OLD_PATH) => ({

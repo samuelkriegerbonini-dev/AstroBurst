@@ -8,6 +8,7 @@ import { useCompositePreview, useCompositeStf } from "../../context/CompositeCon
 import { getExportDir } from "../../infrastructure/tauri";
 import { cubeFrameExportName, exportSourceLabel, exportTimestamp, resolveRgbExportSource } from "../../utils/exportSources";
 import { RGB_PLANES, rgbProductOf } from "../../utils/rgbProduct";
+import { rowOrderOf } from "../../utils/pixelMapping";
 
 const ExportPanel = lazy(() => import("./ExportPanel"));
 
@@ -183,6 +184,7 @@ function ExportTabInner() {
       <div className="flex flex-col gap-4 p-3">
         <ExportPanel
           filePath={file?.path ?? null}
+          rowOrder={rowOrderOf(file?.result?.header)}
           exportPath={displayed.path}
           sourceLabel={sourceLabel}
           stfParams={stfParams}

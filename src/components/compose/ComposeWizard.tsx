@@ -17,6 +17,9 @@ import type { StfParams } from "../../shared/types";
 import type { CompositeStfTriple } from "../../utils/compositeStfResponse";
 import { SIGMA_MAD_LABEL, SIGMA_MAD_TITLE } from "../../utils/analysisLabels";
 import { displayFilterValue } from "../../utils/channelMapping";
+import { BLEND_WEIGHTS_CHANGED } from "../../utils/blendWeights";
+import { blendWeightsChangedSinceBlend } from "./blendWeightsChanged";
+import { rowOrderOf } from "../../utils/pixelMapping";
 
 
 const ChannelStep = lazy(() => import("./steps/ChannelStep"));
@@ -175,6 +178,8 @@ export function StepNavFooter({ activeStep, state, onNavigate }: StepNavFooterPr
 
 export default function ComposeWizard() {
   const { doneFiles } = useDoneFilesContext();
+  const { file: selectedFile } = useFileContext();
+  const rowOrder = rowOrderOf(selectedFile?.result?.header);
   const {
     setCompositePreviewUrl,
     setCompositeAutoStf,
@@ -184,7 +189,8 @@ export default function ComposeWizard() {
   const { forgetOutputs } = useRenderActions();
   const { narrowbandPalette, narrowbandFilters: filterDetections } = useNarrowbandContext();
 
-  const { state, dispatch, activeStep, setActiveStep, setOutputForgetter, setCompositeDims } = useComposeWizardContext();
+  const { state, dispatch, activeStep, setActiveStep, setOutputForgetter, setCompositeDims, stackRun, alignRun, runsInFlight } = useComposeWizardContext();
+  const stepRunning = !!stackRun || (alignRun?.running ?? false) || runsInFlight > 0;
   const [suggestedStep, setSuggestedStep] = useState<string | null>(null);
   const suggestedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [blockedStepId, setBlockedStepId] = useState<string | null>(null);
@@ -269,7 +275,7 @@ export default function ComposeWizard() {
   }, []);
 
   const handleReset = useCallback(() => {
-    if (!resetArmed && wizardHasProgress(state)) {
+    if (!resetArmed && (wizardHasProgress(state) || stepRunning)) {
       if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
       setResetArmed(true);
       resetTimerRef.current = setTimeout(() => setResetArmed(false), 4000);
@@ -278,7 +284,7 @@ export default function ComposeWizard() {
     disarmReset();
     dispatch({ type: "RESET" });
     setActiveStep("channels");
-  }, [resetArmed, state, disarmReset, dispatch, setActiveStep]);
+  }, [resetArmed, state, stepRunning, disarmReset, dispatch, setActiveStep]);
 
   const handleCompositeOp = useCallback((op: CompositeOp) => {
     dispatch({ type: "RECORD_COMPOSITE_OP", op });
@@ -315,6 +321,7 @@ export default function ComposeWizard() {
         return (
           <AlignStep
             state={state}
+            rowOrder={rowOrder}
             onAligned={(paths) => {
               dispatch({ type: "SET_ALIGNED", paths });
               completeStep("align");
@@ -325,6 +332,7 @@ export default function ComposeWizard() {
         return (
           <CropStep
             state={state}
+            rowOrder={rowOrder}
             onCropped={(paths) => {
               dispatch({ type: "SET_CROPPED", paths });
               completeStep("crop");
@@ -419,14 +427,15 @@ export default function ComposeWizard() {
           />
         );
       case "export":
-        return <ExportStep state={state} />;
+        return <ExportStep state={state} rowOrder={rowOrder} />;
       default:
         return null;
     }
-  }, [activeStep, state, doneFiles, handleCompositePreview, handleRestretchPreview, handleRecomputedStf, handleCompositeOp, handleChannelOutput, narrowbandPalette, filterDetections, completeStep, dispatch, setCompositeDims]);
+  }, [activeStep, state, doneFiles, handleCompositePreview, handleRestretchPreview, handleRecomputedStf, handleCompositeOp, handleChannelOutput, narrowbandPalette, filterDetections, completeStep, dispatch, setCompositeDims, rowOrder]);
 
   const blockedStep = STEPS.find((s) => s.id === blockedStepId);
   const blockedNote = blockedStep ? blockedStep.blockedReason(state) : null;
+  const weightsChanged = blendWeightsChangedSinceBlend(state, doneFiles, filterDetections);
 
   return (
     <div className="flex flex-col h-full">
@@ -489,11 +498,15 @@ export default function ComposeWizard() {
               ? "text-amber-300 bg-amber-500/15 ring-1 ring-amber-500/30"
               : "text-zinc-600 hover:text-red-400 hover:bg-red-500/10"
           }`}
-          title={resetArmed ? "Click again to clear every channel, step result and setting" : "Reset Wizard"}
-          aria-label={resetArmed ? "Confirm resetting all wizard steps" : "Reset Wizard"}
+          title={resetArmed
+            ? `Click again to clear every channel, step result and setting${stepRunning ? "; the running step's result is discarded" : ""}`
+            : "Reset Wizard"}
+          aria-label={resetArmed
+            ? stepRunning ? "Confirm resetting all wizard steps while a step is running" : "Confirm resetting all wizard steps"
+            : "Reset Wizard"}
         >
           <RotateCcw size={10} />
-          {resetArmed && "Reset all steps?"}
+          {resetArmed && (stepRunning ? "A step is running: reset anyway?" : "Reset all steps?")}
         </button>
       </div>
 
@@ -515,11 +528,15 @@ export default function ComposeWizard() {
               </span>
             </span>
           ))}
-          {state.compositeReady && (
+          {state.compositeReady && (weightsChanged ? (
+            <span className="ml-auto text-amber-400/90 flex items-center gap-1" title={BLEND_WEIGHTS_CHANGED}>
+              <Check size={9} /> composite ready, weights changed
+            </span>
+          ) : (
             <span className="ml-auto text-emerald-500/90 flex items-center gap-1">
               <Check size={9} /> composite ready
             </span>
-          )}
+          ))}
         </div>
       )}
 

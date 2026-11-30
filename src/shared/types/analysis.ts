@@ -55,6 +55,8 @@ export interface FftData {
   downsampled?: boolean;
   image_width?: number;
   image_height?: number;
+  bin_cols?: number;
+  bin_rows?: number;
 }
 
 export interface PixelNeighborhood {

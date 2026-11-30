@@ -14,6 +14,7 @@ export interface PeriodogramResult {
   false_alarm_probability: number | null;
   fap_method: "baluev";
   notes: string[];
+  warnings: string[];
   elapsed_ms: number;
 }
 

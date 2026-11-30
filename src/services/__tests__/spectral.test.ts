@@ -13,6 +13,7 @@ import { getSpectralAxis, measureSpectralLine, readX1dSpectrum, type MeasureLine
 import type {
   FileSpectrumSource,
   FluxErrorTerms,
+  GaussianFitResult,
   LineMeasurement,
   LineMeasurementSource,
   LineVelocity,
@@ -21,6 +22,7 @@ import type {
   SpectrumSource,
 } from "../../shared/types/spectral";
 import type { TsoPick } from "../../shared/types/tso";
+import type { WavelengthUnitSource } from "../../shared/types/spectrum1d";
 
 describe("line measurement types", () => {
   it("accepts a spectrum file source next to the cube sources", () => {
@@ -101,6 +103,21 @@ describe("line measurement types", () => {
     expectTypeOf<LineMeasurement["flux_cgs_err"]>().toEqualTypeOf<number | null | undefined>();
     expectTypeOf<LineMeasurement["flux_physical_basis"]>().toEqualTypeOf<string | undefined>();
   });
+
+  it("carries the resolving power, the widths corrected for it, the bound fit parameters and the origin of the wavelength unit", () => {
+    expectTypeOf<MeasureLineOptions["resolvingPower"]>().toEqualTypeOf<number | null | undefined>();
+    expectTypeOf<LineVelocity["resolving_power"]>().toEqualTypeOf<number | null | undefined>();
+    expectTypeOf<LineVelocity["sigma_inst_kms"]>().toEqualTypeOf<number | null | undefined>();
+    expectTypeOf<LineVelocity["sigma_corr_kms"]>().toEqualTypeOf<number | null | undefined>();
+    expectTypeOf<LineVelocity["sigma_corr_err_kms"]>().toEqualTypeOf<number | null | undefined>();
+    expectTypeOf<LineVelocity["fwhm_corr_kms"]>().toEqualTypeOf<number | null | undefined>();
+    expectTypeOf<LineVelocity["source_sigma_corr_kms"]>().toEqualTypeOf<number | null | undefined>();
+    expectTypeOf<LineVelocity["source_sigma_corr_err_kms"]>().toEqualTypeOf<number | null | undefined>();
+    expectTypeOf<LineVelocity["source_fwhm_corr_kms"]>().toEqualTypeOf<number | null | undefined>();
+    expectTypeOf<LineVelocity["unresolved"]>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<GaussianFitResult["at_bound"]>().toEqualTypeOf<string[] | undefined>();
+    expectTypeOf<LineMeasurement["wavelength_unit_source"]>().toEqualTypeOf<WavelengthUnitSource | null | undefined>();
+  });
 });
 
 describe("measureSpectralLine", () => {
@@ -129,6 +146,7 @@ describe("measureSpectralLine", () => {
       redshift: null,
       lineId: null,
       lineLabel: null,
+      resolvingPower: null,
     });
   });
 
@@ -171,6 +189,7 @@ describe("measureSpectralLine", () => {
       redshift: null,
       lineId: null,
       lineLabel: null,
+      resolvingPower: null,
     });
   });
 
@@ -201,6 +220,7 @@ describe("measureSpectralLine", () => {
       redshift: null,
       lineId: null,
       lineLabel: null,
+      resolvingPower: null,
     });
   });
 
@@ -250,6 +270,7 @@ describe("measureSpectralLine", () => {
       redshift: null,
       lineId: null,
       lineLabel: null,
+      resolvingPower: null,
     });
     expect(typedInvokeMock.mock.calls[0][1].source).toBe(source);
   });
@@ -261,6 +282,15 @@ describe("measureSpectralLine", () => {
     expect(typedInvokeMock).toHaveBeenLastCalledWith("measure_spectral_line_cmd", expect.objectContaining({ redshift: 0.5 }));
     await measureSpectralLine("C:/d/qso.fits", source, { z0: 10, z1: 30, restUm: 0.65646, redshift: 0 });
     expect(typedInvokeMock).toHaveBeenLastCalledWith("measure_spectral_line_cmd", expect.objectContaining({ redshift: 0 }));
+  });
+
+  it("sends the resolving power R of the line section, and null when none was typed", async () => {
+    typedInvokeMock.mockResolvedValue({ flux: 1 });
+    const source: FileSpectrumSource = { kind: "file", hdu: 1 };
+    await measureSpectralLine("C:/d/nirspec_x1d.fits", source, { z0: 100, z1: 120, restUm: 1.87561, resolvingPower: 2700 });
+    expect(typedInvokeMock).toHaveBeenLastCalledWith("measure_spectral_line_cmd", expect.objectContaining({ resolvingPower: 2700 }));
+    await measureSpectralLine("C:/d/nirspec_x1d.fits", source, { z0: 100, z1: 120 });
+    expect(typedInvokeMock.mock.calls[1][1]).toHaveProperty("resolvingPower", null);
   });
 });
 

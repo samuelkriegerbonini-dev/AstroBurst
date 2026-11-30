@@ -22,6 +22,7 @@ import { toolBrowserStore } from "./components/dock/toolBrowserStore";
 import { focusRailTool } from "./components/dock/railFocus";
 
 import Confetti from "./components/Confetti";
+import CrashNotice from "./components/CrashNotice";
 import ErrorBoundary from "./components/ErrorBoundary";
 import PanelErrorBoundary from "./components/ui/PanelErrorBoundary";
 import { AstroLogo } from "./components/AstroLogo";
@@ -69,6 +70,8 @@ import { isTauri } from "./infrastructure/tauri";
 import { sampleDataStore, useSampleData } from "./hooks/useSampleData";
 import { openSampleProducts, paletteSampleSetsSelector, samplePaletteActions, sampleSetRun } from "./utils/sampleOffers";
 import type { SampleOpen } from "./services/sampleData";
+import { OPEN_FILES_LABEL, OPEN_FOLDER_DIALOG_TITLE, OPEN_FOLDER_LABEL } from "./utils/fileActions";
+import { rowOrderOf } from "./utils/pixelMapping";
 
 type ViewState = "empty" | "processing" | "complete";
 
@@ -133,6 +136,7 @@ function toMetadataFiles(
         }
         : undefined,
       previewUrl: f.result?.previewUrl,
+      rowOrder: rowOrderOf(header),
       dimensions: f.result?.dimensions,
       elapsed_ms: f.result?.elapsed_ms,
     };
@@ -350,7 +354,7 @@ export default function App() {
     try {
       const { open } = await import("@tauri-apps/plugin-dialog");
       const { readDir } = await import("@tauri-apps/plugin-fs");
-      const result = await open({ directory: true, multiple: false, title: "Select FITS Folder" });
+      const result = await open({ directory: true, multiple: false, title: OPEN_FOLDER_DIALOG_TITLE });
       dir = typeof result === "string" ? result : null;
       if (!dir) return;
       const base = dir;
@@ -522,8 +526,8 @@ export default function App() {
       run();
     };
     const acts: PaletteAction[] = [
-      { id: "open-files", label: "Open FITS Files...", hint: `${MOD}O`, icon: FolderOpen, run: handleBrowseFiles },
-      { id: "open-folder", label: "Open Folder...", icon: FolderOpen, run: handleSelectFolder },
+      { id: "open-files", label: OPEN_FILES_LABEL, hint: `${MOD}O`, icon: FolderOpen, run: handleBrowseFiles },
+      { id: "open-folder", label: OPEN_FOLDER_LABEL, icon: FolderOpen, run: handleSelectFolder },
     ];
     acts.push(...sampleEntries);
     if (view !== "empty") {
@@ -601,6 +605,7 @@ export default function App() {
     <ErrorBoundary>
       <div className="relative h-screen w-full text-zinc-100 overflow-hidden" style={{ background: "var(--ab-deep)" }}>
         {showConfetti && <Confetti show />}
+        <CrashNotice />
         <CommandPalette
           open={paletteOpen}
           onClose={closePalette}
@@ -793,7 +798,7 @@ export default function App() {
                   className="flex items-center gap-1 transition-all duration-200 px-2 py-1 rounded text-[10px] font-medium"
                   style={{ background: "rgba(255,255,255,0.03)", border: "1px solid var(--ab-border)", color: "#a1a1aa" }}
                 >
-                  <Plus size={11} /> Add FITS
+                  <Plus size={11} /> {OPEN_FILES_LABEL}
                 </button>
               )}
             </AppFooter>

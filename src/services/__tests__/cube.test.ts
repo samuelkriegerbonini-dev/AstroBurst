@@ -14,7 +14,7 @@ vi.mock("../../infrastructure/tauri", () => ({
   getPreviewUrl: getPreviewUrlMock,
 }));
 
-import { collapseCubeRange, fitCubeLines, getCubeSpectrum, getCubeSpectrumRegion, inspectLineFitSpaxel, releaseCubes } from "../cube";
+import { collapseCubeRange, computeMomentMaps, fitCubeLines, getCubeSpectrum, getCubeSpectrumRegion, inspectLineFitSpaxel, releaseCubes } from "../cube";
 import type {
   CollapseRangeResult,
   ContinuumWindows,
@@ -212,6 +212,29 @@ describe("cube spectrum services", () => {
     expect(region.wavelengths).toEqual([2, 2.001, 2.002]);
   });
 
+  it("getCubeSpectrumRegion reads the raw sums of the blanked channels as numbers and keeps the coverage", async () => {
+    typedInvokeMock.mockResolvedValueOnce({
+      sum: [1, null, 3],
+      mean: [0.1, 0.2, 0.3],
+      sum_raw: [1, 0.4, null],
+      flux_jy_raw: [1e-5, 4e-6, null],
+      coverage: [1, 0.4, 0],
+      n_incomplete_channels: 1,
+      flux_jy: [1e-5, null, 3e-5],
+      bg_per_pixel: null,
+      err: null,
+      err_scaled: null,
+      mean_err: null,
+      bg_err_per_pixel: null,
+      flux_jy_err: null,
+    });
+    const region = await getCubeSpectrumRegion("C:/d/cube.fits", { shape: "circle", x: 20, y: 20, r: 3 }, null);
+    expect(region.sum_raw).toEqual([1, 0.4, NaN]);
+    expect(region.flux_jy_raw).toEqual([1e-5, 4e-6, NaN]);
+    expect(region.coverage).toEqual([1, 0.4, 0]);
+    expect(region.n_incomplete_channels).toBe(1);
+  });
+
   it("getCubeSpectrumRegion keeps absent error arrays absent for a cube without ERR", async () => {
     typedInvokeMock.mockResolvedValueOnce({
       sum: [1],
@@ -289,5 +312,24 @@ describe("line-fit services", () => {
     const spaxel = await inspectLineFitSpaxel("a_s3d.fits#hdu=1", cfg, 18, 32);
     expect(typedInvokeMock).toHaveBeenCalledWith("cube_line_fit_spaxel_cmd", { path: "a_s3d.fits#hdu=1", config: cfg, x: 18, y: 32 });
     expect(spaxel.x).toBe(18);
+  });
+});
+
+describe("moment-map services", () => {
+  beforeEach(() => {
+    typedInvokeMock.mockReset();
+    getOutputDirMock.mockReset();
+    getPreviewUrlMock.mockReset();
+  });
+
+  it("computeMomentMaps resolves a previewUrl on the coverage map as on M0, M1 and M2", async () => {
+    getPreviewUrlMock.mockImplementation((png: string) => Promise.resolve(`asset://${png}`));
+    const map = (name: string) => ({ png_path: `D:/maps/a_${name}_5-39.png`, fits_path: `D:/maps/a_${name}_5-39.fits` });
+    typedInvokeMock.mockResolvedValueOnce({ m0: map("m0"), m1: map("m1"), m2: map("m2"), coverage: map("mcov"), n_partial_pixels: 3 });
+    const result = await computeMomentMaps("a_s3d.fits", "D:/maps", { z0: 5, z1: 39, rest_um: null, convention: "optical", continuum: null, snr_threshold: 3, mask_below_threshold: true });
+    expect(result.coverage?.previewUrl).toBe("asset://D:/maps/a_mcov_5-39.png");
+    expect(result.coverage?.fits_path).toBe("D:/maps/a_mcov_5-39.fits");
+    expect(result.m2.previewUrl).toBe("asset://D:/maps/a_m2_5-39.png");
+    expect(result.n_partial_pixels).toBe(3);
   });
 });

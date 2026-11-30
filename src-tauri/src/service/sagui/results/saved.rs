@@ -97,6 +97,7 @@ pub fn load(manifest_path: &str) -> Result<SavedResult> {
     result.output_dir = shown.to_string_lossy().into_owned();
     result.labels_path = path("labels.fits");
     result.labels_bin_path = path("labels.bin");
+    (result.labels_width, result.labels_height) = (result.width, result.height);
     result.labels = labels;
     result.mask_path = path("support.fits");
     result.table_path = path("regions.csv");

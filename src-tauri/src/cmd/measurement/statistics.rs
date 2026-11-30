@@ -11,9 +11,10 @@ use crate::cmd::io::rgb_source_planes;
 use crate::core::imaging::pixel_probe::data_unit;
 use crate::core::imaging::region::RegionShape;
 use crate::core::imaging::statistics::{
-    evaluate_noise, evaluate_noise_in_region, evaluate_noise_masked, exact_statistics, data_range,
-    statistics_for_region, ChannelStatistics, NoiseEvaluation, RegionNoise,
+    evaluate_noise, evaluate_noise_in_region, evaluate_noise_masked, exact_statistics_with_zero_rule, data_range,
+    statistics_for_region_with_zero_rule, ChannelStatistics, NoiseEvaluation, RegionNoise,
 };
+use crate::core::imaging::stats::ZeroRule;
 use crate::types::constants::{RES_DATA_MAX, RES_DATA_MIN, RES_DQ_EXCLUDED, RES_ELAPSED_MS, RES_MASKED, RES_PATH};
 
 pub const KEY_STATISTICS: &str = "statistics";
@@ -38,15 +39,26 @@ struct ChannelBody {
     data_max: f64,
 }
 
+#[cfg(test)]
 fn channel_body(
     arr: &Array2<f32>,
     region: Option<&RegionShape>,
     mask: Option<&Array2<u8>>,
     want_noise: bool,
 ) -> Result<ChannelBody> {
+    channel_body_with_zero_rule(arr, region, mask, want_noise, ZeroRule::Auto)
+}
+
+fn channel_body_with_zero_rule(
+    arr: &Array2<f32>,
+    region: Option<&RegionShape>,
+    mask: Option<&Array2<u8>>,
+    want_noise: bool,
+    zero_rule: ZeroRule,
+) -> Result<ChannelBody> {
     let statistics = match region {
-        Some(shape) => statistics_for_region(arr, shape, mask)?,
-        None => exact_statistics(arr, mask),
+        Some(shape) => statistics_for_region_with_zero_rule(arr, shape, mask, zero_rule)?,
+        None => exact_statistics_with_zero_rule(arr, mask, zero_rule),
     };
     let (noise, noise_note) = match (want_noise, region) {
         (false, _) => (None, None),
@@ -56,7 +68,7 @@ fn channel_body(
         },
         (true, None) => (Some(evaluate_noise_masked(arr, mask)), None),
     };
-    let (data_min, data_max) = data_range(arr);
+    let (data_min, data_max) = data_range(arr, statistics.zero_rule.applied);
     Ok(ChannelBody { statistics, noise, noise_note, data_min, data_max })
 }
 
@@ -84,12 +96,19 @@ pub async fn compute_statistics_cmd(
     exclude_dq: Option<bool>,
     region: Option<RegionShape>,
     noise: Option<bool>,
+    zero_rule: Option<ZeroRule>,
 ) -> Result<Value, String> {
     blocking_cmd!({
         let t0 = Instant::now();
         let entry = load_cached_full(&path)?;
         let mask = resolve_dq_mask(&path, exclude_dq.unwrap_or(false), entry.arr().dim());
-        let body = channel_body(entry.arr(), region.as_ref(), mask.as_ref().map(|m| &m.map), noise.unwrap_or(false))?;
+        let body = channel_body_with_zero_rule(
+            entry.arr(),
+            region.as_ref(),
+            mask.as_ref().map(|m| &m.map),
+            noise.unwrap_or(false),
+            zero_rule.unwrap_or_default(),
+        )?;
         let unit = entry.header().and_then(data_unit);
         let mut out = channel_json(&body)?;
         let obj = out.as_object_mut().context("statistics body is an object")?;
@@ -102,14 +121,19 @@ pub async fn compute_statistics_cmd(
 }
 
 #[tauri::command]
-pub async fn compute_statistics_composite_cmd(noise: Option<bool>, path: Option<String>) -> Result<Value, String> {
+pub async fn compute_statistics_composite_cmd(
+    noise: Option<bool>,
+    path: Option<String>,
+    zero_rule: Option<ZeroRule>,
+) -> Result<Value, String> {
     blocking_cmd!({
         let t0 = Instant::now();
         let (r, g, b) = rgb_source_planes(path.as_deref())?;
         let want_noise = noise.unwrap_or(false);
+        let zero_rule = zero_rule.unwrap_or_default();
         let bodies: Vec<ChannelBody> = [r.as_ref(), g.as_ref(), b.as_ref()]
             .into_par_iter()
-            .map(|arr| channel_body(arr, None, None, want_noise))
+            .map(|arr| channel_body_with_zero_rule(arr, None, None, want_noise, zero_rule))
             .collect::<Result<Vec<_>>>()?;
         Ok(json!({
             KEY_CHANNEL_R: channel_json(&bodies[0])?,
@@ -171,18 +195,48 @@ mod tests {
         assert_eq!(noise.method, "k-sigma-mrs");
         let no_noise = channel_body(&data, None, None, false).unwrap();
         assert!(no_noise.noise.is_none());
-        assert_eq!(no_noise.statistics.count, 1023);
-        assert_eq!(no_noise.statistics.padding, 1);
+        assert_eq!(no_noise.statistics.count, 1024);
+        assert_eq!(no_noise.statistics.padding, 0);
+        let forced = channel_body_with_zero_rule(&data, None, None, false, ZeroRule::Padding).unwrap();
+        assert_eq!((forced.statistics.count, forced.statistics.padding), (1023, 1));
     }
 
     #[test]
     fn the_data_range_of_a_zero_padded_frame_skips_the_padding_like_the_statistics() {
-        let data = Array2::from_shape_fn((16, 16), |(y, x)| if x < 4 { 0.0 } else { 10.0 + (y * 16 + x) as f32 });
+        let data = Array2::from_shape_fn((16, 16), |(y, x)| if x < 4 { 0.0 } else { 10.5 + (y * 16 + x) as f32 });
         let body = channel_body(&data, None, None, false).unwrap();
         assert_eq!(body.statistics.padding, 64);
-        assert_eq!(body.data_min, 14.0);
-        assert_eq!(body.data_max, 265.0);
+        assert_eq!(body.data_min, 14.5);
+        assert_eq!(body.data_max, 265.5);
         assert_eq!((body.data_min, body.data_max), (body.statistics.min, body.statistics.max));
+        let integer = data.mapv(|v| v.floor());
+        let counts = channel_body(&integer, None, None, false).unwrap();
+        assert_eq!(counts.statistics.padding, 0);
+        assert_eq!((counts.data_min, counts.data_max), (0.0, 265.0));
+        assert_eq!((counts.data_min, counts.data_max), (counts.statistics.min, counts.statistics.max));
+    }
+
+    #[tokio::test]
+    async fn zero_rule_statistics_command_takes_the_requested_rule_and_reports_it() {
+        use crate::core::imaging::stats::zero_rule_fixture::case;
+        let dir = tempfile::tempdir().unwrap();
+        let golden = case("poisson_counts");
+        let path = dir.path().join("counts.fits").to_str().unwrap().to_string();
+        crate::infra::fits::writer::write_fits_mono(&path, &golden.image, None).unwrap();
+        let auto = compute_statistics_cmd(path.clone(), None, None, None, None).await.unwrap();
+        let want = golden.expected("whole", "auto");
+        assert_eq!(auto[KEY_STATISTICS]["count"], want.count);
+        assert_eq!(auto[KEY_STATISTICS]["zero_rule"], json!({ "requested": "auto", "applied": "data", "zeros_left_out": 0, "nonfinite_left_out": 0 }));
+        assert_eq!(auto[RES_DATA_MIN], 0.0);
+        let forced = compute_statistics_cmd(path, None, None, None, Some(ZeroRule::Padding)).await.unwrap();
+        let want = golden.expected("whole", "padding");
+        assert_eq!(forced[KEY_STATISTICS]["count"], want.count);
+        assert_eq!(
+            forced[KEY_STATISTICS]["zero_rule"],
+            json!({ "requested": "padding", "applied": "padding", "zeros_left_out": want.zeros_left_out, "nonfinite_left_out": 0 })
+        );
+        assert_eq!(forced[RES_DATA_MIN], 1.0);
+        assert_eq!(serde_json::from_value::<ZeroRule>(json!("data")).unwrap(), ZeroRule::Data);
     }
 
     #[test]
@@ -259,8 +313,8 @@ mod tests {
             ],
         );
         let k = format!("{}#hdu=2", path.to_str().unwrap());
-        let mut on = compute_statistics_cmd(k.clone(), Some(true), None, None).await.unwrap();
-        let mut off = compute_statistics_cmd(k, Some(false), None, None).await.unwrap();
+        let mut on = compute_statistics_cmd(k.clone(), Some(true), None, None, None).await.unwrap();
+        let mut off = compute_statistics_cmd(k, Some(false), None, None, None).await.unwrap();
         assert_eq!(on[RES_MASKED], false);
         assert!(on[RES_DQ_EXCLUDED].is_null());
         on.as_object_mut().unwrap().remove(RES_ELAPSED_MS);
@@ -288,8 +342,8 @@ mod tests {
             blend_stats,
         );
 
-        let of_file = compute_statistics_composite_cmd(None, Some(path)).await;
-        let of_slots = compute_statistics_composite_cmd(None, None).await;
+        let of_file = compute_statistics_composite_cmd(None, Some(path), None).await;
+        let of_slots = compute_statistics_composite_cmd(None, None, None).await;
         crate::cmd::helpers::clear_composite();
         let of_file = of_file.unwrap();
         let medians: Vec<f64> = [KEY_CHANNEL_R, KEY_CHANNEL_G, KEY_CHANNEL_B]

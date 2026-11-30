@@ -178,3 +178,33 @@ fn the_extension_list_names_the_bands_of_a_cube() {
     let listed = extensions_json(two.to_str().unwrap()).unwrap();
     assert_eq!(column(&listed, "bands"), json!([[], [], []]), "{listed}");
 }
+
+#[test]
+fn the_extension_list_carries_the_stop_note_of_a_one_pass_hdu_walk() {
+    use crate::infra::fits::reader::list_extensions;
+    use crate::infra::fits::reader::test_fixtures::{ramp_f32, write_test_mef, HduData, TestHdu};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("damaged_err.fits");
+    write_test_mef(
+        &path,
+        &[],
+        &[
+            TestHdu { extname: Some("SCI"), extver: None, cols: 4, rows: 4, data: HduData::F32(ramp_f32(4, 4)), extra_cards: vec![] },
+            TestHdu { extname: Some("ERR"), extver: None, cols: 4, rows: 4, data: HduData::F32(vec![0.5; 16]), extra_cards: vec![] },
+        ],
+    );
+    let p = path.to_str().unwrap();
+    let intact = extensions_json(p).unwrap();
+    assert_eq!(intact[RES_EXTENSIONS].as_array().unwrap().len(), 3);
+    assert_eq!(intact["walk_warning"], serde_json::Value::Null, "{intact}");
+
+    let offset = list_extensions(&std::fs::File::open(&path).unwrap()).unwrap()[2].header_start;
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[offset..offset + 8].copy_from_slice(b"JUNKJUNK");
+    std::fs::write(&path, &bytes).unwrap();
+
+    let listed = extensions_json(p).unwrap();
+    assert_eq!(listed[RES_EXTENSIONS].as_array().unwrap().len(), 2, "{listed}");
+    let note = listed["walk_warning"].as_str().unwrap_or_else(|| panic!("the lost ERR extension is not reported: {listed}"));
+    assert!(note.contains(&format!("offset {offset}")) && note.contains("JUNKJUNK"), "{note}");
+}

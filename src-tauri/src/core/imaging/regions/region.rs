@@ -2,9 +2,10 @@ use ndarray::Array2;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::core::astrometry::celestial::north::{north_turn_deg, turned_by};
 use crate::core::astrometry::frames::{fk5_j2000_to_icrs, icrs_to_fk5_j2000};
 use crate::core::astrometry::wcs::WcsTransform;
-use crate::core::imaging::stats::{finite_slice_stats, is_padding};
+use crate::core::imaging::stats::{finite_slice_stats, is_padding, zero_decision_for_plane, ZeroDecision, ZeroOutcome, ZeroRule};
 use crate::math::{exact_mad_mut, exact_median_mut, sigma_clipped_stats};
 use crate::types::constants::MAD_TO_SIGMA;
 use crate::types::header::HduHeader;
@@ -114,6 +115,14 @@ impl MaskedValues {
         }
         let n_padding = self.n_padding + (self.values.len() - values.len()) as u64;
         MaskedValues { values, errors, n_padding, ..self }
+    }
+
+    pub fn without_zero_padding(self, applied: ZeroRule) -> Self {
+        if applied == ZeroRule::Padding {
+            self.without_padding()
+        } else {
+            self
+        }
     }
 
     pub fn without_unusable_errors(self) -> Self {
@@ -702,6 +711,7 @@ pub struct RegionStats {
     pub net_snr: Option<f64>,
     pub sum_err: Option<f64>,
     pub weighted_mean: Option<f64>,
+    pub zero_rule: ZeroOutcome,
 }
 
 fn background_estimate(mut values: Vec<f32>) -> Option<BackgroundEstimate> {
@@ -748,12 +758,25 @@ pub fn region_data_stats(
     err: Option<&Array2<f32>>,
     clip: SigmaClip,
 ) -> Result<RegionStats, RegionError> {
+    let zero = zero_decision_for_plane(ZeroRule::Auto, arr.iter().copied());
+    region_data_stats_with_zero_rule(arr, shape, background, excluded, err, clip, zero)
+}
+
+pub fn region_data_stats_with_zero_rule(
+    arr: &Array2<f32>,
+    shape: &RegionShape,
+    background: Option<&RegionShape>,
+    excluded: Option<&Array2<u8>>,
+    err: Option<&Array2<f32>>,
+    clip: SigmaClip,
+    zero: ZeroDecision,
+) -> Result<RegionStats, RegionError> {
     shape.validate()?;
     if let Some(bg) = background {
         bg.validate()?;
     }
     let sample = |s: &RegionShape, e: Option<&Array2<f32>>| {
-        s.masked_values_with_err(arr, e, excluded).without_padding().without_unusable_errors()
+        s.masked_values_with_err(arr, e, excluded).without_zero_padding(zero.applied).without_unusable_errors()
     };
     let mv = sample(shape, err);
     if mv.values.is_empty() {
@@ -823,6 +846,7 @@ pub fn region_data_stats(
         net_snr,
         sum_err,
         weighted_mean,
+        zero_rule: zero.outcome(mv.n_padding, mv.n_nan),
     })
 }
 
@@ -871,6 +895,27 @@ pub struct RadialProfile {
     pub max_radius: f64,
     pub background: Option<BackgroundEstimate>,
     pub bins: Vec<RadialBin>,
+    pub zero_rule: ZeroOutcome,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ProfileLeftOut {
+    zeros: u64,
+    nonfinite: u64,
+}
+
+impl ProfileLeftOut {
+    fn keeps(&mut self, v: f32, applied: ZeroRule) -> bool {
+        if !v.is_finite() {
+            self.nonfinite += 1;
+            false
+        } else if applied.leaves_out(v) {
+            self.zeros += 1;
+            false
+        } else {
+            true
+        }
+    }
 }
 
 pub fn radial_profile(
@@ -880,6 +925,19 @@ pub fn radial_profile(
     max_radius: f64,
     background: Option<(f64, f64)>,
     excluded: Option<&Array2<u8>>,
+) -> Result<RadialProfile, RegionError> {
+    let zero = zero_decision_for_plane(ZeroRule::Auto, arr.iter().copied());
+    radial_profile_with_zero_rule(arr, x, y, max_radius, background, excluded, zero)
+}
+
+pub fn radial_profile_with_zero_rule(
+    arr: &Array2<f32>,
+    x: f64,
+    y: f64,
+    max_radius: f64,
+    background: Option<(f64, f64)>,
+    excluded: Option<&Array2<u8>>,
+    zero: ZeroDecision,
 ) -> Result<RadialProfile, RegionError> {
     require_finite("x", x)?;
     require_finite("y", y)?;
@@ -892,7 +950,7 @@ pub fn radial_profile(
         Some((r_in, r_out)) => {
             let annulus = RegionShape::Annulus { x, y, r_inner: r_in, r_outer: r_out };
             annulus.validate()?;
-            let bg_mv = annulus.masked_values(arr, excluded).without_padding();
+            let bg_mv = annulus.masked_values(arr, excluded).without_zero_padding(zero.applied);
             Some(
                 background_estimate(bg_mv.values)
                     .ok_or_else(|| RegionError::Invalid("background region is empty".into()))?,
@@ -904,6 +962,7 @@ pub fn radial_profile(
 
     let nbins = max_radius.ceil() as usize;
     let mut per_bin: Vec<Vec<f32>> = vec![Vec::new(); nbins];
+    let mut left_out = ProfileLeftOut::default();
     let (rows, cols) = arr.dim();
     let b = RegionShape::Circle { x, y, r: max_radius }.bounds();
     let x0 = b.x0.max(0);
@@ -922,7 +981,7 @@ pub fn radial_profile(
                 continue;
             }
             let v = arr[[uy, ux]];
-            if !is_padding(v) {
+            if left_out.keeps(v, zero.applied) {
                 per_bin[k].push(v);
             }
         }
@@ -953,7 +1012,7 @@ pub fn radial_profile(
         })
         .collect();
 
-    Ok(RadialProfile { x, y, max_radius, background: bg, bins })
+    Ok(RadialProfile { x, y, max_radius, background: bg, bins, zero_rule: zero.outcome(left_out.zeros, left_out.nonfinite) })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1217,7 +1276,7 @@ fn linear_shape(
 
 pub fn wcs_north_angle_deg(wcs: &WcsTransform) -> f64 {
     let (_, _, _, _, cd, _) = wcs.raw_params();
-    cd[0][1].atan2(cd[1][1]).to_degrees()
+    turned_by(cd[0][1].atan2(cd[1][1]).to_degrees(), -north_turn_deg(wcs))
 }
 
 fn wcs_is_east_right(wcs: &WcsTransform) -> bool {
@@ -1393,6 +1452,7 @@ pub struct EllipticalProfile {
     pub bin_width: f64,
     pub background: Option<BackgroundEstimate>,
     pub bins: Vec<EllipticalBin>,
+    pub zero_rule: ZeroOutcome,
 }
 
 fn wrap_axis_angle_deg(deg: f64) -> f64 {
@@ -1458,9 +1518,10 @@ pub fn background_from_shape(
     arr: &Array2<f32>,
     shape: &RegionShape,
     excluded: Option<&Array2<u8>>,
+    applied: ZeroRule,
 ) -> Result<BackgroundEstimate, RegionError> {
     shape.validate()?;
-    let mv = shape.masked_values(arr, excluded).without_padding();
+    let mv = shape.masked_values(arr, excluded).without_zero_padding(applied);
     background_estimate(mv.values).ok_or_else(|| RegionError::Invalid("background region is empty".into()))
 }
 
@@ -1475,6 +1536,23 @@ pub fn elliptical_profile(
     bin_width: f64,
     background: Option<&RegionShape>,
     excluded: Option<&Array2<u8>>,
+) -> Result<EllipticalProfile, RegionError> {
+    let zero = zero_decision_for_plane(ZeroRule::Auto, arr.iter().copied());
+    elliptical_profile_with_zero_rule(arr, x, y, sma_max, ellipticity, angle_deg, bin_width, background, excluded, zero)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn elliptical_profile_with_zero_rule(
+    arr: &Array2<f32>,
+    x: f64,
+    y: f64,
+    sma_max: f64,
+    ellipticity: f64,
+    angle_deg: f64,
+    bin_width: f64,
+    background: Option<&RegionShape>,
+    excluded: Option<&Array2<u8>>,
+    zero: ZeroDecision,
 ) -> Result<EllipticalProfile, RegionError> {
     require_finite("x", x)?;
     require_finite("y", y)?;
@@ -1492,12 +1570,13 @@ pub fn elliptical_profile(
             "bin_width must be in [{MIN_SB_BIN_WIDTH}, {MAX_SB_BIN_WIDTH}] px, got {bin_width}"
         )));
     }
-    let bg = background.map(|shape| background_from_shape(arr, shape, excluded)).transpose()?;
+    let bg = background.map(|shape| background_from_shape(arr, shape, excluded, zero.applied)).transpose()?;
     let offset = bg.as_ref().map_or(0.0, |b| b.median);
     let axis_ratio = 1.0 - ellipticity;
 
     let nbins = ((sma_max / bin_width).ceil() as usize).max(1);
     let mut per_bin: Vec<Vec<f32>> = vec![Vec::new(); nbins];
+    let mut left_out = ProfileLeftOut::default();
     let (rows, cols) = arr.dim();
     let b = RegionShape::Ellipse { x, y, rx: sma_max, ry: sma_max, angle: 0.0 }.bounds();
     let x0 = b.x0.max(0);
@@ -1517,7 +1596,7 @@ pub fn elliptical_profile(
                 continue;
             }
             let value = arr[[uy, ux]];
-            if !is_padding(value) {
+            if left_out.keeps(value, zero.applied) {
                 per_bin[k].push(value);
             }
         }
@@ -1566,7 +1645,17 @@ pub fn elliptical_profile(
         })
         .collect();
 
-    Ok(EllipticalProfile { x, y, sma_max, ellipticity, angle_deg, bin_width, background: bg, bins })
+    Ok(EllipticalProfile {
+        x,
+        y,
+        sma_max,
+        ellipticity,
+        angle_deg,
+        bin_width,
+        background: bg,
+        bins,
+        zero_rule: zero.outcome(left_out.zeros, left_out.nonfinite),
+    })
 }
 
 pub fn encircled_radius_from_bins(bins: &[EllipticalBin], fraction: f64) -> Option<f64> {
@@ -2180,6 +2269,34 @@ mod tests {
         assert_eq!(s.median, expected.median);
         assert!((s.mean - expected.mean).abs() < 1e-12, "{} vs {}", s.mean, expected.mean);
         assert_ne!(s.median, 0.0);
+    }
+
+    #[test]
+    fn zero_rule_auto_keeps_the_zeros_of_a_poisson_count_image_in_region_statistics() {
+        use crate::core::imaging::stats::zero_rule_fixture::{assert_close, case};
+        let counts = case("poisson_counts");
+        let want = counts.expected("region", "auto");
+        let s = region_data_stats(&counts.image, &counts.circle(), None, None, None, SigmaClip::default()).unwrap();
+        assert_eq!((s.count, s.n_padding, s.n_nan), (want.count, want.zeros_left_out, 0), "zeros of a count image are data");
+        assert_close("mean", s.mean, want.mean);
+        assert_eq!(s.median, want.median);
+        assert_close("sum", s.sum, want.sum);
+    }
+
+    #[test]
+    fn zero_rule_auto_leaves_out_the_zero_border_of_a_float_mosaic_in_region_statistics() {
+        use crate::core::imaging::stats::zero_rule_fixture::{assert_close, case};
+        let mosaic = case("zero_border_mosaic");
+        let want = mosaic.expected("region", "auto");
+        let s = region_data_stats(&mosaic.image, &mosaic.circle(), None, None, None, SigmaClip::default()).unwrap();
+        assert_eq!((s.count, s.n_padding, s.n_nan), (want.count, want.zeros_left_out, 0));
+        assert_close("mean", s.mean, want.mean);
+        assert_eq!(s.median, want.median);
+        let inside_border = circle(2.0, 12.0, 2.0);
+        assert_eq!(
+            region_data_stats(&mosaic.image, &inside_border, None, None, None, SigmaClip::default()),
+            Err(RegionError::OnlyPadding { shape: "circle" })
+        );
     }
 
     #[test]
@@ -2919,13 +3036,13 @@ mod tests {
 
     #[test]
     fn elliptical_profile_skips_zero_padding_in_bins_and_background_like_region_stats() {
-        let arr = Array2::from_shape_fn((64, 64), |(_, x)| if x >= 40 { 0.0f32 } else { 100.0 });
+        let arr = Array2::from_shape_fn((64, 64), |(_, x)| if x >= 40 { 0.0f32 } else { 100.5 });
         let bg = RegionShape::Box { x: 40.0, y: 20.0, width: 20.0, height: 20.0, angle: 0.0 };
         let region_bg = region_data_stats(&arr, &bg, Some(&bg), None, None, SigmaClip::default()).unwrap().background.unwrap();
-        assert_eq!((region_bg.median, region_bg.count), (100.0, 210));
+        assert_eq!((region_bg.median, region_bg.count), (100.5, 210));
 
         let raw = elliptical_profile(&arr, 36.0, 40.0, 8.0, 0.0, 0.0, 1.0, None, None).unwrap();
-        assert!(raw.bins.iter().all(|b| b.mean == Some(100.0)), "{:?}", raw.bins);
+        assert!(raw.bins.iter().all(|b| b.mean == Some(100.5)), "{:?}", raw.bins);
         let valid = circle(36.0, 40.0, 8.0).masked_values(&arr, None).without_padding().values.len() as u64;
         assert_eq!(raw.bins.last().unwrap().cumulative_count, valid);
 
@@ -2941,18 +3058,67 @@ mod tests {
     }
 
     #[test]
+    fn zero_rule_profiles_follow_the_region_rule_of_the_plane() {
+        let counts = Array2::from_shape_fn((64, 64), |(_, x)| if x >= 40 { 0.0f32 } else { 100.0 });
+        let inside = circle(36.0, 40.0, 8.0).masked_values(&counts, None);
+        let zeros_inside = inside.values.iter().filter(|v| **v == 0.0).count() as u64;
+        assert!(zeros_inside > 0);
+        let measured = elliptical_profile(&counts, 36.0, 40.0, 8.0, 0.0, 0.0, 1.0, None, None).unwrap();
+        assert_eq!(measured.bins.last().unwrap().cumulative_count, inside.values.len() as u64, "zeros of an integer image stay in the bins");
+        assert_eq!(measured.zero_rule, ZeroOutcome { requested: ZeroRule::Auto, applied: ZeroRule::Data, zeros_left_out: 0, nonfinite_left_out: 0 });
+        let total: f64 = inside.values.iter().map(|&v| v as f64).sum();
+        assert_eq!(measured.bins.last().unwrap().cumulative_sum, total);
+
+        let padded = counts.mapv(|v| if v == 0.0 { 0.0 } else { 100.5 });
+        let profile = elliptical_profile(&padded, 36.0, 40.0, 8.0, 0.0, 0.0, 1.0, None, None).unwrap();
+        assert_eq!(profile.zero_rule.applied, ZeroRule::Padding);
+        assert_eq!(profile.zero_rule.zeros_left_out, zeros_inside);
+        let forced = elliptical_profile_with_zero_rule(&padded, 36.0, 40.0, 8.0, 0.0, 0.0, 1.0, None, None, ZeroDecision::forced(ZeroRule::Data)).unwrap();
+        assert_eq!(forced.bins.last().unwrap().cumulative_count, inside.values.len() as u64);
+
+        let radial = radial_profile(&counts, 40.0, 32.0, 6.0, None, None).unwrap();
+        assert!(radial.bins.iter().all(|b| b.count > 0), "{:?}", radial.bins);
+        assert_eq!(radial.zero_rule.applied, ZeroRule::Data);
+        let radial_padded = radial_profile(&padded, 40.0, 32.0, 6.0, None, None).unwrap();
+        assert_eq!(radial_padded.zero_rule.applied, ZeroRule::Padding);
+        assert!(radial_padded.zero_rule.zeros_left_out > 0);
+    }
+
+    #[test]
+    fn zero_rule_region_statistics_report_the_rule_and_a_forced_rule_overrides_auto() {
+        use crate::core::imaging::stats::zero_rule_fixture::{assert_close, case};
+        for (name, forced, other) in [("poisson_counts", ZeroRule::Padding, "padding"), ("zero_border_mosaic", ZeroRule::Data, "data")] {
+            let golden = case(name);
+            let auto = region_data_stats(&golden.image, &golden.circle(), None, None, None, SigmaClip::default()).unwrap();
+            let want = golden.expected("region", "auto");
+            assert_eq!(auto.zero_rule.applied.name(), golden.auto_applied);
+            assert_eq!(auto.zero_rule.zeros_left_out, want.zeros_left_out);
+            assert_eq!(auto.zero_rule.zeros_left_out, auto.n_padding);
+            let s = region_data_stats_with_zero_rule(&golden.image, &golden.circle(), None, None, None, SigmaClip::default(), ZeroDecision::forced(forced))
+                .unwrap();
+            let want = golden.expected("region", other);
+            assert_eq!((s.count, s.n_padding), (want.count, want.zeros_left_out), "{name} forced {other}");
+            assert_close(&format!("{name} mean"), s.mean, want.mean);
+            assert_eq!(s.median, want.median);
+            assert_eq!(s.zero_rule, ZeroOutcome { requested: forced, applied: forced, zeros_left_out: want.zeros_left_out, nonfinite_left_out: 0 });
+        }
+        let nan = Array2::from_elem((6, 6), f32::NAN);
+        assert_eq!(region_data_stats(&nan, &circle(3.0, 3.0, 2.0), None, None, None, SigmaClip::default()), Err(RegionError::Empty { shape: "circle" }));
+    }
+
+    #[test]
     fn radial_profile_skips_zero_padding_in_bins_and_background_like_region_stats() {
-        let arr = Array2::from_shape_fn((64, 64), |(_, x)| if x >= 40 { 0.0f32 } else { 100.0 });
+        let arr = Array2::from_shape_fn((64, 64), |(_, x)| if x >= 40 { 0.0f32 } else { 100.5 });
         let annulus = RegionShape::Annulus { x: 40.0, y: 32.0, r_inner: 8.0, r_outer: 12.0 };
         let region_bg = region_data_stats(&arr, &circle(30.0, 32.0, 2.0), Some(&annulus), None, None, SigmaClip::default())
             .unwrap()
             .background
             .unwrap();
-        assert_eq!(region_bg.median, 100.0);
+        assert_eq!(region_bg.median, 100.5);
 
         let raw = radial_profile(&arr, 40.0, 32.0, 6.0, None, None).unwrap();
         assert_eq!((raw.bins[0].count, raw.bins[0].mean), (0, None));
-        assert!(raw.bins.iter().skip(1).all(|b| b.count > 0 && b.mean == Some(100.0)), "{:?}", raw.bins);
+        assert!(raw.bins.iter().skip(1).all(|b| b.count > 0 && b.mean == Some(100.5)), "{:?}", raw.bins);
 
         let subtracted = radial_profile(&arr, 40.0, 32.0, 6.0, Some((8.0, 12.0)), None).unwrap();
         assert_eq!(subtracted.background, Some(region_bg));
@@ -2989,5 +3155,120 @@ mod tests {
         let profile = elliptical_profile(&arr, 4.0, 4.0, f64::from_bits(1), 0.0, 0.0, MAX_SB_BIN_WIDTH, None, None).unwrap();
         assert_eq!(profile.bins.len(), 1);
         assert_eq!(profile.bins[0].count, 1);
+    }
+
+    const NORTH_ORACLE: &str = "scripts/oracle/wcs_review_goldens.py, astropy 8.0.2";
+    const NORTH_REFERENCE_PIXEL: (f64, f64) = (29.0, 69.0);
+    const NORTH_IMAGE_ANGLE_DEG: f64 = 25.0;
+    const NORTH_TOLERANCE_DEG: f64 = 1e-7;
+    const NORTH_DEFAULT_POLE_ROWS: usize = 2;
+
+    type RegionNorthCase = (&'static str, (&'static str, &'static str), [&'static str; 4], &'static [(&'static str, &'static str)], bool, [f64; 2]);
+
+    const REGION_NORTH_CASES: &[RegionNorthCase] = &[
+        ("TAN", ("150.0", "2.2"), ["-0.0090630778703665", "-0.004226182617406995", "-0.004226182617406995", "0.0090630778703665"], &[("LONPOLE", "180.0")], false, [114.9999999999449, -1.868593532675962e-13]),
+        ("CAR", ("30.0", "40.0"), ["0.007660444431189781", "0.006427876096865392", "-0.006427876096865392", "0.007660444431189781"], &[("LONPOLE", "0.0")], true, [129.99999999998138, -164.9999999999195]),
+        ("CAR", ("30.0", "40.0"), ["-0.01", "0.0", "0.0", "0.01"], &[("LONPOLE", "30.0")], false, [118.97673223107313, -3.976732231194242]),
+        ("CAR", ("187.25", "-20.0"), ["0.007660444431189781", "0.006427876096865392", "-0.006427876096865392", "0.007660444431189781"], &[("LONPOLE", "-120.0"), ("LATPOLE", "-90.0")], true, [-89.08074256179695, -24.08074256191483]),
+        ("MER", ("30.0", "40.0"), ["-0.01", "0.0", "0.0", "0.01"], &[("LONPOLE", "30.0")], false, [118.97673223100453, -3.9767322312118702]),
+        ("COO", ("30.0", "40.0"), ["-0.01", "0.0", "0.0", "0.01"], &[("PV2_1", "45.0"), ("PV2_2", "25.0"), ("LONPOLE", "90.0")], false, [122.95483532676596, -7.954835326717022]),
+        ("ZEA", ("30.0", "40.0"), ["-0.01", "0.0", "0.0", "0.01"], &[("LONPOLE", "150.0")], false, [120.00000000000436, -5.0000000000067795]),
+        ("SIN", ("30.0", "40.0"), ["0.007660444431189781", "0.006427876096865392", "-0.006427876096865392", "0.007660444431189781"], &[("LONPOLE", "120.0")], true, [70.00000000001371, 135.00000000000045]),
+        ("TAN", ("150.0", "2.2"), ["-0.01", "0.0", "0.0", "0.01"], &[("LONPOLE", "170.0")], false, [99.99999999996814, 14.99999999998825]),
+        ("CAR", ("12.5", "75.0"), ["-0.0090630778703665", "-0.004226182617406995", "-0.004226182617406995", "0.0090630778703665"], &[("LONPOLE", "10.0")], false, [156.15217983508163, -41.15217983514425]),
+    ];
+
+    fn describe_north_case(case: &RegionNorthCase) -> String {
+        let (projection, crval, matrix, extra, _, _) = case;
+        format!("{projection} at CRVAL ({}, {}), CD {matrix:?}, {extra:?}", crval.0, crval.1)
+    }
+
+    fn north_case_wcs(case: &RegionNorthCase) -> WcsTransform {
+        let (projection, crval, matrix, extra, _, _) = case;
+        let (ctype1, ctype2) = (format!("RA---{projection}"), format!("DEC--{projection}"));
+        let mut cards = vec![
+            ("NAXIS1", "100"),
+            ("NAXIS2", "100"),
+            ("CTYPE1", ctype1.as_str()),
+            ("CTYPE2", ctype2.as_str()),
+            ("CRPIX1", "30.0"),
+            ("CRPIX2", "70.0"),
+            ("CRVAL1", crval.0),
+            ("CRVAL2", crval.1),
+            ("CD1_1", matrix[0]),
+            ("CD1_2", matrix[1]),
+            ("CD2_1", matrix[2]),
+            ("CD2_2", matrix[3]),
+        ];
+        cards.extend(extra.iter().copied());
+        WcsTransform::from_header(&super::test_support::make_header(&cards)).unwrap_or_else(|error| panic!("{}: no WCS: {error:#}", describe_north_case(case)))
+    }
+
+    fn turn_gap_deg(a: f64, b: f64) -> f64 {
+        ((a - b + 180.0).rem_euclid(360.0) - 180.0).abs()
+    }
+
+    fn north_angle_astropy_measures_deg(case: &RegionNorthCase) -> f64 {
+        let north_from_x = case.5[0];
+        if case.4 {
+            north_from_x - 90.0
+        } else {
+            90.0 - north_from_x
+        }
+    }
+
+    fn angle_of(shape: &RegionShape) -> f64 {
+        match shape {
+            RegionShape::Box { angle, .. } | RegionShape::Ellipse { angle, .. } => *angle,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_north_angle_of_a_header_with_a_turned_pole_is_the_one_astropy_measures_on_the_sky() {
+        let mut disagreements = Vec::new();
+        for case in &REGION_NORTH_CASES[NORTH_DEFAULT_POLE_ROWS..] {
+            let north = wcs_north_angle_deg(&north_case_wcs(case));
+            let expected = north_angle_astropy_measures_deg(case);
+            let gap = turn_gap_deg(north, expected);
+            if !(gap < NORTH_TOLERANCE_DEG) {
+                disagreements.push(format!("{}: north angle {north} deg, astropy {expected} deg, {gap:e} deg apart", describe_north_case(case)));
+            }
+        }
+        assert!(disagreements.is_empty(), "{} disagreements with {NORTH_ORACLE}:\n{}", disagreements.len(), disagreements.join("\n"));
+    }
+
+    #[test]
+    fn a_header_with_the_default_pole_keeps_the_north_angle_of_its_matrix_bit_for_bit() {
+        for case in &REGION_NORTH_CASES[..NORTH_DEFAULT_POLE_ROWS] {
+            let (cd12, cd22) = (case.2[1].parse::<f64>().unwrap(), case.2[3].parse::<f64>().unwrap());
+            let from_the_matrix = cd12.atan2(cd22).to_degrees();
+            let north = wcs_north_angle_deg(&north_case_wcs(case));
+            assert_eq!(north.to_bits(), from_the_matrix.to_bits(), "{}: {north} vs {from_the_matrix}", describe_north_case(case));
+            let gap = turn_gap_deg(from_the_matrix, north_angle_astropy_measures_deg(case));
+            assert!(gap < 1e-9, "{}: the matrix north angle is {gap:e} deg from {NORTH_ORACLE}", describe_north_case(case));
+        }
+    }
+
+    #[test]
+    fn box_and_ellipse_angles_on_a_header_with_a_turned_pole_follow_the_sky_as_astropy_maps_it() {
+        let (x, y) = NORTH_REFERENCE_PIXEL;
+        let mut disagreements = Vec::new();
+        for case in REGION_NORTH_CASES {
+            let wcs = north_case_wcs(case);
+            for shape in [
+                RegionShape::Box { x, y, width: 12.0, height: 5.0, angle: NORTH_IMAGE_ANGLE_DEG },
+                RegionShape::Ellipse { x, y, rx: 6.0, ry: 2.5, angle: NORTH_IMAGE_ANGLE_DEG },
+            ] {
+                let sky = shape_to_sky(&shape, RegionSystem::Icrs, Some(&wcs)).unwrap();
+                let gap = turn_gap_deg(angle_of(&sky), case.5[1]);
+                if !(gap < NORTH_TOLERANCE_DEG) {
+                    disagreements.push(format!("{}: {shape:?} has sky angle {} deg, astropy {} deg, {gap:e} deg apart", describe_north_case(case), angle_of(&sky), case.5[1]));
+                }
+                let back = shape_to_pixel(&sky, RegionSystem::Icrs, Some(&wcs)).unwrap();
+                assert!(turn_gap_deg(angle_of(&back), NORTH_IMAGE_ANGLE_DEG) < 1e-9, "{}: round trip {back:?}", describe_north_case(case));
+            }
+        }
+        assert!(disagreements.is_empty(), "{} disagreements with {NORTH_ORACLE}:\n{}", disagreements.len(), disagreements.join("\n"));
     }
 }

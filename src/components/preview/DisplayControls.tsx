@@ -1,4 +1,4 @@
-import { memo, useId, useSyncExternalStore } from "react";
+import { memo, useId, useRef, useState, useSyncExternalStore } from "react";
 import { Loader2, RotateCcw } from "lucide-react";
 import "./display-controls.css";
 import { useDisplayContext, useRawPixelsContext } from "../../context/PreviewContext";
@@ -39,6 +39,7 @@ const SAME_GROUP_TITLE =
   "Same display for frames of one instrument + filter: a file without its own display takes the last display set on a file with the same INSTRUME and filter (PUPIL when it names a filter). Off: such files start from the default display";
 const SET_DEFAULT_TITLE =
   "Start files without their own display (and without a matching instrument + filter) from this stretch, limits, colormap, invert and symmetric setting; user lo/hi limits are not carried over";
+const MORE_TITLE = "Grid, compass and display memory (same filter, Set as default, Reset display)";
 const RESET_DISPLAY_TITLE =
   "Reset this file's display (stretch, limits, colormap, invert, symmetric, STF) and the colorbar, grid and compass";
 
@@ -67,6 +68,17 @@ function DisplayControlsInner({ vmin, vmax, renderOnlyDisabled = false, renderOn
   const renderTitle = (title: string) => (renderOnlyDisabled ? renderOnlyTitle : title);
   const renderGroupClass = `${GROUP_CLASS} ${renderOnlyDisabled ? "opacity-50" : ""}`;
   const renderGroupTitle = renderOnlyDisabled ? renderOnlyTitle : undefined;
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const moreId = useId();
+
+  const onMoreKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    setMoreOpen(false);
+    moreRef.current?.focus();
+  };
 
   const commitPercentiles = () => {
     const [lo, hi] = normalizePercentiles(display.percentileLow, display.percentileHigh);
@@ -350,87 +362,104 @@ function DisplayControlsInner({ vmin, vmax, renderOnlyDisabled = false, renderOn
         </button>
       </fieldset>
 
-      <div className={GROUP_CLASS}>
-        <button
-          type="button"
-          data-testid="display-grid"
-          aria-label="Grid"
-          aria-pressed={display.grid}
-          aria-describedby={gridNoteId}
-          onClick={() => setDisplay({ grid: !display.grid })}
-          className="ab-display-toggle"
-          title="WCS coordinate grid overlay (needs a plate-solved image)"
-        >
-          <span>grid</span>
-        </button>
-        <button
-          type="button"
-          data-testid="display-compass"
-          aria-label="Compass"
-          aria-pressed={display.compass}
-          aria-describedby={compassNoteId}
-          onClick={() => setDisplay({ compass: !display.compass })}
-          className="ab-display-toggle"
-          title="north/east compass and scale bar overlay (needs a WCS)"
-        >
-          <span>compass</span>
-        </button>
+      <button
+        type="button"
+        ref={moreRef}
+        data-testid="display-more"
+        aria-expanded={moreOpen}
+        aria-controls={moreId}
+        aria-describedby={wcsNote ? wcsNoteId : undefined}
+        onClick={() => setMoreOpen(!moreOpen)}
+        className={`${TOOL_BUTTON_CLASS} ab-display-more`}
+        title={MORE_TITLE}
+      >
+        More
+        {wcsNote && <span className={NOTE_CLASS} aria-hidden="true">!</span>}
+      </button>
 
-        {display.grid && (
-          <>
-            <label className="flex items-center gap-1" title="sky frame of the coordinate grid">
-              <span className={LABEL_CLASS}>frame</span>
-              <select
-                className={SELECT_CLASS}
-                value={display.gridFrame}
-                onChange={(e) => setDisplay({ gridFrame: e.target.value as GridFrame })}
-              >
-                {GRID_FRAMES.map((f) => (
-                  <option key={f} value={f}>{f}</option>
-                ))}
-              </select>
-            </label>
-            <label className="flex items-center gap-1" title="grid density (1 = sparse, 5 = dense)">
-              <span className={LABEL_CLASS}>density</span>
-              <select
-                className={SELECT_CLASS}
-                value={display.gridDensity}
-                onChange={(e) => setDisplay({ gridDensity: Number(e.target.value) })}
-              >
-                {GRID_DENSITIES.map((d) => (
-                  <option key={d} value={d}>{d}</option>
-                ))}
-              </select>
-            </label>
-          </>
-        )}
+      <div id={moreId} className="ab-display-overflow" data-open={moreOpen ? "true" : "false"} onKeyDown={onMoreKey}>
+        <div className={GROUP_CLASS}>
+          <button
+            type="button"
+            data-testid="display-grid"
+            aria-label="Grid"
+            aria-pressed={display.grid}
+            aria-describedby={gridNoteId}
+            onClick={() => setDisplay({ grid: !display.grid })}
+            className="ab-display-toggle"
+            title="WCS coordinate grid overlay (needs a plate-solved image)"
+          >
+            <span>grid</span>
+          </button>
+          <button
+            type="button"
+            data-testid="display-compass"
+            aria-label="Compass"
+            aria-pressed={display.compass}
+            aria-describedby={compassNoteId}
+            onClick={() => setDisplay({ compass: !display.compass })}
+            className="ab-display-toggle"
+            title="north/east compass and scale bar overlay (needs a WCS)"
+          >
+            <span>compass</span>
+          </button>
 
-        {wcsNote && (
-          <span id={wcsNoteId} className={NOTE_CLASS} title={wcsNote.title}>
-            ({wcsNote.text})<span className="sr-only"> {wcsNote.title}</span>
-          </span>
-        )}
-      </div>
+          {display.grid && (
+            <>
+              <label className="flex items-center gap-1" title="sky frame of the coordinate grid">
+                <span className={LABEL_CLASS}>frame</span>
+                <select
+                  className={SELECT_CLASS}
+                  value={display.gridFrame}
+                  onChange={(e) => setDisplay({ gridFrame: e.target.value as GridFrame })}
+                >
+                  {GRID_FRAMES.map((f) => (
+                    <option key={f} value={f}>{f}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex items-center gap-1" title="grid density (1 = sparse, 5 = dense)">
+                <span className={LABEL_CLASS}>density</span>
+                <select
+                  className={SELECT_CLASS}
+                  value={display.gridDensity}
+                  onChange={(e) => setDisplay({ gridDensity: Number(e.target.value) })}
+                >
+                  {GRID_DENSITIES.map((d) => (
+                    <option key={d} value={d}>{d}</option>
+                  ))}
+                </select>
+              </label>
+            </>
+          )}
 
-      <div className="ab-display-memory">
-        <button
-          type="button"
-          data-testid="display-same-group"
-          aria-label="Same filter"
-          aria-pressed={sameGroup}
-          onClick={() => setSameGroup(!sameGroup)}
-          className="ab-display-toggle"
-          title={SAME_GROUP_TITLE}
-        >
-          <span>same filter</span>
-        </button>
-        <button type="button" data-testid="display-set-default" onClick={setAsDefault} className={TOOL_BUTTON_CLASS} title={SET_DEFAULT_TITLE}>
-          Set as default
-        </button>
-        <button type="button" data-testid="display-reset" onClick={resetDisplay} className={TOOL_BUTTON_CLASS} title={RESET_DISPLAY_TITLE}>
-          <RotateCcw size={9} />
-          Reset display
-        </button>
+          {wcsNote && (
+            <span id={wcsNoteId} className={NOTE_CLASS} title={wcsNote.title}>
+              ({wcsNote.text})<span className="sr-only"> {wcsNote.title}</span>
+            </span>
+          )}
+        </div>
+
+        <div className="ab-display-memory">
+          <button
+            type="button"
+            data-testid="display-same-group"
+            aria-label="Same filter"
+            aria-pressed={sameGroup}
+            onClick={() => setSameGroup(!sameGroup)}
+            className="ab-display-toggle"
+            title={SAME_GROUP_TITLE}
+          >
+            <span>same filter</span>
+          </button>
+          <button type="button" data-testid="display-set-default" onClick={setAsDefault} className={TOOL_BUTTON_CLASS} title={SET_DEFAULT_TITLE}>
+            Set as default
+          </button>
+          <button type="button" data-testid="display-reset" onClick={resetDisplay} className={TOOL_BUTTON_CLASS} title={RESET_DISPLAY_TITLE}>
+            <RotateCcw size={9} />
+            Reset display
+          </button>
+        </div>
       </div>
 
       {!renderOnlyDisabled && !isMtf && limitsError && (

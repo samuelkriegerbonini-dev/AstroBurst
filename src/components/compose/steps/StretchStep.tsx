@@ -82,7 +82,7 @@ export default function StretchStep({ state, onStretchChange, onMaskParams, onRe
   } = useCompositeStf();
   const { setCompositeStf, setCompositeStfLinked } = useCompositeActions();
   const { compositeVersion } = useCompositePreview();
-  const { begin, beginComposite, discardLateComposite } = useWizardRunGuard();
+  const { begin, beginComposite, discardLateComposite, trackRun } = useWizardRunGuard();
   const linked = compositeStfLinked;
   const { currentFileKey, publishProcessed } = useRenderActions();
   const channelBinId = state.compositeReady ? null : singleChannelBinId(state);
@@ -392,8 +392,9 @@ export default function StretchStep({ state, onStretchChange, onMaskParams, onRe
               label={state.compositeReady ? "Remove Stars from Composite" : `Remove Stars${channelSuffix}`}
               runningLabel="Removing stars..."
               running={srLoading}
+              disabled={loading}
               accent="violet"
-              onClick={handleRemoveStars}
+              onClick={() => trackRun(handleRemoveStars())}
             />
             {srResult && (
               <div className="text-[9px] text-zinc-500">
@@ -546,15 +547,15 @@ export default function StretchStep({ state, onStretchChange, onMaskParams, onRe
             label={runLabel}
             runningLabel="Stretching..."
             running={loading}
-            disabled={state.stretchMode === "auto_stf" && autoStfBlocked !== null}
+            disabled={srLoading || (state.stretchMode === "auto_stf" && autoStfBlocked !== null)}
             accent="amber"
-            onClick={handleRun}
+            onClick={() => trackRun(handleRun())}
           />
         </div>
         {state.stretchMode === "auto_stf" && state.compositeReady && (
           <button
             onClick={handleResetStf}
-            disabled={loading}
+            disabled={loading || srLoading}
             className="px-2.5 py-1.5 rounded-md text-[10px] font-medium bg-zinc-800/60 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-700/60 transition-all disabled:opacity-40"
           >
             Reset to Auto STF

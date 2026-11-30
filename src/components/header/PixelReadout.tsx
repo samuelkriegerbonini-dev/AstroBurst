@@ -55,7 +55,7 @@ function PixelReadoutInner({ filePath, mouseX, mouseY }: PixelReadoutProps) {
   const err = probe.err && probe.err.value !== null ? probe.err : null;
   const errOrigin = errorOriginLine(err?.source);
   return (
-    <div className="flex flex-col gap-1 text-[10px] font-mono" style={{ color: "#fcd34d" }}>
+    <div className="flex flex-col gap-1 text-[10px] font-mono" style={{ color: "var(--ab-readout-value)" }}>
       <div className="flex items-center gap-2 flex-wrap">
         <Crosshair size={10} />
         <span title={err?.source ? `Error layer: ${err.source}` : undefined}>

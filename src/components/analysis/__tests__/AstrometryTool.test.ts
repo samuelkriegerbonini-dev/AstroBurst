@@ -8,6 +8,7 @@ import { targetProjectionPath } from "../../../utils/skyList";
 interface CapturedPanelProps {
   filePath?: string | null;
   solvePath?: string | null;
+  rowOrder?: string;
   solveBadge?: ReactNode;
   onWcsWritten?: (result: WriteSolvedWcsResult) => void;
 }
@@ -188,6 +189,21 @@ describe("AstrometryTool section tips", () => {
       expect(note).toBeLessThan(html.indexOf("</section>", at));
     }
     expect(html).not.toContain('data-tip-note="analysis-geometry"');
+  });
+});
+
+describe("AstrometryTool star canvas orientation", () => {
+  afterEach(() => {
+    measureOverride.value = {};
+  });
+
+  it("gives the plate solve panel the row order of the selected file, so its stars land where the viewer draws them", async () => {
+    measureOverride.value = { rowOrder: "top-down" };
+    await renderTool();
+    expect(captured.props?.rowOrder).toBe("top-down");
+    measureOverride.value = { rowOrder: "bottom-up" };
+    await renderTool();
+    expect(captured.props?.rowOrder).toBe("bottom-up");
   });
 });
 

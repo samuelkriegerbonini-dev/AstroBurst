@@ -18,6 +18,7 @@ const MIN_REFLECTION_INLIERS: usize = 5;
 const TRANSLATION_AGREE_PX: f64 = 1.0;
 const TRANSLATION_AGREE_FWHM_FRACTION: f64 = 0.5;
 const FIXED_SOURCE_RADIUS_PX: f64 = 0.5;
+const SINGULAR_RELATIVE_DET: f64 = 1e-12;
 
 #[derive(Debug)]
 pub enum TranslationCheck {
@@ -234,6 +235,31 @@ impl AffineTransform {
 
     pub fn scale_y(&self) -> f64 {
         (self.b * self.b + self.d * self.d).sqrt()
+    }
+
+    pub fn determinant(&self) -> f64 {
+        self.a * self.d - self.b * self.c
+    }
+
+    pub fn is_translation(&self) -> bool {
+        self.a == 1.0 && self.b == 0.0 && self.c == 0.0 && self.d == 1.0
+    }
+
+    pub fn inverse(&self) -> Option<Self> {
+        let det = self.determinant();
+        let singular_below = SINGULAR_RELATIVE_DET * self.a.hypot(self.b) * self.c.hypot(self.d);
+        if !det.is_finite() || !(det.abs() > singular_below) {
+            return None;
+        }
+        let inverse = Self {
+            a: self.d / det,
+            b: -self.b / det,
+            tx: (self.b * self.ty - self.d * self.tx) / det,
+            c: -self.c / det,
+            d: self.a / det,
+            ty: (self.c * self.tx - self.a * self.ty) / det,
+        };
+        inverse.terms().iter().all(|term| term.is_finite()).then_some(inverse)
     }
 }
 
@@ -1167,4 +1193,55 @@ mod tests {
         assert!(sanity(&result, 100, 100).is_ok());
     }
 
+    #[test]
+    fn the_inverse_of_a_sheared_scaling_has_the_terms_computed_by_hand() {
+        let transform = AffineTransform { a: 2.0, b: 1.0, tx: 5.0, c: 0.0, d: 4.0, ty: -3.0 };
+        assert_eq!(transform.determinant(), 8.0);
+        let inverse = transform.inverse().expect("determinant 8");
+        assert_eq!(inverse.terms(), [0.5, -0.125, -2.875, 0.0, 0.25, 0.75]);
+        assert_eq!(transform.map(1.0, 1.0), (8.0, 1.0));
+        assert_eq!(inverse.map(8.0, 1.0), (1.0, 1.0));
+    }
+
+    #[test]
+    fn the_inverse_of_a_half_turn_about_the_frame_centre_is_the_same_half_turn() {
+        let half_turn = AffineTransform { a: -1.0, b: 0.0, tx: 95.5, c: 0.0, d: -1.0, ty: 95.5 };
+        assert_eq!(half_turn.inverse().expect("determinant 1").terms(), half_turn.terms());
+    }
+
+    #[test]
+    fn the_inverse_of_a_rotation_with_a_shift_takes_every_mapped_point_back() {
+        let transform = AffineTransform { a: 0.8, b: -0.6, tx: 3.0, c: 0.6, d: 0.8, ty: -2.0 };
+        let inverse = transform.inverse().expect("determinant 1");
+        for (got, by_hand) in inverse.terms().iter().zip([0.8, 0.6, -1.2, -0.6, 0.8, 3.4]) {
+            assert!((got - by_hand).abs() < 1e-12, "{:?}", inverse.terms());
+        }
+        for (x, y) in [(1.0, 2.0), (-40.25, 17.5), (2047.0, 0.0)] {
+            let (fx, fy) = transform.map(x, y);
+            let (bx, by) = inverse.map(fx, fy);
+            assert!((bx - x).abs() < 1e-9 && (by - y).abs() < 1e-9, "({x}, {y}) came back as ({bx}, {by})");
+        }
+    }
+
+    #[test]
+    fn a_transform_that_flattens_the_plane_has_no_inverse() {
+        let flat = AffineTransform { a: 1.0, b: 2.0, tx: 0.0, c: 2.0, d: 4.0, ty: 0.0 };
+        assert!(flat.inverse().is_none());
+        let nearly_flat = AffineTransform { a: 1.0, b: 1.0, tx: 0.0, c: 1.0, d: 1.0 + 1e-14, ty: 0.0 };
+        assert!(nearly_flat.inverse().is_none());
+        let nothing = AffineTransform { a: 0.0, b: 0.0, tx: 1.0, c: 0.0, d: 0.0, ty: 1.0 };
+        assert!(nothing.inverse().is_none());
+        let undefined = AffineTransform { a: f64::NAN, ..AffineTransform::identity() };
+        assert!(undefined.inverse().is_none());
+        let unbounded = AffineTransform { tx: f64::INFINITY, ..AffineTransform::identity() };
+        assert!(unbounded.inverse().is_none());
+    }
+
+    #[test]
+    fn only_an_exact_unit_matrix_counts_as_a_translation() {
+        assert!(AffineTransform::identity().is_translation());
+        assert!(AffineTransform::translation(3.5, -2.0).is_translation());
+        assert!(!AffineTransform { b: 1e-9, c: -1e-9, ..AffineTransform::identity() }.is_translation());
+        assert!(!AffineTransform { a: -1.0, d: -1.0, ..AffineTransform::identity() }.is_translation());
+    }
 }

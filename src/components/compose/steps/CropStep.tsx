@@ -30,6 +30,7 @@ import {
   gridSize,
   INITIAL_MARGIN_DRAFT,
   MARGIN_EDGES,
+  marginEdgeAsShown,
   marginEdgeMax,
   marginsFromBounds,
   prefillDraft,
@@ -41,10 +42,12 @@ import {
   type MarginDraft,
   type MarginEdge,
 } from "../../../utils/cropRect";
+import { DEFAULT_ROW_ORDER, type RowOrder } from "../../../utils/pixelMapping";
 
 interface CropStepProps {
   state: WizardState;
   onCropped: (paths: Record<string, string>) => void;
+  rowOrder?: RowOrder;
 }
 
 const OVERLAY_MAX_DIM = 1024;
@@ -64,7 +67,7 @@ const SECONDARY_BUTTON_CLASS =
 const MARGIN_INPUT_CLASS =
   "w-20 rounded border border-zinc-700/50 bg-zinc-900/80 px-2 py-1 text-right font-mono text-[11px] text-zinc-200 transition-colors hover:border-zinc-600 focus:border-cyan-500/60";
 
-export default function CropStep({ state, onCropped }: CropStepProps) {
+export default function CropStep({ state, onCropped, rowOrder = DEFAULT_ROW_ORDER }: CropStepProps) {
   const marginId = useId();
   const autoReasonId = useId();
   const [draft, setDraft] = useState<MarginDraft>(INITIAL_MARGIN_DRAFT);
@@ -81,7 +84,7 @@ export default function CropStep({ state, onCropped }: CropStepProps) {
   const [stepHeight, setStepHeight] = useState(0);
   const loadSeqRef = useRef(0);
   const { alignRun } = useComposeWizardContext();
-  const { begin } = useWizardRunGuard();
+  const { begin, trackRun } = useWizardRunGuard();
   const aligning = alignRun?.running ?? false;
 
   const observeStep = useCallback((element: HTMLDivElement | null) => {
@@ -283,6 +286,7 @@ export default function CropStep({ state, onCropped }: CropStepProps) {
         loading={detecting || previewing}
         previewError={overlayError}
         onChange={handleEditorChange}
+        rowOrder={rowOrder}
       />
 
       <div
@@ -296,23 +300,26 @@ export default function CropStep({ state, onCropped }: CropStepProps) {
         </div>
 
         <div className="grid max-w-[280px] grid-cols-[repeat(auto-fit,minmax(132px,max-content))] justify-start gap-x-4 gap-y-1.5">
-          {MARGIN_EDGES.map((edge) => (
-            <div key={edge} className="flex items-center gap-2">
-              <label htmlFor={`${marginId}-${edge}`} className="w-11 text-[10px] text-zinc-400">
-                {MARGIN_LABELS[edge]}
-              </label>
-              <DecimalNumberField
-                id={`${marginId}-${edge}`}
-                aria-label={`${MARGIN_LABELS[edge]} margin (px)`}
-                integer
-                min={0}
-                max={grid ? marginEdgeMax(margins, edge, grid) : undefined}
-                value={margins[edge]}
-                onValueChange={(value) => handleMarginInput(edge, value)}
-                className={MARGIN_INPUT_CLASS}
-              />
-            </div>
-          ))}
+          {MARGIN_EDGES.map((shownEdge) => {
+            const edge = marginEdgeAsShown(shownEdge, rowOrder);
+            return (
+              <div key={edge} className="flex items-center gap-2">
+                <label htmlFor={`${marginId}-${edge}`} className="w-11 text-[10px] text-zinc-400">
+                  {MARGIN_LABELS[shownEdge]}
+                </label>
+                <DecimalNumberField
+                  id={`${marginId}-${edge}`}
+                  aria-label={`${MARGIN_LABELS[shownEdge]} margin (px)`}
+                  integer
+                  min={0}
+                  max={grid ? marginEdgeMax(margins, edge, grid) : undefined}
+                  value={margins[edge]}
+                  onValueChange={(value) => handleMarginInput(edge, value)}
+                  className={MARGIN_INPUT_CLASS}
+                />
+              </div>
+            );
+          })}
         </div>
 
         <div className="flex items-center gap-2">
@@ -343,7 +350,7 @@ export default function CropStep({ state, onCropped }: CropStepProps) {
             disabled={applyWaiting}
             describedBy={applyWaiting ? autoReasonId : undefined}
             accent="cyan"
-            onClick={handleCrop}
+            onClick={() => trackRun(handleCrop())}
           />
           <button
             onClick={handleSkip}

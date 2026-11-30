@@ -994,6 +994,16 @@ pub fn remove_filter(cube: &Cube, filter: &str) -> Result<Cube, CubeError> {
     Ok(kept)
 }
 
+fn earlier_cut_origin(header: &HduHeader, cols: usize, rows: usize) -> (i64, i64) {
+    let [x_min, x_max, y_min, y_max] = PIXEL_BOX_KEYS.map(|key| header.get_i64(key));
+    let spans = |low: Option<i64>, high: Option<i64>, len: usize| low.zip(high).is_some_and(|(low, high)| high.checked_sub(low) == i64::try_from(len).ok());
+    if spans(x_min, x_max, cols) && spans(y_min, y_max, rows) {
+        (x_min.unwrap_or(0), y_min.unwrap_or(0))
+    } else {
+        (0, 0)
+    }
+}
+
 pub fn subcube(cube: &Cube, x_start: i64, x_end: i64, y_start: i64, y_end: i64) -> Result<Cube, CubeError> {
     let (rows, cols) = cube.dims();
     let inside = 0 <= x_start && x_start < x_end && x_end <= cols as i64 && 0 <= y_start && y_start < y_end && y_end <= rows as i64;
@@ -1005,7 +1015,8 @@ pub fn subcube(cube: &Cube, x_start: i64, x_end: i64, y_start: i64, y_end: i64) 
     let cut_u32 = |plane: &Array2<u32>| plane.slice(s![y0..y1, x0..x1]).to_owned();
     let rect = CutoutRect { x0: x_start, y0: y_start, width: x1 - x0, height: y1 - y0 };
     let mut header = shift_header(&cube.header, &rect);
-    for (key, value) in PIXEL_BOX_KEYS.iter().zip([x_start, x_end, y_start, y_end]) {
+    let (x_origin, y_origin) = earlier_cut_origin(&cube.header, cols, rows);
+    for (key, value) in PIXEL_BOX_KEYS.iter().zip([x_origin + x_start, x_origin + x_end, y_origin + y_start, y_origin + y_end]) {
         header.set(key, value.to_string());
     }
     if let Some((x, y)) = header.get_i64(CARD_CENTRE_X).zip(header.get_i64(CARD_CENTRE_Y)) {
@@ -1556,6 +1567,27 @@ mod tests {
         assert_eq!(cut.filters, cube.filters);
         assert!(matches!(subcube(&cube, 2, 9, 0, 3).unwrap_err(), CubeError::BoxOutside { .. }));
         assert!(matches!(subcube(&cube, 4, 4, 0, 3).unwrap_err(), CubeError::BoxOutside { .. }));
+    }
+
+    #[test]
+    fn the_pixel_box_of_a_second_cut_stays_in_the_frame_of_the_uncut_cube() {
+        let filters = [("JWST", "F150W"), ("JWST", "F444W")];
+        let cube = small_cube(&filters, (9, 12), |z, y, x| (z * 1000 + y * 20 + x) as f32);
+        let bounds = |cube: &Cube| PIXEL_BOX_KEYS.map(|key| cube.header.get_i64(key));
+        let first = subcube(&cube, 2, 10, 1, 9).unwrap();
+        assert_eq!(bounds(&first), [Some(2), Some(10), Some(1), Some(9)]);
+        let second = subcube(&first, 1, 8, 2, 8).unwrap();
+        assert_eq!(bounds(&second), [Some(3), Some(10), Some(3), Some(9)], "x 2 + 1 to 2 + 8 and y 1 + 2 to 1 + 8 of the uncut cube");
+        assert_eq!(second.planes[1], cube.planes[1].slice(s![3..9, 3..10]).to_owned(), "the cards cut the same pixels out of the uncut cube");
+        let third = subcube(&second, 0, 1, 5, 6).unwrap();
+        assert_eq!(bounds(&third), [Some(3), Some(4), Some(8), Some(9)], "a one pixel box: x 3 + 0 and y 3 + 5 of the uncut cube");
+        assert_eq!(third.planes[0][[0, 0]], cube.planes[0][[8, 3]]);
+        let mut foreign = cube.clone();
+        for (key, value) in PIXEL_BOX_KEYS.iter().zip([100, 400, 50, 250]) {
+            foreign.header.set(key, value.to_string());
+        }
+        let cut = subcube(&foreign, 2, 10, 1, 9).unwrap();
+        assert_eq!(bounds(&cut), [Some(2), Some(10), Some(1), Some(9)], "cards of a 300 by 200 box do not describe this 12 by 9 cube, so the cut counts from it");
     }
 
     #[test]

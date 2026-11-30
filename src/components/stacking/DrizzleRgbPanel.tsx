@@ -19,13 +19,17 @@ import {
   DRIZZLE_PIXFRAC,
   DRIZZLE_REJECTION_DEFAULTS,
   DRIZZLE_SCALE,
+  drizzleKernelUsesPixfrac,
+  drizzlePixfracFor,
+  LANCZOS3_PIXFRAC_NOTE,
   type DrizzleKernel,
 } from "../../utils/drizzleParams";
 import { imagetypLeftOutLine, sortByFrameKind } from "../../utils/frameKind";
-import { drizzleOutputName } from "../../utils/stackingOutputs";
+import { companionPlanesLine, drizzleOutputName } from "../../utils/stackingOutputs";
 import { claimStackProgress, releaseStackProgress, stackProgressBusyLine, useStackProgressHolder } from "../../utils/stackProgressLock";
 import { openInFiles } from "./resultHandoff";
 import RejectionControls from "./RejectionControls";
+import { stackAlignmentLines } from "./stackAlignment";
 import type { RunTarget } from "./StackingTab";
 
 type Channel = DrizzleChannel;
@@ -147,6 +151,7 @@ export default function DrizzleRgbPanel({ files = [], runTarget = null, onResult
     const target = runTarget;
     const inputs = monoChannel ? [...culledPaths[monoChannel]] : [...culledPaths.r, ...culledPaths.g, ...culledPaths.b];
     const kernelAtRun = kernel;
+    const pixfracAtRun = drizzlePixfracFor(kernel, pixfrac);
     const resetRunProgress = monoChannel ? resetMonoProgress : resetRgbProgress;
     const { rejection, sigmaLow, sigmaHigh } = rejectionSettings;
     const sigmas = rejectionUsesSigma(rejection) ? { sigmaLow, sigmaHigh } : { sigmaLow: undefined, sigmaHigh: undefined };
@@ -160,7 +165,7 @@ export default function DrizzleRgbPanel({ files = [], runTarget = null, onResult
       if (monoChannel) {
         const res = await drizzleFrames(inputs, await getOutputDir(), {
           scale,
-          pixfrac,
+          pixfrac: pixfracAtRun,
           kernel,
           align,
           name: drizzleOutputName(inputs[0], inputs.length, new Date()),
@@ -178,7 +183,7 @@ export default function DrizzleRgbPanel({ files = [], runTarget = null, onResult
           await getOutputDir(),
           {
             scale,
-            pixfrac,
+            pixfrac: pixfracAtRun,
             kernel,
             align,
             alignmentMethod: align ? alignmentMethod : undefined,
@@ -212,6 +217,7 @@ export default function DrizzleRgbPanel({ files = [], runTarget = null, onResult
   }, [canRun, monoChannel, monoLabel, culledPaths, scale, pixfrac, kernel, align, alignmentMethod, rejectionSettings, wbMode, manual, scnrEnabled, scnrAmount, scnrMethod, saveFits, resetRgbProgress, resetMonoProgress, runTarget, onResult, onMonoResult]);
 
   const totalAssigned = channelPaths.r.length + channelPaths.g.length + channelPaths.b.length;
+  const alignmentLines = finished?.mode === "mono" ? stackAlignmentLines(finished.result.alignment) : [];
   const runLabel = monoLabel ? `Drizzle ${monoLabel} (mono)` : `Drizzle ${readyChannels.map((c) => c.toUpperCase()).join("+") || "RGB"}`;
 
   return (
@@ -293,7 +299,18 @@ export default function DrizzleRgbPanel({ files = [], runTarget = null, onResult
       <div className="flex flex-col gap-3 border-t border-zinc-800/50 pt-3">
         <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">Drizzle Parameters</span>
         <Slider label="Scale" value={scale} min={DRIZZLE_SCALE.min} max={DRIZZLE_SCALE.max} step={DRIZZLE_SCALE.step} accent="rose" format={(v) => `${v.toFixed(1)}x`} onChange={setScale} />
-        <Slider label="Pixfrac" value={pixfrac} min={DRIZZLE_PIXFRAC.min} max={DRIZZLE_PIXFRAC.max} step={DRIZZLE_PIXFRAC.step} accent="rose" format={(v) => v.toFixed(2)} onChange={setPixfrac} />
+        <Slider
+          label="Pixfrac"
+          value={drizzlePixfracFor(kernel, pixfrac)}
+          min={DRIZZLE_PIXFRAC.min}
+          max={DRIZZLE_PIXFRAC.max}
+          step={DRIZZLE_PIXFRAC.step}
+          accent="rose"
+          format={(v) => v.toFixed(2)}
+          onChange={setPixfrac}
+          disabled={!drizzleKernelUsesPixfrac(kernel)}
+          hint={drizzleKernelUsesPixfrac(kernel) ? undefined : LANCZOS3_PIXFRAC_NOTE}
+        />
         <div className="flex items-center justify-between">
           <label htmlFor={kernelId} className="text-xs text-zinc-400">Kernel</label>
           <select
@@ -467,7 +484,15 @@ export default function DrizzleRgbPanel({ files = [], runTarget = null, onResult
               ? monoDrizzleResultItems(finished.result, finished.label, finished.kernel)
               : drizzleResultItems(finished.result, finished.kernel)}
           />
+          {finished.result.companion_planes && (
+            <p className="text-[10px] text-zinc-400" data-companion-planes>{companionPlanesLine(finished.result.companion_planes)}</p>
+          )}
           <WarningList warnings={finished.result.warnings} />
+          {alignmentLines.length > 0 && (
+            <ul data-testid="stack-alignment" aria-label="Frame alignment" className="flex flex-col gap-0.5 text-[10px] text-zinc-500 font-mono">
+              {alignmentLines.map((line, i) => <li key={i}>{line}</li>)}
+            </ul>
+          )}
           {finished.result.fits_path && (
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0 text-[10px] text-zinc-500 truncate" title={finished.result.fits_path}>

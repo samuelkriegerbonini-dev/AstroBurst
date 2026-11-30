@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { readSaguiLabels } from "../../services/sagui";
 import type { SaguiRegion, SaguiRegionalBand, SaguiResult } from "../../shared/types/sagui";
 import { PREP_BUTTON } from "../cubeprep/CubePrepStepEditor";
 import { regionAt, regionColor, sedDomain } from "./saguiPlot";
@@ -101,22 +102,51 @@ function snrText(region: SaguiRegion): string {
   return typeof region.min_snr_lower_bound === "number" && Number.isFinite(region.min_snr_lower_bound) ? `≥ ${region.min_snr_lower_bound}` : "--";
 }
 
+interface LabelMap {
+  labels: ArrayLike<number> | null;
+  error: string | null;
+}
+
+const unreadable = (reason: string) => `The region map could not be read: ${reason}. Open the segmentation FITS to inspect the labels.`;
+
+function useLabelMap(result: SaguiResult): LabelMap {
+  const width = result.labels_width ?? result.width;
+  const height = result.labels_height ?? result.height;
+  const legacy = result.labels && result.labels.length === width * height ? result.labels : null;
+  const path = legacy ? "" : result.labels_bin_path ?? "";
+  const [read, setRead] = useState<(LabelMap & { path: string }) | null>(null);
+  useEffect(() => {
+    if (!path) return;
+    let current = true;
+    readSaguiLabels(path, width, height).then(
+      (labels) => { if (current) setRead({ path, labels, error: null }); },
+      (error: unknown) => { if (current) setRead({ path, labels: null, error: unreadable(error instanceof Error ? error.message : String(error)) }); },
+    );
+    return () => { current = false; };
+  }, [path, width, height]);
+  if (legacy) return { labels: legacy, error: null };
+  if (!path) return { labels: null, error: unreadable("this result names no label map") };
+  return read?.path === path ? { labels: read.labels, error: read.error } : { labels: null, error: null };
+}
+
 export default function SaguiViewer({ result, onSaveRegion }: { result: SaguiResult; onSaveRegion?: (region: SaguiRegion) => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [selection, setSelection] = useState<number | null>(null);
+  const { labels, error: mapError } = useLabelMap(result);
+  const map = useMemo(() => ({ width: result.width, height: result.height, labels_width: result.labels_width, labels_height: result.labels_height, labels }), [result, labels]);
   const selected = result.regions.find((region) => region.region === selection) ?? result.regions[0];
   const largestFirst = [...result.regions].sort((a, b) => b.n_pixels - a.n_pixels || a.region - b.region);
   useEffect(() => {
     const element = canvas.current;
     const context = element?.getContext("2d");
-    if (!element || !context || result.width <= 0 || result.height <= 0) return;
-    const scale = Math.min(1, 1024 / Math.max(result.width, result.height));
-    element.width = Math.max(1, Math.round(result.width * scale));
-    element.height = Math.max(1, Math.round(result.height * scale));
+    if (!element || !context || !map.labels || map.width <= 0 || map.height <= 0) return;
+    const scale = Math.min(1, 1024 / Math.max(map.width, map.height));
+    element.width = Math.max(1, Math.round(map.width * scale));
+    element.height = Math.max(1, Math.round(map.height * scale));
     const pixels = context.createImageData(element.width, element.height);
     const colors = new Map<number, [number, number, number]>();
     for (let row = 0; row < element.height; row++) for (let col = 0; col < element.width; col++) {
-      const region = regionAt(result, (col + 0.5) / element.width, (row + 0.5) / element.height) ?? 0;
+      const region = regionAt(map, (col + 0.5) / element.width, (row + 0.5) / element.height) ?? 0;
       if (!colors.has(region)) colors.set(region, regionColor(region));
       const color = colors.get(region)!;
       const offset = (row * element.width + col) * 4;
@@ -127,7 +157,7 @@ export default function SaguiViewer({ result, onSaveRegion }: { result: SaguiRes
       pixels.data[offset + 3] = 255;
     }
     context.putImageData(pixels, 0, 0);
-  }, [result, selected]);
+  }, [map, selected]);
   return <div className="space-y-3">
     <h3 className="font-semibold text-cyan-200">Regions and SEDs</h3>
     <canvas ref={canvas} role="img" aria-label="Categorical region map; select a region with the list below" className="w-full max-h-96 object-contain rounded bg-zinc-950 cursor-crosshair" style={{ imageRendering: "pixelated" }} onClick={(event) => {
@@ -137,9 +167,10 @@ export default function SaguiViewer({ result, onSaveRegion }: { result: SaguiRes
       const displayHeight = displayWidth / canvasRatio;
       const x = (event.clientX - bounds.left - (bounds.width - displayWidth) / 2) / displayWidth;
       const y = (event.clientY - bounds.top - (bounds.height - displayHeight) / 2) / displayHeight;
-      const region = regionAt(result, x, y);
+      const region = regionAt(map, x, y);
       if (region !== null && region > 0) setSelection(region);
     }} />
+    {mapError ? <p role="alert" className="text-[10px] text-amber-300">{mapError}</p> : !labels && <p className="text-[10px] text-zinc-500">Reading the region map…</p>}
     <p className="text-[10px] text-zinc-500">Categorical colors; dark background = excluded pixels. X increases right, Y upward. Click a region on the map or in the list below.</p>
     <div className="max-h-48 overflow-auto rounded border border-zinc-700/60"><table className="w-full text-[10px]"><caption className="sr-only">Regions, largest first</caption><thead><tr className="text-zinc-500"><th scope="col" className="text-left">Region</th><th scope="col" className="text-right">Pixels</th><th scope="col" className="text-right">Components</th><th scope="col" className="text-right">Min SNR</th></tr></thead><tbody>{largestFirst.map((region) => { const active = region.region === selected?.region; return <tr key={region.region} className={active ? "bg-cyan-500/10 text-cyan-200" : undefined}><td><button type="button" aria-pressed={active} className="w-full text-left hover:text-cyan-200" onClick={() => setSelection(region.region)}>{`Region ${region.region}`}</button></td><td className="text-right font-mono">{region.n_pixels}</td><td className="text-right font-mono">{region.n_components ?? "--"}</td><td className="text-right font-mono">{snrText(region)}</td></tr>; })}</tbody></table></div>
     {selected && onSaveRegion && <button type="button" className={PREP_BUTTON} onClick={() => onSaveRegion(selected)}>{`Save the SED of region ${selected.region} as CSV`}</button>}

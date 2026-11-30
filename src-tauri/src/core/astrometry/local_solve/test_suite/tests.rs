@@ -301,6 +301,83 @@ fn a_solve_against_a_catalogue_without_proper_motion_names_its_epoch() {
 }
 
 #[test]
+fn a_frozen_epoch_catalogue_gets_a_history_line_naming_its_epoch() {
+    let provider = SyntheticProvider::new(TIER1_LABEL, Vec::new());
+    assert_eq!(frozen_epoch_history(&provider), None, "a catalogue with proper motions needs no epoch line");
+    let frozen = FrozenEpochProvider { inner: provider, epoch_year: 2000.0 };
+    let line = frozen_epoch_history(&frozen).unwrap_or_default();
+    assert_eq!(
+        line,
+        format!("Plate solved against {TIER1_LABEL}, star positions at J2000.0 without proper motions: the WCS is tied to the sky of J2000.0")
+    );
+    assert!(line.is_ascii(), "{line}");
+    let undated = FrozenEpochProvider { inner: SyntheticProvider::new(TIER1_LABEL, Vec::new()), epoch_year: f64::NAN };
+    assert_eq!(frozen_epoch_history(&undated), None);
+}
+
+struct EpochProvider {
+    inner: SyntheticProvider,
+    epoch_year: f64,
+}
+
+impl crate::core::astrometry::local_solve::CatalogProvider for EpochProvider {
+    fn label(&self) -> &'static str {
+        crate::core::astrometry::local_solve::CatalogProvider::label(&self.inner)
+    }
+
+    fn cone(&self, ra_deg: f64, dec_deg: f64, radius_deg: f64) -> Result<Vec<CatalogRow>, String> {
+        crate::core::astrometry::local_solve::CatalogProvider::cone(&self.inner, ra_deg, dec_deg, radius_deg)
+    }
+
+    fn reference_epoch_year(&self) -> f64 {
+        self.epoch_year
+    }
+}
+
+#[test]
+fn a_catalogue_with_proper_motions_is_moved_from_its_own_epoch_to_the_observation() {
+    const CATALOGUE_EPOCH: f64 = 2000.0;
+    const OBSERVED_EPOCH: f64 = 2022.0;
+    const PM_MASYR: (f64, f64) = (1500.0, -1000.0);
+    let truth = TruthField::with_long_side((210.8, 54.35), 1.0, 0.0, false, 1600, 1066);
+    let observed = SyntheticProvider::uniform(TIER1_LABEL, truth.centre(), 2.5, truth.density_for(180.0), (7.0, 13.0), 20);
+    let detections = detections_from(&truth, observed.rows(), 13.0, 0.05, 25, 20);
+    let years = OBSERVED_EPOCH - CATALOGUE_EPOCH;
+    let at_the_catalogue_epoch: Vec<CatalogRow> = observed
+        .rows()
+        .iter()
+        .map(|row| {
+            let ra = row.ra - PM_MASYR.0 * years / MAS_PER_DEG / row.dec.to_radians().cos();
+            let dec = row.dec - PM_MASYR.1 * years / MAS_PER_DEG;
+            CatalogRow {
+                ra,
+                dec,
+                ra_epoch: ra,
+                dec_epoch: dec,
+                pm_ra_masyr: Some(PM_MASYR.0),
+                pm_dec_masyr: Some(PM_MASYR.1),
+                ..row.clone()
+            }
+        })
+        .collect();
+    let catalogue = EpochProvider { inner: SyntheticProvider::new(TIER1_LABEL, at_the_catalogue_epoch), epoch_year: CATALOGUE_EPOCH };
+    assert_eq!(FrozenEpochProvider { inner: SyntheticProvider::new(TIER1_LABEL, Vec::new()), epoch_year: 2026.0 }.reference_epoch_year(), 2026.0);
+    assert_eq!(SyntheticProvider::new(TIER1_LABEL, Vec::new()).reference_epoch_year(), 2016.0);
+    let mut hints = truth.hints(0.2, 70.0);
+    hints.epoch_year = Some(OBSERVED_EPOCH);
+
+    let solution = solve_stars(&detections, truth.size(), &hints, &catalogue, &LocalSolveParams::default(), &never_cancelled, &no_stage)
+        .expect("the field solves against the catalogue of J2000.0");
+
+    let worst_px = truth.worst_corner_px(&solution.wcs_cards);
+    assert!(
+        worst_px <= SOLVED_WORST_CORNER_PX,
+        "the solved WCS is {worst_px:.2} px from the sky of J{OBSERVED_EPOCH:.1} ({:.2} arcsec per pixel): the J{CATALOGUE_EPOCH:.1} catalogue was not moved by {years} years",
+        truth.scale_arcsec()
+    );
+}
+
+#[test]
 fn a_flipped_synthetic_field_solves_with_parity_flipped() {
     let cases = [(0.0, false), (37.0, true), (179.5, true), (243.0, false)];
     let mut failures = Vec::new();

@@ -259,12 +259,12 @@ async fn a_display_referred_image_keeps_its_computed_stretch_under_automatic_lim
     crate::infra::fits::writer::write_fits_mono(&linear, &data, None).unwrap();
 
     for algorithm in ["minmax", "zscale", "percentile"] {
-        let limits = compute_scale_limits_cmd(stretched.clone(), algorithm.into(), None, None, None, None, None, None).await.unwrap();
+        let limits = compute_scale_limits_cmd(stretched.clone(), algorithm.into(), None, None, None, None, None, None, None).await.unwrap();
         assert_eq!((limits[RES_VMIN].as_f64(), limits[RES_VMAX].as_f64()), (Some(0.0), Some(1.0)), "{algorithm}");
-        let own = compute_scale_limits_cmd(linear.clone(), algorithm.into(), None, None, None, None, None, None).await.unwrap();
+        let own = compute_scale_limits_cmd(linear.clone(), algorithm.into(), None, None, None, None, None, None, None).await.unwrap();
         assert!(own[RES_VMIN].as_f64().unwrap() > 0.1, "{algorithm} on linear data: {own}");
     }
-    let user = compute_scale_limits_cmd(stretched, "user".into(), Some(0.3), Some(0.4), None, None, None, None).await.unwrap();
+    let user = compute_scale_limits_cmd(stretched, "user".into(), Some(0.3), Some(0.4), None, None, None, None, None).await.unwrap();
     assert_eq!((user[RES_VMIN].as_f64(), user[RES_VMAX].as_f64()), (Some(0.3), Some(0.4)));
 }
 
@@ -286,7 +286,7 @@ fn symmetric_limits_mirror_the_base_pair_about_the_centre() {
     let dir = tempfile::tempdir().unwrap();
     let path = write_ramp_16x16(dir.path(), "sym_ramp.fits", None);
 
-    let plain = scale_limits_json(&path, LimitMode::MinMax, false, None).unwrap();
+    let plain = scale_limits_json(&path, LimitMode::MinMax, false, None, false).unwrap();
     let hi = plain[RES_VMAX].as_f64().unwrap();
     assert_eq!(plain[RES_VMIN].as_f64().unwrap(), 0.2f32 as f64);
     assert_eq!(hi, (0.2f32 + 0.3984375f32) as f64);
@@ -294,7 +294,7 @@ fn symmetric_limits_mirror_the_base_pair_about_the_centre() {
     assert!(plain[RES_CENTRE].is_null());
     assert_eq!(plain[RES_NOTES], json!([]));
 
-    let sym = scale_limits_json(&path, LimitMode::MinMax, true, None).unwrap();
+    let sym = scale_limits_json(&path, LimitMode::MinMax, true, None, false).unwrap();
     assert_eq!(sym[RES_VMIN].as_f64().unwrap(), -hi);
     assert_eq!(sym[RES_VMAX].as_f64().unwrap(), hi);
     assert_eq!(sym[RES_SYMMETRIC], true);
@@ -302,7 +302,7 @@ fn symmetric_limits_mirror_the_base_pair_about_the_centre() {
     assert_eq!(sym[RES_NOTES], json!([]));
     assert_eq!(sym[RES_ALGORITHM], "minmax");
 
-    let shifted = scale_limits_json(&path, LimitMode::MinMax, true, Some(0.4)).unwrap();
+    let shifted = scale_limits_json(&path, LimitMode::MinMax, true, Some(0.4), false).unwrap();
     let lo = 0.2f32 as f64;
     assert!((shifted[RES_VMIN].as_f64().unwrap() - lo).abs() < 1e-12, "{shifted}");
     assert!((shifted[RES_VMAX].as_f64().unwrap() - (0.8 - lo)).abs() < 1e-12, "{shifted}");
@@ -314,9 +314,9 @@ fn symmetric_limits_mirror_the_base_pair_about_the_centre() {
 fn user_mode_with_one_bound_symmetrises_the_filled_pair() {
     let dir = tempfile::tempdir().unwrap();
     let path = write_ramp_16x16(dir.path(), "sym_user.fits", None);
-    let hi = scale_limits_json(&path, LimitMode::MinMax, false, None).unwrap()[RES_VMAX].as_f64().unwrap();
+    let hi = scale_limits_json(&path, LimitMode::MinMax, false, None, false).unwrap()[RES_VMAX].as_f64().unwrap();
     let mode = LimitMode::User { vmin: Some(-0.1), vmax: None };
-    let sym = scale_limits_json(&path, mode, true, Some(0.0)).unwrap();
+    let sym = scale_limits_json(&path, mode, true, Some(0.0), false).unwrap();
     assert_eq!(sym[RES_VMIN].as_f64().unwrap(), -hi);
     assert_eq!(sym[RES_VMAX].as_f64().unwrap(), hi);
     assert_eq!(sym[RES_ALGORITHM], "user");
@@ -327,10 +327,10 @@ fn user_mode_with_one_bound_symmetrises_the_filled_pair() {
 fn symmetric_limits_are_skipped_on_a_display_referred_image_with_a_note() {
     let dir = tempfile::tempdir().unwrap();
     let path = write_ramp_16x16(dir.path(), "sym_abdisp.fits", Some(&display_referred_header()));
-    let auto = scale_limits_json(&path, LimitMode::MinMax, true, None).unwrap();
+    let auto = scale_limits_json(&path, LimitMode::MinMax, true, None, false).unwrap();
     assert_eq!((auto[RES_VMIN].as_f64(), auto[RES_VMAX].as_f64()), (Some(0.0), Some(1.0)));
     let user = LimitMode::User { vmin: Some(0.3), vmax: Some(0.4) };
-    let own = scale_limits_json(&path, user, true, Some(0.0)).unwrap();
+    let own = scale_limits_json(&path, user, true, Some(0.0), false).unwrap();
     assert_eq!((own[RES_VMIN].as_f64(), own[RES_VMAX].as_f64()), (Some(0.3), Some(0.4)));
     for reply in [auto, own] {
         assert_eq!(reply[RES_SYMMETRIC], false, "{reply}");
@@ -348,7 +348,7 @@ fn symmetric_limits_on_a_constant_image_fall_back_with_a_note() {
     let dir = tempfile::tempdir().unwrap();
     let small = dir.path().join("flat3.fits").to_str().unwrap().to_string();
     crate::infra::fits::writer::write_fits_mono(&small, &ndarray::Array2::from_elem((8, 8), 3.0f32), None).unwrap();
-    let reply = scale_limits_json(&small, LimitMode::MinMax, true, Some(3.0)).unwrap();
+    let reply = scale_limits_json(&small, LimitMode::MinMax, true, Some(3.0), false).unwrap();
     assert_eq!((reply[RES_VMIN].as_f64(), reply[RES_VMAX].as_f64()), (Some(2.0), Some(4.0)));
     assert_eq!(reply[RES_SYMMETRIC], true);
     assert_eq!(reply[RES_CENTRE], 3.0);
@@ -356,7 +356,7 @@ fn symmetric_limits_on_a_constant_image_fall_back_with_a_note() {
 
     let large = dir.path().join("flat3e7.fits").to_str().unwrap().to_string();
     crate::infra::fits::writer::write_fits_mono(&large, &ndarray::Array2::from_elem((8, 8), 3e7f32), None).unwrap();
-    let reply = scale_limits_json(&large, LimitMode::MinMax, true, Some(3e7)).unwrap();
+    let reply = scale_limits_json(&large, LimitMode::MinMax, true, Some(3e7), false).unwrap();
     let (vmin, vmax) = (reply[RES_VMIN].as_f64().unwrap(), reply[RES_VMAX].as_f64().unwrap());
     assert!((vmin as f32) < (vmax as f32), "{reply}");
     assert!(((vmin + vmax) / 2.0 - 3e7).abs() < 1e-6, "{reply}");
@@ -365,14 +365,14 @@ fn symmetric_limits_on_a_constant_image_fall_back_with_a_note() {
 
 #[test]
 fn a_non_finite_or_out_of_range_centre_is_refused_before_loading() {
-    let err = scale_limits_json("missing.fits", LimitMode::MinMax, true, Some(f64::NAN)).unwrap_err().to_string();
+    let err = scale_limits_json("missing.fits", LimitMode::MinMax, true, Some(f64::NAN), false).unwrap_err().to_string();
     assert!(err.contains("centre must be finite"), "{err}");
-    let err = scale_limits_json("missing.fits", LimitMode::MinMax, true, Some(1e308)).unwrap_err().to_string();
+    let err = scale_limits_json("missing.fits", LimitMode::MinMax, true, Some(1e308), false).unwrap_err().to_string();
     assert!(err.contains("centre must be within"), "{err}");
 
     let dir = tempfile::tempdir().unwrap();
     let path = write_ramp_16x16(dir.path(), "sym_unused_centre.fits", None);
-    let reply = scale_limits_json(&path, LimitMode::MinMax, false, Some(1e308)).unwrap();
+    let reply = scale_limits_json(&path, LimitMode::MinMax, false, Some(1e308), false).unwrap();
     assert_eq!(reply[RES_SYMMETRIC], false);
     assert!(reply[RES_CENTRE].is_null());
     assert_eq!(reply[RES_NOTES], json!([]));

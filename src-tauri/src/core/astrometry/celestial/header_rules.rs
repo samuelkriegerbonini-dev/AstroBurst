@@ -61,6 +61,33 @@ pub fn tan_pole_cards_change_the_projection(header: &HduHeader) -> bool {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NativeFiducialPoint {
+    Pole,
+    Latitude(f64),
+}
+
+pub fn is_pole_or_fiducial_card(key: &str) -> bool {
+    matches!(key, "LONPOLE" | "LATPOLE") || key.strip_prefix("PV1_").is_some_and(|m| m.parse::<u32>().is_ok())
+}
+
+pub fn stated_pole(header: &HduHeader) -> (Option<f64>, Option<f64>) {
+    (numeric_card(header, "LONPOLE"), numeric_card(header, "LATPOLE"))
+}
+
+pub fn fiducial_point_of_an_owned_rotation(header: &HduHeader, projection: &str) -> Option<NativeFiducialPoint> {
+    let states_a_pole_or_fiducial_point = || header.cards.iter().any(|(name, _)| is_pole_or_fiducial_card(&name.trim().to_ascii_uppercase()));
+    if ORIGIN_FIDUCIAL_PROJECTIONS.contains(&projection) {
+        Some(NativeFiducialPoint::Latitude(0.0))
+    } else if CONIC_PROJECTIONS.contains(&projection) {
+        numeric_card(header, "PV2_1").map(NativeFiducialPoint::Latitude)
+    } else if projection != "TAN" && ZENITHAL_PROJECTIONS.contains(&projection) && states_a_pole_or_fiducial_point() {
+        Some(NativeFiducialPoint::Pole)
+    } else {
+        None
+    }
+}
+
 pub fn refuse_unsupported_projection_cards(header: &HduHeader, projection: &str, crval2_deg: f64) -> Result<()> {
     let zenithal = ZENITHAL_PROJECTIONS.contains(&projection);
     let conic = CONIC_PROJECTIONS.contains(&projection);
@@ -84,10 +111,10 @@ pub fn refuse_unsupported_projection_cards(header: &HduHeader, projection: &str,
     }
     let default_lonpole = if crval2_deg >= native_latitude { 0.0 } else { 180.0 };
     let lonpole = numeric_card(header, "LONPOLE");
-    if !zenithal {
+    if !zenithal && fiducial_point_of_an_owned_rotation(header, projection).is_none() {
         if let Some(value) = lonpole.filter(|value| angles_differ(*value, default_lonpole)) {
             bail!(
-                "LONPOLE = {value} is not the default ({default_lonpole}) for this {projection} header; a non-default LONPOLE on a non-zenithal projection is not supported"
+                "LONPOLE = {value} is not the default ({default_lonpole}) for this {projection} header; a non-default LONPOLE is not supported on a conic projection that states no PV2_1"
             );
         }
     }

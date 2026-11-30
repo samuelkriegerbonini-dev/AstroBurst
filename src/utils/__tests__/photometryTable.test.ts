@@ -194,10 +194,10 @@ describe("sortRows", () => {
 });
 
 const CSV_HEADER_GOLDEN =
-  "index,label,x,y,ra,dec,net_flux,flux_err,snr,mag_inst,mag_ab,mag_ab_err,flux_jy,flux_err_jy,fwhm,aperture_radius,sky_inner,sky_outer,bg_mean,bg_sigma,aperture_correction,flux_total,mag_ab_total,ee50_radius,ee80_radius,saturated,n_masked,err_used,error,n_nonfinite,ee_in_aperture,mag,mag_err,mag_system,upper_limit_jy,upper_limit_ab,upper_limit_native,limit_sigma,f_corr,f_corr_requested,limit_rule,total_is_lower_limit,total_limit_reason";
+  "index,label,x,y,ra,dec,net_flux,flux_err,snr,mag_inst,mag_ab,mag_ab_err,flux_jy,flux_err_jy,fwhm,aperture_radius,sky_inner,sky_outer,bg_mean,bg_sigma,aperture_correction,flux_total,mag_ab_total,ee50_radius,ee80_radius,saturated,n_masked,err_used,error,n_nonfinite,ee_in_aperture,mag,mag_err,mag_system,upper_limit_jy,upper_limit_ab,upper_limit_native,limit_sigma,f_corr,f_corr_requested,limit_rule,total_is_lower_limit,total_limit_reason,masked_fraction";
 
-const ADDED_COLUMNS = ",upper_limit_native,limit_sigma,f_corr,f_corr_requested,limit_rule,total_is_lower_limit,total_limit_reason";
-const ADDED_EMPTY_CELLS = ",,,,,,,";
+const ADDED_COLUMNS = ",upper_limit_native,limit_sigma,f_corr,f_corr_requested,limit_rule,total_is_lower_limit,total_limit_reason,masked_fraction";
+const ADDED_EMPTY_CELLS = ",,,,,,,,";
 
 describe("photometryTableCsv", () => {
   const cellOf = (line: string, key: (typeof PHOTOMETRY_COLUMN_KEYS)[number]) => line.split(",")[PHOTOMETRY_COLUMN_KEYS.indexOf(key)];
@@ -246,7 +246,7 @@ describe("photometryTableCsv", () => {
   });
 
   it("appends the calibrated magnitude, its error and its system after the enclosed fraction", () => {
-    expect(PHOTOMETRY_COLUMN_KEYS).toHaveLength(43);
+    expect(PHOTOMETRY_COLUMN_KEYS).toHaveLength(44);
     expect(PHOTOMETRY_COLUMN_KEYS.slice(30, 34)).toEqual(["ee_in_aperture", "mag", "mag_err", "mag_system"]);
     const vega = row(0, { mag_inst: -9.87, mag_ab: null }, { magnitude: { mag: 11.562, magErr: 0.00612, system: "vega" } });
     expect(rowValue(vega, "mag")).toBe(11.562);
@@ -348,7 +348,7 @@ describe("photometry table provenance (C-CSVPROV)", () => {
     const lines = photometryTableCsv(tableRows()).split(CSV_LINE_END);
     expect(lines.some((line) => line.startsWith("#"))).toBe(false);
     expect(lines[0]).toBe(CSV_HEADER_GOLDEN);
-    expect(lines[0].split(",")).toHaveLength(43);
+    expect(lines[0].split(",")).toHaveLength(44);
   });
 
   it("lists the provenance of a photometry table in the order of the contract", () => {
@@ -633,6 +633,7 @@ describe("photometry CSV columns of the measured limit and of the plateau total"
       "limit_rule",
       "total_is_lower_limit",
       "total_limit_reason",
+      "masked_fraction",
     ]);
     const measured = row(0, faint, { limit: photometryLimit(phot(faint), null, REPORTED_LIMIT) });
     expect(rowValue(measured, "upper_limit_jy")).toBe(5.445e-7);
@@ -672,7 +673,7 @@ describe("photometry CSV columns of the measured limit and of the plateau total"
     expect(rowValue(fallback, "limit_rule")).toBeNull();
   });
 
-  it("writes the lower-limit flag and its reason, quoted, as the last two columns", () => {
+  it("writes the lower-limit flag and its reason, quoted, right before masked_fraction", () => {
     const lower = row(0, { flux_total: 1100, total_is_lower_limit: true, total_limit_reason: PLATEAU_REASON });
     const plain = row(1, { flux_total: 1100, total_is_lower_limit: false, total_limit_reason: null });
     const older = row(2, { flux_total: 1100 });
@@ -683,11 +684,25 @@ describe("photometry CSV columns of the measured limit and of the plateau total"
     expect(rowValue(older, "total_limit_reason")).toBeNull();
     const lines = photometryTableCsv([lower, plain, older, row(3, null)]).split(CSV_LINE_END);
     expect(lines[0]).toBe(CSV_HEADER_GOLDEN);
-    expect(lines[1].endsWith(`,true,"${PLATEAU_REASON}"`)).toBe(true);
+    expect(lines[1].endsWith(`,true,"${PLATEAU_REASON}",`)).toBe(true);
     expect(cellOf(lines[1], "flux_total")).toBe("1100");
-    expect(lines[2].endsWith(",false,")).toBe(true);
-    expect(lines[3].endsWith(",,")).toBe(true);
-    expect(lines[4].endsWith(",,")).toBe(true);
+    expect(lines[2].endsWith(",false,,")).toBe(true);
+    expect(lines[3].endsWith(",,,")).toBe(true);
+    expect(lines[4].endsWith(",,,")).toBe(true);
+  });
+
+  it("appends masked_fraction, the share of the aperture lost to the edge, DQ or non-finite pixels, as the last column", () => {
+    const segmentBeyondTheEdge = (36 * Math.acos(2.5 / 6) - 2.5 * Math.sqrt(36 - 2.5 * 2.5)) / (36 * Math.PI);
+    const cut = row(0, { masked_fraction: segmentBeyondTheEdge });
+    const whole = row(1, { masked_fraction: 0 });
+    const older = row(2, {});
+    expect(PHOTOMETRY_COLUMN_KEYS[PHOTOMETRY_COLUMN_KEYS.length - 1]).toBe("masked_fraction");
+    const lines = photometryTableCsv([cut, whole, older, row(3, null)]).split(CSV_LINE_END);
+    expect(lines[0].endsWith(",total_is_lower_limit,total_limit_reason,masked_fraction")).toBe(true);
+    expect(Number(cellOf(lines[1], "masked_fraction"))).toBeCloseTo(0.2426, 4);
+    expect(cellOf(lines[2], "masked_fraction")).toBe("0");
+    expect(cellOf(lines[3], "masked_fraction")).toBe("");
+    expect(cellOf(lines[4], "masked_fraction")).toBe("");
   });
 
   it("names the source of the limits and the meaning of a lower-limit total in the provenance", () => {

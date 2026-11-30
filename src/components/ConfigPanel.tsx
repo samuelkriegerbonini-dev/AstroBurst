@@ -15,6 +15,7 @@ import { mosaicOutputPaths } from "../utils/mosaicStore";
 import { watchStorage } from "../utils/storageRefresh";
 import { decimalDraftText, decimalFieldState } from "../utils/decimalText";
 import CatalogsSettings from "./CatalogsSettings";
+import SectionHeader from "./ui/SectionHeader";
 
 const DEFAULT_MAST_QUOTA_GB = 20;
 const QUOTA_LABEL = "MAST download quota";
@@ -84,10 +85,7 @@ export function ArchiveDownloadsFields({
 
   return (
     <div className="bg-zinc-950/50 rounded-lg border border-zinc-800/50 p-4 space-y-3">
-      <h4 className="text-xs font-semibold text-zinc-400 uppercase tracking-wider flex items-center gap-1.5">
-        <Download size={12} />
-        Archive Downloads
-      </h4>
+      <SectionHeader className="" icon={<Download size={12} className="text-zinc-400" />} title="Archive Downloads" />
 
       <div>
         <label htmlFor={dataDirId} className="text-[10px] text-zinc-400 block mb-1">Data folder</label>
@@ -167,6 +165,7 @@ export default function ConfigPanel() {
   const [saving, setSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState<"idle" | "success" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
+  const [settingsNotice, setSettingsNotice] = useState<{ version: number | null; warnings: string[] }>({ version: null, warnings: [] });
 
   const loadConfig = useCallback(async () => {
     setLoading(true);
@@ -174,6 +173,7 @@ export default function ConfigPanel() {
     try {
       const [cfg, keyResult] = await Promise.all([getConfig(), getApiKey()]);
       setConfig(cfg);
+      setSettingsNotice({ version: cfg.version ?? null, warnings: cfg.warnings ?? [] });
       setApiUrlDraft(cfg.astrometry_api_url ?? "");
       setDataDirDraft(cfg.data_dir_override ?? "");
       setQuotaDraft(decimalDraftText(cfg.mast_quota_gb));
@@ -358,16 +358,28 @@ export default function ConfigPanel() {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="bg-zinc-950/50 rounded-lg border border-zinc-800/50 p-4">
-        <div className="flex items-center justify-between mb-3">
-          <h4 className="text-xs font-semibold text-teal-400 uppercase tracking-wider flex items-center gap-1.5">
-            <Key size={12} />
-            Astrometry.net API Key
-          </h4>
-          {apiKeyMasked && (
-            <span className="text-[10px] font-mono text-emerald-400/90">{apiKeyMasked}</span>
-          )}
+      {settingsNotice.warnings.length > 0 && (
+        <div role="alert" className="flex items-start gap-2 bg-amber-500/10 border border-amber-500/20 rounded-lg px-3 py-2 text-xs text-amber-300">
+          <AlertCircle size={14} className="shrink-0 mt-0.5" />
+          <div className="flex flex-col gap-1 min-w-0">
+            <span className="font-medium">
+              {settingsNotice.version === null ? "Settings file" : `Settings file version ${settingsNotice.version}`}: some settings were not read as saved.
+            </span>
+            <ul className="flex flex-col gap-0.5">
+              {settingsNotice.warnings.map((warning) => (
+                <li key={warning} className="break-words">{warning}</li>
+              ))}
+            </ul>
+          </div>
         </div>
+      )}
+      <div className="bg-zinc-950/50 rounded-lg border border-zinc-800/50 p-4">
+        <SectionHeader
+          className="mb-3"
+          icon={<Key size={12} className="text-teal-400" />}
+          title="Astrometry.net API Key"
+          actions={apiKeyMasked ? <span className="text-[10px] font-mono text-emerald-400/90">{apiKeyMasked}</span> : undefined}
+        />
         <div className="flex gap-2">
           <input
             type="password"
@@ -400,10 +412,7 @@ export default function ConfigPanel() {
       {config && (
         <>
           <div className="bg-zinc-950/50 rounded-lg border border-zinc-800/50 p-4 space-y-3">
-            <h4 className="text-xs font-semibold text-zinc-400 uppercase tracking-wider flex items-center gap-1.5">
-              <Settings size={12} />
-              Plate Solving
-            </h4>
+            <SectionHeader className="" icon={<Settings size={12} className="text-zinc-400" />} title="Plate Solving" />
 
             <div>
               <label htmlFor={apiUrlId} className="text-[10px] text-zinc-400 block mb-1">API URL</label>
@@ -461,21 +470,22 @@ export default function ConfigPanel() {
       )}
 
       <div className="bg-zinc-950/50 rounded-lg border border-zinc-800/50 p-4">
-        <div className="flex items-center justify-between mb-3">
-          <h4 className="text-xs font-semibold text-teal-400 uppercase tracking-wider flex items-center gap-1.5">
-            <HardDrive size={12} />
-            Output Storage
-          </h4>
-          <button
-            onClick={refreshStorage}
-            disabled={storageBusy}
-            className="text-zinc-500 hover:text-zinc-300 transition-colors disabled:opacity-30"
-            title="Refresh storage info"
-            aria-label="Refresh storage info"
-          >
-            <RefreshCw size={12} className={storageBusy ? "animate-spin" : ""} />
-          </button>
-        </div>
+        <SectionHeader
+          className="mb-3"
+          icon={<HardDrive size={12} className="text-teal-400" />}
+          title="Output Storage"
+          actions={
+            <button
+              onClick={refreshStorage}
+              disabled={storageBusy}
+              className="text-zinc-500 hover:text-zinc-300 transition-colors disabled:opacity-30"
+              title="Refresh storage info"
+              aria-label="Refresh storage info"
+            >
+              <RefreshCw size={12} className={storageBusy ? "animate-spin" : ""} />
+            </button>
+          }
+        />
         <div className="flex items-center justify-between gap-3">
           <div className="flex flex-col gap-0.5 min-w-0">
             <span className="text-xs text-zinc-300 font-mono">{storageLine(storageInfo)}</span>

@@ -36,7 +36,10 @@ import {
   groupTimeSummary,
   integrationOptions,
   irs2Badge,
+  noisePlaneSummary,
+  noiseValueLabel,
   paramsFromDraft,
+  quickSlopePlanesNote,
   quickSlopeUnavailableReason,
   rampCompareKey,
   rampDisplayNote,
@@ -528,7 +531,7 @@ function RampPanel({ filePath, ramp, rampSource, cubeDims, onCubeResult, onInval
           {inspect?.fit && (
             <div className="text-[9px] font-mono text-zinc-400 space-y-0.5">
               <div>
-                slope {fixedOrNa(inspect.fit.fit.slope, 4)} DN/s, noise {fixedOrNa(inspect.fit.fit.noise, 4)} DN/s, ngood {inspect.fit.fit.ngood}
+                slope {fixedOrNa(inspect.fit.fit.slope, 4)} DN/s, {noiseValueLabel(inspect.fit.noise_model)} {fixedOrNa(inspect.fit.fit.noise, 4)} DN/s, ngood {inspect.fit.fit.ngood}
                 {" "}of {inspect.fit.raw.length}, usable {inspect.fit.fit.n_usable}
                 {inspect.fit.fit.first_saturated !== null ? `, saturated from group ${inspect.fit.fit.first_saturated + 1}` : ""}
               </div>
@@ -594,6 +597,19 @@ function RampPanel({ filePath, ramp, rampSource, cubeDims, onCubeResult, onInval
                   ))}
                 </select>
               </label>
+              <label className="flex items-center gap-1">
+                <span className={LABEL_CLASS}>gain</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="none"
+                  value={draft.gain_e_per_dn}
+                  onChange={(e) => patchDraft({ gain_e_per_dn: e.target.value })}
+                  className={INPUT_CLASS}
+                />
+                <span className={LABEL_CLASS}>e-/DN</span>
+              </label>
+              <div className="text-[9px] text-zinc-500">{quickSlopePlanesNote(params)}</div>
               <details>
                 <summary className="cursor-pointer text-zinc-500">Advanced</summary>
                 <div className="mt-1 space-y-1">
@@ -703,6 +719,7 @@ function RampPanel({ filePath, ramp, rampSource, cubeDims, onCubeResult, onInval
                   saturated {result.counts.saturated}, jump {result.counts.jump_det}, do not use {result.counts.do_not_use}
                 </div>
                 <div>band scales {result.band_scales_dn.map((s) => s.toFixed(1)).join(", ")} DN</div>
+                {result.noise_model && result.noise_extname && <div>{noisePlaneSummary(result.noise_model, result.noise_extname)}</div>}
               </div>
               {result.fits_path && <OutputNote path={result.fits_path} />}
               {result.provenance_path && <OutputNote path={result.provenance_path} kind="manifest" />}
@@ -719,6 +736,7 @@ function RampPanel({ filePath, ramp, rampSource, cubeDims, onCubeResult, onInval
                   qslopePath={result.fits_path}
                   ratePath={ratePath}
                   dimensions={result.dimensions}
+                  configuration={{ instrument: ramp.instrument, readpatt: result.readpatt ?? ramp.readpatt, ngroups: result.ngroups }}
                   onCubeResult={onCubeResult ? publishComparison : undefined}
                   onInvalidateCubeResult={invalidateComparison}
                   slopeStale={slopeStale}

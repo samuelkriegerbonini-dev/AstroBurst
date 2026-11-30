@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import {
   arrowDelta,
@@ -13,6 +13,7 @@ import {
   editorBoxHeight,
   editorBoxSize,
   editorNaturalWidth,
+  marginsAsShown,
   nudgeTarget,
   pointerDragStep,
   rectFromMargins,
@@ -26,6 +27,7 @@ import {
   type PointerDrag,
   type ScreenSize,
 } from "../../utils/cropRect";
+import { DEFAULT_ROW_ORDER, rasterFlip, type RowOrder } from "../../utils/pixelMapping";
 
 interface CropEditorProps {
   grid: GridSize | null;
@@ -37,6 +39,7 @@ interface CropEditorProps {
   loading: boolean;
   previewError: string;
   onChange: (margins: CropMargins, basedOnRevision: number) => void;
+  rowOrder?: RowOrder;
 }
 
 interface DragState extends PointerDrag {
@@ -57,14 +60,20 @@ const DIM_FILL = "rgba(9, 9, 11, 0.62)";
 function CropEditor({
   grid,
   availableHeight,
-  margins,
+  margins: storedMargins,
   revision,
   imageUrl,
   previewSize,
   loading,
   previewError,
-  onChange,
+  onChange: onStoredChange,
+  rowOrder = DEFAULT_ROW_ORDER,
 }: CropEditorProps) {
+  const margins = useMemo(() => marginsAsShown(storedMargins, rowOrder), [storedMargins, rowOrder]);
+  const onChange = useCallback(
+    (shown: CropMargins, basedOnRevision: number) => onStoredChange(marginsAsShown(shown, rowOrder), basedOnRevision),
+    [onStoredChange, rowOrder],
+  );
   const hintId = useId();
   const svgRef = useRef<SVGSVGElement>(null);
   const dragRef = useRef<DragState | null>(null);
@@ -241,7 +250,7 @@ function CropEditor({
             draggable={false}
             onError={() => setFailedUrl(imageUrl)}
             className="pointer-events-none absolute inset-0 h-full w-full select-none"
-            style={{ imageRendering: upscaled ? "pixelated" : "auto" }}
+            style={{ imageRendering: upscaled ? "pixelated" : "auto", transform: rasterFlip(rowOrder) }}
           />
         )}
         {boxMessage && (

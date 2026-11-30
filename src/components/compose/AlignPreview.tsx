@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, Maximize2, Minimize2 } from "lucide-react";
 import ZoomPanView from "../ui/ZoomPanView";
+import { DEFAULT_ROW_ORDER, type RowOrder } from "../../utils/pixelMapping";
 import { channelOverlayPreview } from "../../services/compose";
 import type { ChannelOverlayPreview } from "../../shared/types/compose";
 import {
@@ -53,9 +54,10 @@ interface AlignPreviewProps {
   run: AlignedRun | null;
   labels: Readonly<Record<string, string>>;
   aligning?: boolean;
+  rowOrder?: RowOrder;
 }
 
-export default function AlignPreview({ run, labels, aligning = false }: AlignPreviewProps) {
+export default function AlignPreview({ run, labels, aligning = false, rowOrder = DEFAULT_ROW_ORDER }: AlignPreviewProps) {
   const [chosen, setChosen] = useState<string[]>([]);
   const [view, setView] = useState<"after" | "before">("after");
   const [blink, setBlink] = useState(false);
@@ -250,6 +252,7 @@ export default function AlignPreview({ run, labels, aligning = false }: AlignPre
                 src={viewer.src}
                 alt={shown?.label ?? ""}
                 className="w-full h-full"
+                rowOrder={rowOrder}
                 preserveView
                 wheelZoom="modifier"
                 actualSizeButton

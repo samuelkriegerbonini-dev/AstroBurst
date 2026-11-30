@@ -126,10 +126,60 @@ describe("StatisticsPanel table (UX-35)", () => {
     expect(text).not.toContain("mean,0");
   });
 
-  it("says that exact zeros are left out", async () => {
+  it("sends the chosen zero rule, shows the rule applied with the zeros left out and writes both to the CSV", async () => {
+    const padded: ChannelStatistics = {
+      ...STATS,
+      padding: 812,
+      zero_rule: { requested: "auto", applied: "padding", zeros_left_out: 812, nonfinite_left_out: 1 },
+    };
+    backend.compute.mockResolvedValue({ ...RESULT, statistics: padded });
+    backend.clipboard.mockClear();
+    show();
+    await vi.waitFor(() => expect(textOf(show())).toContain("zeros: padding (auto), 812 left out"));
+    expect(backend.compute).toHaveBeenLastCalledWith(PROPS.filePath, { excludeDq: false, region: null, noise: false, zeroRule: "auto" });
+    (elements(show()).find((p) => p.title === "Copy the table as CSV")!.onClick as () => void)();
+    const text = String(backend.clipboard.mock.calls[0][0]);
+    expect(text).toContain("# zero_rule_requested: auto");
+    expect(text).toContain("# zero_rule_applied: padding");
+    expect(text).toContain("\npadding,812\n");
+
+    const group = () => elements(show()).find((p) => p.role === "group" && p["aria-label"] === "Zero rule");
+    const buttons = () => elements(group()?.children).filter((p) => "aria-pressed" in p);
+    expect(buttons().map((b) => textOf(b.children as ReactNode))).toEqual(["auto", "data", "padding"]);
+    expect(buttons().map((b) => b["aria-pressed"])).toEqual([true, false, false]);
+    (buttons()[1].onClick as () => void)();
+    expect(textOf(show())).toContain("Settings or region changed: press Compute");
+    backend.compute.mockResolvedValue({
+      ...RESULT,
+      statistics: { ...STATS, zero_rule: { requested: "data", applied: "data", zeros_left_out: 0, nonfinite_left_out: 1 } },
+    });
+    (elements(show()).find((p) => p.label === "Compute")!.onClick as () => void)();
+    await vi.waitFor(() => expect(textOf(show())).toContain("zeros: data (forced)"));
+    expect(backend.compute).toHaveBeenLastCalledWith(PROPS.filePath, { excludeDq: false, region: null, noise: false, zeroRule: "data" });
+    expect(textOf(show())).not.toContain("press Compute");
+  });
+
+  it("gives the counts and the zero rule as the reason of a selection with no usable pixel", async () => {
+    const onlyPadding: ChannelStatistics = {
+      ...STATS, count: 0, fraction: 0, mean: 0, median: 0, avg_dev: 0, mad: 0, bwmv_sqrt: 0, min: 0, max: 0, sum: 0, variance: 0, std_dev: 0,
+      nan_count: 2, padding: 4, excluded: 0,
+      zero_rule: { requested: "padding", applied: "padding", zeros_left_out: 4, nonfinite_left_out: 2 },
+    };
+    backend.compute.mockResolvedValue({ ...RESULT, statistics: onlyPadding });
+    show();
+    const reason = "No usable pixel in the selection: 2 non-finite, 0 excluded by DQ, 4 exact zeros left out as padding (zero rule padding, forced), so no statistic is given.";
+    await vi.waitFor(() => {
+      const status = elements(show()).find((p) => p["data-empty-selection"] !== undefined);
+      expect(textOf(status?.children as ReactNode)).toBe(reason);
+    });
+    const rows = elements(show()).filter((p) => typeof p["data-statistic"] === "string");
+    expect(textOf(rows.find((row) => row["data-statistic"] === "mean")!.children as ReactNode)).toBe("mean--");
+  });
+
+  it("says how the zero rule treats exact zeros", async () => {
     const first = textOf(show());
-    expect(first).toContain("exact zeros are counted as padding (0)");
-    expect(first).not.toContain("zeros included");
+    expect(first).toContain("Exact zeros follow the zero rule");
+    expect(first).not.toContain("exact zeros are counted as padding (0)");
     backend.compute.mockResolvedValue({ ...RESULT, statistics: { ...STATS, padding: 812 } });
     hooks.mount();
     expect(textOf(await computed())).toContain("zeros left out: 812");

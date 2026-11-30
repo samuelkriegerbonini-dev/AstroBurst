@@ -31,7 +31,7 @@ fn cube() -> Cube {
 }
 
 fn config_for(input: &str, output_dir: &Path, rscript: &str, library: &str) -> SaguiConfig {
-    SaguiConfig { input_path: input.into(), output_dir: output_dir.to_string_lossy().into_owned(), rscript_path: rscript.into(), library_path: library.into(), n_regions: 2, starlet: false, starlet_scales: vec![1, 2], starlet_threshold: 2.5, dq_exclude_bits: 1, psf_target: "known".into(), mode: "ward".into(), knn_k: 2, sed_scaling: "median_centre".into() }
+    SaguiConfig { input_path: input.into(), output_dir: output_dir.to_string_lossy().into_owned(), rscript_path: rscript.into(), library_path: library.into(), n_regions: 2, starlet: false, starlet_scales: vec![1, 2], starlet_threshold: 2.5, dq_exclude_bits: 1, dq_exclude_by_table: BTreeMap::new(), psf_target: "known".into(), mode: "ward".into(), knn_k: 2, sed_scaling: "median_centre".into() }
 }
 
 fn delta(size: usize) -> Array2<f32> {
@@ -110,7 +110,7 @@ fn saved_bundle_from(csv: fn(&[Region]) -> String) -> tempfile::TempDir {
     fs::write(dir.path().join("regions.csv"), csv(&regions)).unwrap();
     let config = config_for("unavailable-original.fits", dir.path(), "unavailable-Rscript", "unavailable-library");
     fs::write(dir.path().join("config.json"), serde_json::to_vec(&config).unwrap()).unwrap();
-    let result = SaguiResult { run_id: "saved-fixture".into(), output_dir: "old-output".into(), labels_path: "old-labels".into(), mask_path: "old-mask".into(), table_path: "old-table".into(), manifest_path: "old-manifest".into(), width: 3, height: 2, unit: "Jy".into(), labels, labels_bin_path: String::new(), regions, warnings: vec![] };
+    let result = SaguiResult { run_id: "saved-fixture".into(), output_dir: "old-output".into(), labels_path: "old-labels".into(), mask_path: "old-mask".into(), table_path: "old-table".into(), manifest_path: "old-manifest".into(), width: 3, height: 2, unit: "Jy".into(), labels, labels_bin_path: String::new(), labels_width: 0, labels_height: 0, regions, warnings: vec![] };
     let progress = ProgressHandle::with_sink(std::sync::Arc::new(|_| {}), 1);
     let files = ["labels.fits", "support.fits", "regions.csv", "config.json", "labels.bin", "support.bin"].iter().map(|name| json!({ "path": name, "sha256": sha256(&dir.path().join(name), &progress).unwrap() })).collect::<Vec<_>>();
     fs::write(dir.path().join("manifest.json"), serde_json::to_vec(&json!({ "schema_version": 1, "status": "complete", "config": config, "result": result, "files": files })).unwrap()).unwrap();
@@ -228,6 +228,36 @@ fn a_manifest_without_the_label_array_restores_the_labels_from_the_verified_bina
     manifest["result"]["labels"] = json!([1, 1, 1, 2, 2, 2]);
     fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     assert_eq!(saved::load(path.to_str().unwrap()).unwrap().result.labels, [1, 1, 1, 2, 2, 2], "a 0.9 manifest with the label array still reopens");
+}
+
+#[test]
+fn sagui_label_map_the_result_sent_to_the_interface_names_the_size_of_labels_bin() {
+    let dir = saved_bundle();
+    let path = dir.path().join("manifest.json");
+    for keep_array in [false, true] {
+        let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        if !keep_array { manifest["result"].as_object_mut().unwrap().remove("labels"); }
+        fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let sent = serde_json::to_value(saved::load(path.to_str().unwrap()).unwrap()).unwrap();
+        assert_eq!((sent["result"]["labels_width"].as_u64(), sent["result"]["labels_height"].as_u64()), (Some(3), Some(2)), "{}", sent["result"]);
+        let bytes = fs::read(sent["result"]["labels_bin_path"].as_str().unwrap()).unwrap().len() as u64;
+        assert_eq!(bytes, 4 * sent["result"]["labels_width"].as_u64().unwrap() * sent["result"]["labels_height"].as_u64().unwrap());
+    }
+}
+
+#[test]
+fn sagui_external_cube_warning_is_kept_for_cubes_without_cube_prep_provenance() {
+    let external = "External cubes require aligned bands";
+    assert!(validate_cube(&cube()).unwrap().warnings.iter().any(|warning| warning.starts_with(external)));
+    let mut stacked = cube();
+    stacked.header.set("ABPROC", "stacked".into());
+    assert!(validate_cube(&stacked).unwrap().warnings.iter().any(|warning| warning.starts_with(external)), "another AstroBurst product is still an external cube");
+    for product in ["cube", "cube-edit", "psf-matched"] {
+        let mut prepared = cube();
+        prepared.header.set("ABPROC", product.into());
+        let warnings = validate_cube(&prepared).unwrap().warnings;
+        assert!(warnings.iter().all(|warning| !warning.starts_with(external)), "ABPROC={product}: {warnings:?}");
+    }
 }
 
 #[test]
@@ -593,6 +623,73 @@ fn dq_exclusion_report_counts_finite_pixels_per_plane_and_bit() {
     plain_cube.dq = None;
     assert!(dq_flag_counts(&plain_cube).is_empty());
     assert_eq!(dq_exclusion_report(&plain_cube, 1, &eligible(&plain_cube, 1)).0["planes"], json!([]));
+}
+
+fn hst_and_jwst_dq_cube() -> Cube {
+    let mut cube = cube();
+    cube.filters[0].dataset = "HST".into();
+    let dq = cube.dq.as_mut().unwrap();
+    dq.planes[0][(0, 0)] = 4096;
+    dq.planes[0][(0, 1)] = 1;
+    dq.planes[0][(1, 0)] = 4096 | 1;
+    dq.planes[1][(0, 1)] = 1;
+    dq.planes[1][(1, 1)] = 4;
+    cube
+}
+
+fn cube_prep_masks() -> BTreeMap<String, u32> {
+    BTreeMap::from([("hst".to_string(), 0x3FFF), ("jwst".to_string(), 1)])
+}
+
+#[test]
+fn sagui_dq_policy_masks_each_plane_with_the_mask_of_its_table() {
+    let cube = hst_and_jwst_dq_cube();
+    let by_table = cube_prep_masks();
+    assert_eq!(plane_masks(&cube, 1, &by_table), [16383, 1]);
+    assert_eq!(eligible_by_plane(&cube, &plane_masks(&cube, 1, &by_table)), [false, false, true, false, true, true]);
+    assert_eq!(eligible_by_plane(&cube, &plane_masks(&cube, 1, &BTreeMap::new())), [true, false, true, false, true, true]);
+    let (report, warnings) = dq_exclusion_report_by_table(&cube, 1, &by_table, &eligible_by_plane(&cube, &plane_masks(&cube, 1, &by_table)));
+    assert_eq!((report["excluded_pixels"].as_u64(), report["planes"][0]["removed_pixels"].as_u64(), report["planes"][0]["mask"].as_u64(), report["planes"][1]["removed_pixels"].as_u64(), report["planes"][1]["mask"].as_u64()), (Some(3), Some(3), Some(16383), Some(1), Some(1)), "{report}");
+    assert_eq!(report["bits_by_table"], json!({ "hst": 16383, "jwst": 1 }));
+    assert!(warnings[0].starts_with("F150W: DQ policy 0x00003fff removes 3 finite pixels") && warnings[0].contains("COSMIC_RAY 2") && warnings[0].contains("REED_SOLOMON 2"), "{warnings:?}");
+    let (default_report, default_warnings) = dq_exclusion_report_by_table(&cube, 1, &BTreeMap::new(), &eligible(&cube, 1));
+    assert_eq!((default_report.clone(), default_warnings), dq_exclusion_report(&cube, 1, &eligible(&cube, 1)));
+    assert!(default_report.get("bits_by_table").is_none() && default_report["planes"][0].get("mask").is_none(), "{default_report}");
+    let mut unnamed = cube.clone();
+    unnamed.filters[1].dataset = String::new();
+    assert_eq!(plane_masks(&unnamed, 1, &BTreeMap::from([("unknown".to_string(), 4)])), [1, 4]);
+}
+
+#[test]
+fn sagui_dq_flags_name_their_bits_and_count_what_the_mask_removes() {
+    let mut cube = hst_and_jwst_dq_cube();
+    cube.planes[1][(0, 2)] = f32::NAN;
+    cube.dq.as_mut().unwrap().planes[0][(0, 2)] = 4096;
+    let mut flags = dq_flag_counts(&cube);
+    assert_eq!(flags[0].flag_bits, BTreeMap::from([("COSMIC_RAY".to_string(), 4096), ("REED_SOLOMON".to_string(), 1)]));
+    assert_eq!(flags[1].flag_bits, BTreeMap::from([("DO_NOT_USE".to_string(), 1), ("JUMP_DET".to_string(), 4)]));
+    assert_eq!((flags[0].mask, flags[0].removed_by_mask, flags[1].mask, flags[1].removed_by_mask), (1, 2, 1, 1));
+    apply_dq_policy(&cube, &mut flags, &plane_masks(&cube, 1, &cube_prep_masks()));
+    assert_eq!((flags[0].mask, flags[0].removed_by_mask, flags[1].mask, flags[1].removed_by_mask), (16383, 3, 1, 1));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.fits");
+    crate::service::cubeprep::write_cube_file(path.to_str().unwrap(), &hst_and_jwst_dq_cube(), CubeLayout::Mef, "test").unwrap();
+    let inspected = inspect_input_with_policy(path.to_str().unwrap(), 1, &cube_prep_masks()).unwrap();
+    assert_eq!(inspected.dq_flags.iter().map(|plane| (plane.table, plane.mask, plane.removed_by_mask)).collect::<Vec<_>>(), [("hst", 16383, 3), ("jwst", 1, 1)]);
+    assert!(inspect_input_with_policy(path.to_str().unwrap(), 1, &BTreeMap::from([("spitzer".to_string(), 1)])).unwrap_err().to_string().contains("dq_exclude_by_table"));
+}
+
+#[test]
+fn sagui_dq_exclude_by_table_is_optional_checked_and_left_out_when_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = config_for("input.fits", dir.path(), "Rscript", "library");
+    let literal = serde_json::to_string(&config).unwrap();
+    assert!(!literal.contains("dq_exclude_by_table"), "{literal}");
+    let parsed: SaguiConfig = serde_json::from_str(&literal.replace("\"dq_exclude_bits\":1", "\"dq_exclude_bits\":1,\"dq_exclude_by_table\":{\"hst\":16383,\"jwst\":1}")).unwrap();
+    assert_eq!(parsed.dq_exclude_by_table, cube_prep_masks());
+    validate_config(&parsed, 100).unwrap();
+    config.dq_exclude_by_table.insert("spitzer".into(), 1);
+    assert!(validate_config(&config, 100).unwrap_err().to_string().contains("dq_exclude_by_table"));
 }
 
 #[test]
@@ -1010,6 +1107,7 @@ fn official_sagui_matches_direct_non_square_segmentation_and_regional_sed() {
     let file = File::open(&result.labels_path).unwrap();
     let header = extract_header_by_index(&file, 1).unwrap();
     assert_eq!((header.get_i64("NAXIS1"), header.get_i64("NAXIS2")), (Some(3), Some(2)));
+    assert_eq!((result.labels_width, result.labels_height, fs::read(&result.labels_bin_path).unwrap().len()), (3, 2, 4 * 3 * 2));
     assert!(same_grid(&cube().wcs().unwrap(), (2, 3), &header_wcs(&header).unwrap(), (2, 3)));
     assert!(!result.output_dir.starts_with(r"\\?\"));
     assert!(fs::read_to_string(&result.table_path).unwrap().starts_with("region,n_pixels,filter,pivot_um,flux,error,error_correlated_jy,unit\n"));

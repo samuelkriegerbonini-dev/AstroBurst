@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
+import type { StackCompanionPlanes } from "../../shared/types/stacking";
 import {
+  companionPlanesLine,
   displaysFileGrid,
   drizzleOutputName,
   drizzleViewOutput,
@@ -450,5 +452,54 @@ describe("parksWizardComposite", () => {
 
   it("does not park a composite the wizard has not finished building", () => {
     expect(parksWizardComposite({ ...onScreen, wizardCompositeReady: false })).toBe(false);
+  });
+});
+
+describe("companionPlanesLine", () => {
+  const planes = (over: Partial<StackCompanionPlanes> = {}): StackCompanionPlanes => ({
+    error_extension: "ERR",
+    weight_extension: "WHT",
+    weight_kind: "frames",
+    dq_frames: 4,
+    error_frames: 4,
+    weight_frames: 0,
+    excluded_pixels: 12,
+    ...over,
+  });
+
+  it("says nothing for frames without companion planes", () => {
+    expect(companionPlanesLine(null)).toBeNull();
+    expect(companionPlanesLine(undefined)).toBeNull();
+  });
+
+  it("names the extensions, what WHT counts, the pixels DQ left out and the frames with each plane", () => {
+    expect(companionPlanesLine(planes())).toBe(
+      "ERR and WHT extensions written (WHT: frames per pixel). 12 flagged pixels left out; DQ planes in 4 frames, error planes in 4, weight planes in 0.",
+    );
+  });
+
+  it("says when only WHT was written and points to the warnings", () => {
+    expect(companionPlanesLine(planes({ error_extension: null, weight_kind: "weights", error_frames: 2, excluded_pixels: 1 }))).toBe(
+      "WHT extension written (WHT: sum of frame weights), no ERR (see warnings). 1 flagged pixel left out; DQ planes in 4 frames, error planes in 2, weight planes in 0.",
+    );
+  });
+
+  it("says when neither extension was written", () => {
+    expect(companionPlanesLine(planes({ error_extension: null, weight_extension: null, weight_kind: "mixed", excluded_pixels: 1234567 }))).toBe(
+      "No ERR or WHT extension written (see warnings). 1,234,567 flagged pixels left out; DQ planes in 4 frames, error planes in 4, weight planes in 0.",
+    );
+  });
+
+  it("describes every weight kind of WHTTYPE", () => {
+    const kinds: [StackCompanionPlanes["weight_kind"], string][] = [
+      ["frames", "frames per pixel"],
+      ["weights", "sum of frame weights"],
+      ["ivar", "sum of inverse variances"],
+      ["weights_ivar", "sum of frame weight times inverse variance"],
+      ["overlap", "sum of drop overlap areas"],
+      ["overlap_ivar", "sum of drop overlap times inverse variance"],
+      ["mixed", "differs between channels"],
+    ];
+    for (const [kind, text] of kinds) expect(companionPlanesLine(planes({ weight_kind: kind }))).toContain(`(WHT: ${text})`);
   });
 });

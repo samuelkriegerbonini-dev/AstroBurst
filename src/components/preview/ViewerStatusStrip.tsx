@@ -101,18 +101,17 @@ function ViewerStatusStrip() {
       className="ab-viewer-status-strip text-[10px] font-mono text-zinc-500"
       role="group"
       aria-label="Pointer readout"
-      style={{ background: "rgba(5,5,16,0.6)", borderTop: "1px solid var(--ab-border)" }}
     >
       {parts ? (
         <>
           <span className="text-zinc-400" title={ZERO_BASED_PIXEL_TITLE}>{parts.position}</span>
-          <span style={{ color: "rgba(251,191,36,0.8)" }} title="Pixel value of the image being measured">{frameValuePending ? CUBE_FRAME_VALUE_PENDING : parts.value}</span>
+          <span style={{ color: "var(--ab-readout-value)" }} title="Pixel value of the image being measured">{frameValuePending ? CUBE_FRAME_VALUE_PENDING : parts.value}</span>
           {parts.wavelength && (
-            <span style={{ color: "rgba(167,139,250,0.85)" }} title="Wavelength at this pixel from the WAVELENGTH extension">
+            <span style={{ color: "var(--ab-readout-wavelength)" }} title="Wavelength at this pixel from the WAVELENGTH extension">
               {parts.wavelength}
             </span>
           )}
-          {parts.sky && <span style={{ color: "rgba(52,211,153,0.7)" }}>{parts.sky}</span>}
+          {parts.sky && <span className="ab-viewer-status-sky" style={{ color: "var(--ab-readout-sky)" }}>{parts.sky}</span>}
         </>
       ) : (
         <span className="text-zinc-600">{statusStripIdleText(readout, { hasWcs, spectral: hasWavelength })}</span>

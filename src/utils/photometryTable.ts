@@ -62,6 +62,7 @@ export const PHOTOMETRY_COLUMN_KEYS = [
   "limit_rule",
   "total_is_lower_limit",
   "total_limit_reason",
+  "masked_fraction",
 ] as const;
 
 export type PhotometryColumnKey = (typeof PHOTOMETRY_COLUMN_KEYS)[number];

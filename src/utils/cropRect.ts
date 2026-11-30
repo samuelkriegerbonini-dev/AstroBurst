@@ -1,3 +1,5 @@
+import type { RowOrder } from "./pixelMapping";
+
 export interface CropMargins {
   top: number;
   bottom: number;
@@ -200,6 +202,15 @@ export function rectFromMargins(margins: CropMargins, grid: GridSize): CropRect 
     x1: grid.width - margins.right,
     y1: grid.height - margins.bottom,
   };
+}
+
+export function marginsAsShown(margins: CropMargins, rowOrder: RowOrder): CropMargins {
+  return rowOrder === "top-down" ? margins : { ...margins, top: margins.bottom, bottom: margins.top };
+}
+
+export function marginEdgeAsShown(edge: MarginEdge, rowOrder: RowOrder): MarginEdge {
+  if (rowOrder === "top-down") return edge;
+  return edge === "top" ? "bottom" : edge === "bottom" ? "top" : edge;
 }
 
 export function marginsFromRect(rect: CropRect, grid: GridSize): CropMargins {

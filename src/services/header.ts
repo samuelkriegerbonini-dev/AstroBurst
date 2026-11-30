@@ -33,8 +33,13 @@ export interface FitsExtension {
   bands?: BandPlaneEntry[];
 }
 
-export function getFitsExtensions(path: string): Promise<{ extensions: FitsExtension[] }> {
-  return typedInvoke<{ extensions: FitsExtension[] }>("get_fits_extensions", { path });
+export interface FitsExtensionList {
+  extensions: FitsExtension[];
+  walk_warning?: string | null;
+}
+
+export function getFitsExtensions(path: string): Promise<FitsExtensionList> {
+  return typedInvoke<FitsExtensionList>("get_fits_extensions", { path });
 }
 
 export interface HduRawHeader {

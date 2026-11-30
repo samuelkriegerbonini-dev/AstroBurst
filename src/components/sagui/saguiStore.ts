@@ -1,14 +1,14 @@
 import { useSyncExternalStore } from "react";
 import { cancelSagui, cancelSaguiInstall, inspectSaguiInput, inspectSaguiRuntime, installSaguiRuntime, loadSaguiResult, onSaguiInstallProgress, onSaguiProgress, runSagui } from "../../services/sagui";
-import type { SaguiConfig, SaguiInputInfo, SaguiInstallation, SaguiProgress, SaguiResult, SaguiRuntimeInfo, SaguiSavedResult } from "../../shared/types/sagui";
+import type { SaguiConfig, SaguiDqPolicy, SaguiInputInfo, SaguiInstallation, SaguiProgress, SaguiResult, SaguiRuntimeInfo, SaguiSavedResult } from "../../shared/types/sagui";
 import type { CubePrepReport } from "../../shared/types/cubeprep";
 import { cubePrepError, cubePrepPsfTarget, joinProductPath } from "../cubeprep/cubePrepModel";
 import { FITS_INPUT } from "../cubeprep/cubePrepInspect";
-import { recommendedDqMask, runtimeIssuesText } from "./saguiPanelModel";
+import { CUBE_PREP_TABLE_MASKS, cubePrepTableMasks, recommendedDqMask, runtimeIssuesText } from "./saguiPanelModel";
 
 export interface SaguiApi {
   load(manifestPath: string): Promise<SaguiSavedResult>;
-  inspectInput(path: string): Promise<SaguiInputInfo>;
+  inspectInput(path: string, policy?: SaguiDqPolicy): Promise<SaguiInputInfo>;
   inspectRuntime(rscriptPath: string, libraryPath: string): Promise<SaguiRuntimeInfo>;
   run(config: SaguiConfig, runId: string): Promise<SaguiResult>;
   listen(runId: string, callback: (progress: SaguiProgress) => void): Promise<() => void>;
@@ -34,10 +34,16 @@ export interface SaguiState {
 
 const DEFAULT_CONFIG: SaguiConfig = { input_path: "", output_dir: "", rscript_path: "", library_path: "", n_regions: 20, starlet: true, starlet_scales: [1, 2, 3], starlet_threshold: 3, dq_exclude_bits: 1, psf_target: "", mode: "ward", knn_k: 40 };
 const NUMBER_KEYS = ["n_regions", "starlet_threshold", "dq_exclude_bits", "knn_k"] as const;
+const DQ_TABLES = Object.keys(CUBE_PREP_TABLE_MASKS);
+
+function dqPolicy(config: SaguiConfig): SaguiDqPolicy {
+  return { dq_exclude_bits: config.dq_exclude_bits, dq_exclude_by_table: config.dq_exclude_by_table };
+}
 
 function storedConfig(saved: Partial<SaguiConfig>): SaguiConfig {
   const config = { ...DEFAULT_CONFIG, ...saved };
   for (const key of NUMBER_KEYS) if (typeof config[key] !== "number" || !Number.isFinite(config[key])) config[key] = DEFAULT_CONFIG[key];
+  if (config.dq_exclude_by_table !== undefined && (typeof config.dq_exclude_by_table !== "object" || config.dq_exclude_by_table === null || Array.isArray(config.dq_exclude_by_table))) delete config.dq_exclude_by_table;
   if (!Array.isArray(config.starlet_scales) || !config.starlet_scales.every((scale) => typeof scale === "number" && Number.isFinite(scale))) config.starlet_scales = [...DEFAULT_CONFIG.starlet_scales];
   return config;
 }
@@ -66,6 +72,7 @@ export function saguiProblemList(config: SaguiConfig): { section: SaguiSection; 
   else if (!Number.isInteger(config.n_regions)) add("regions", "Number of regions must be a whole number.");
   else if (config.n_regions < 2) add("regions", "Choose at least two regions.");
   if (!Number.isInteger(config.dq_exclude_bits) || config.dq_exclude_bits < 0 || config.dq_exclude_bits > 0xffffffff) add("regions", "DQ bits must be an unsigned 32-bit integer.");
+  if (Object.entries(config.dq_exclude_by_table ?? {}).some(([table, mask]) => !DQ_TABLES.includes(table) || !Number.isInteger(mask) || mask < 0 || mask > 0xffffffff)) add("regions", "DQ masks per table must be unsigned 32-bit integers for the tables jwst, roman, hst or unknown.");
   if (!config.starlet_scales.length || config.starlet_scales.some((scale) => !Number.isInteger(scale) || scale < 1 || scale > 10)) add("regions", "Starlet scales must be integers from 1 to 10.");
   if (!Number.isFinite(config.starlet_threshold) || config.starlet_threshold <= 0) add("regions", "Starlet threshold must be positive.");
   if (!Number.isInteger(config.knn_k) || config.knn_k < 2 || config.knn_k > 4096) add("regions", "Sparse neighbours must be between 2 and 4096.");
@@ -92,7 +99,7 @@ export function createSaguiStore(api: SaguiApi = API, storage: SaguiStorage | nu
   const subscribers = new Set<() => void>();
   const patch = (change: Partial<SaguiState>) => { state = { ...state, ...change }; subscribers.forEach((listener) => listener()); };
   const check = async (candidate: SaguiConfig) => {
-    const [input, runtime] = await Promise.all([api.inspectInput(candidate.input_path), api.inspectRuntime(candidate.rscript_path, candidate.library_path)]);
+    const [input, runtime] = await Promise.all([api.inspectInput(candidate.input_path, dqPolicy(candidate)), api.inspectRuntime(candidate.rscript_path, candidate.library_path)]);
     return { input, runtime };
   };
   const inspect = async () => {
@@ -111,7 +118,7 @@ export function createSaguiStore(api: SaguiApi = API, storage: SaguiStorage | nu
     const key = ++revision;
     patch({ status: "checking", operation: null, error: null, input: null });
     try {
-      const input = await api.inspectInput(path);
+      const input = await api.inspectInput(path, dqPolicy(state.config));
       if (key === revision) patch({ input, status: "idle" });
     } catch (error) { if (key === revision) patch({ status: "error", error: cubePrepError(error) }); }
   };
@@ -144,10 +151,10 @@ export function createSaguiStore(api: SaguiApi = API, storage: SaguiStorage | nu
     const path = joinProductPath(report.output_dir, report.cube);
     patch({ status: "checking", operation: null, error: null });
     try {
-      const input = await api.inspectInput(path);
+      const input = await api.inspectInput(path, { dq_exclude_bits: state.config.dq_exclude_bits, dq_exclude_by_table: { ...CUBE_PREP_TABLE_MASKS } });
       if (key !== revision) return false;
       if (!isCurrent()) { patch({ status: "idle" }); return false; }
-      const config = { ...state.config, input_path: path, output_dir: state.config.output_dir || report.output_dir, psf_target: cubePrepPsfTarget(report, input.bands.map((band) => band.filter)), dq_exclude_bits: recommendedDqMask(input.dq_flags) ?? state.config.dq_exclude_bits };
+      const config = { ...state.config, input_path: path, output_dir: state.config.output_dir || report.output_dir, psf_target: cubePrepPsfTarget(report, input.bands.map((band) => band.filter)), dq_exclude_bits: recommendedDqMask(input.dq_flags) ?? state.config.dq_exclude_bits, dq_exclude_by_table: cubePrepTableMasks(input.dq_flags) ?? state.config.dq_exclude_by_table };
       patch({ config, input, status: "idle", installation: null, result: null, progress: null, outputDir: null });
       try { storage?.setItem("ab.sagui.v1", JSON.stringify(config)); } catch { return true; }
       return true;

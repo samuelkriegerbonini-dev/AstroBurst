@@ -6,10 +6,14 @@ const apiKeyMock = vi.hoisted(() =>
   vi.fn<() => Promise<{ stored: boolean; hint: string | null; service: string }>>(async () => ({ stored: false, hint: null, service: "astrometry" })),
 );
 
+const configMock = vi.hoisted(() =>
+  vi.fn<() => Promise<Record<string, unknown>>>(async () => ({ astrometry_api_url: "https://nova.astrometry.net", plate_solve_timeout_secs: 120, data_dir_override: null, mast_quota_gb: null, version: 1, warnings: [] })),
+);
+
 vi.mock("react", async (importOriginal) => (await import("../../test/hookRuntime")).reactWithFakeHooks(await importOriginal()));
 vi.mock("../../services/config", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../services/config")>()),
-  getConfig: async () => ({ astrometry_api_url: "https://nova.astrometry.net", plate_solve_timeout_secs: 120, data_dir_override: null, mast_quota_gb: null }),
+  getConfig: configMock,
   getApiKey: apiKeyMock,
   getOutputDirInfo: async () => ({ output_dir: "C:/out", total_size: 0, file_count: 0 }),
 }));
@@ -26,6 +30,7 @@ vi.mock("../../context/ComposeWizardContext", () => ({ useComposeWizardContext: 
 import { hooks } from "../../test/hookRuntime";
 import ConfigPanel, { ArchiveDownloadsFields, QUOTA_POSITIVE_ERROR, type ArchiveDownloadsFieldsProps } from "../ConfigPanel";
 import CatalogsSettings from "../CatalogsSettings";
+import SectionHeader from "../ui/SectionHeader";
 
 type AnyProps = Record<string, unknown> & { children?: ReactNode };
 
@@ -81,14 +86,18 @@ function blur(props: ArchiveDownloadsFieldsProps, id: string): void {
 function elementsInOrder(node: ReactNode): ReactElement<AnyProps>[] {
   if (Array.isArray(node)) return node.flatMap(elementsInOrder);
   if (!isValidElement<AnyProps>(node)) return [];
+  if (node.type === SectionHeader) return [node, ...elementsInOrder(node.props.actions as ReactNode)];
   return [node, ...elementsInOrder(node.props.children)];
 }
 
 function textOf(node: ReactNode): string {
   if (typeof node === "string" || typeof node === "number") return String(node);
   if (Array.isArray(node)) return node.map(textOf).join("");
+  if (isValidElement<AnyProps>(node) && node.type === SectionHeader) return `${String(node.props.title)}${textOf(node.props.actions as ReactNode)}`;
   return isValidElement<AnyProps>(node) ? textOf(node.props.children) : "";
 }
+
+const isSectionTitle = (el: ReactElement<AnyProps>) => el.type === SectionHeader;
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -104,7 +113,7 @@ describe("Settings panel", () => {
 
   it("lists the catalogues right after the Plate Solving section and before the archive downloads", async () => {
     const order = elementsInOrder(await renderedConfigPanel());
-    const plateSolving = order.findIndex((el) => el.type === "h4" && textOf(el).includes("Plate Solving"));
+    const plateSolving = order.findIndex((el) => isSectionTitle(el) && textOf(el).includes("Plate Solving"));
     const catalogs = order.findIndex((el) => el.type === CatalogsSettings);
     const archive = order.findIndex((el) => el.type === ArchiveDownloadsFields);
     expect(plateSolving).toBeGreaterThan(0);
@@ -123,6 +132,28 @@ describe("Settings panel", () => {
     const text = textOf(await renderedConfigPanel()).replace(/\s+/g, " ");
     expect(text).not.toContain("Required for plate solving");
     expect(text).toContain("Only for the optional astrometry.net fallback after an offline solve fails. Get one at nova.astrometry.net");
+  });
+
+  it("shows the settings warnings get_config sends, with the settings file version, before every section", async () => {
+    const warnings = [
+      "setting mast_quota_gb could not be read (invalid type: string \"ten\", expected f64); its default is used",
+      "setting future_setting is not known to this version and is ignored",
+    ];
+    configMock.mockResolvedValueOnce({ astrometry_api_url: "https://nova.astrometry.net", plate_solve_timeout_secs: 120, data_dir_override: null, mast_quota_gb: null, version: 1, warnings });
+    hooks.mount();
+    hooks.render(ConfigPanel, {});
+    await vi.waitFor(() => expect(textOf(hooks.render(ConfigPanel, {}) as ReactNode)).toContain(warnings[0]));
+    const order = elementsInOrder(hooks.render(ConfigPanel, {}) as ReactNode);
+    const notice = order.find((el) => el.props.role === "alert" && textOf(el).includes(warnings[1]));
+    expect(notice).toBeDefined();
+    expect(textOf(notice)).toContain("Settings file version 1");
+    const firstSection = order.findIndex(isSectionTitle);
+    expect(order.indexOf(notice as ReactElement<AnyProps>)).toBeLessThan(firstSection);
+  });
+
+  it("shows no settings notice when get_config sends no warning", async () => {
+    const order = elementsInOrder(await renderedConfigPanel());
+    expect(order.some((el) => textOf(el).includes("Settings file version"))).toBe(false);
   });
 });
 

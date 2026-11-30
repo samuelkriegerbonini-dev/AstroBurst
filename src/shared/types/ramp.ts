@@ -93,6 +93,7 @@ export interface QuickSlopeParams {
   min_groups_ols: number;
   ref_correction: RefCorrection;
   ref_window_rows: number | null;
+  gain_e_per_dn?: number | null;
 }
 
 export const DEFAULT_QUICK_SLOPE_PARAMS: QuickSlopeParams = {
@@ -102,7 +103,10 @@ export const DEFAULT_QUICK_SLOPE_PARAMS: QuickSlopeParams = {
   min_groups_ols: 4,
   ref_correction: "auto",
   ref_window_rows: 200,
+  gain_e_per_dn: null,
 };
+
+export type NoiseModel = "read_noise_only" | "read_and_photon";
 
 export interface FlagCounts {
   saturated: number;
@@ -129,6 +133,8 @@ export interface QuickSlopeResult {
   band_scales_dn: number[];
   counts: FlagCounts;
   rate_sibling: string | null;
+  noise_model?: NoiseModel;
+  noise_extname?: string;
   warnings: string[];
   elapsed_ms: number;
 }
@@ -155,6 +161,7 @@ export interface RampPixelFit {
   flagged_diffs: number[];
   amplifier: number | null;
   science_row: number | null;
+  noise_model?: NoiseModel;
 }
 
 export interface CompareBin {

@@ -87,16 +87,30 @@ describe("compose Stack step drizzle", () => {
     expect(kernelSelect(view())?.props.value).toBe("square");
     (scale?.props.onChange as (v: number) => void)(3.5);
     (labelled(view(), "Pixfrac")?.props.onChange as (v: number) => void)(0.5);
-    (kernelSelect(view())?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "lanczos3" } });
+    (kernelSelect(view())?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "gaussian" } });
     (stackButton(view())?.props.onClick as () => void)();
     await vi.waitFor(() => expect(vi.mocked(drizzleFrames)).toHaveBeenCalledTimes(1));
     const [paths, outputDir, options] = vi.mocked(drizzleFrames).mock.calls[0];
     expect(paths).toEqual(R);
     expect(outputDir).toBe("C:/out");
-    expect(options).toMatchObject({ scale: 3.5, pixfrac: 0.5, kernel: "lanczos3", align: true });
+    expect(options).toMatchObject({ scale: 3.5, pixfrac: 0.5, kernel: "gaussian", align: true });
     expect(stackProgressHolder()).toBe("compose");
     finish({ png_path: "C:/out/drizzle_r.png", fits_path: "C:/out/drizzle_r.fits", dimensions: [8, 8], elapsed_ms: 5, frame_count: 3 });
     await vi.waitFor(() => expect(stackProgressHolder()).toBeNull());
+  });
+
+  it("disables pixfrac for the Lanczos3 kernel, says it is not used, and sends the pixfrac 1 that Lanczos3 works with", async () => {
+    vi.mocked(drizzleFrames).mockResolvedValue({ png_path: "C:/out/drizzle_r.png", fits_path: "C:/out/drizzle_r.fits", dimensions: [8, 8], elapsed_ms: 5, frame_count: 3 });
+    const view = viewWithDrizzle();
+    (labelled(view(), "Pixfrac")?.props.onChange as (v: number) => void)(0.5);
+    (kernelSelect(view())?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "lanczos3" } });
+    expect(labelled(view(), "Pixfrac")?.props).toMatchObject({ value: 1, disabled: true, hint: "Not used by Lanczos3" });
+    (stackButton(view())?.props.onClick as () => void)();
+    await vi.waitFor(() => expect(vi.mocked(drizzleFrames)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(drizzleFrames).mock.calls[0][2]).toMatchObject({ pixfrac: 1, kernel: "lanczos3" });
+    await vi.waitFor(() => expect(stackProgressHolder()).toBeNull());
+    (kernelSelect(view())?.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "square" } });
+    expect(labelled(view(), "Pixfrac")?.props).toMatchObject({ value: 0.5, disabled: false, hint: undefined });
   });
 
   it("waits while Stacking › Drizzle RGB (mono) runs", () => {

@@ -132,13 +132,22 @@ pub fn run() {
             });
         })
         .setup(|app| {
+            let instance = app
+                .path()
+                .app_data_dir()
+                .ok()
+                .map(|data_dir| {
+                    let claim = cmd::output::lock_instance_at_launch(&data_dir);
+                    (data_dir, claim)
+                });
+            let holds_instance_lock = instance.as_ref().is_some_and(|(_, claim)| claim.holds_lock());
             if let Ok(log_dir) = app.path().app_log_dir() {
-                if let Err(error) = crate::infra::app_log::install(&log_dir) {
+                if let Err(error) = crate::infra::app_log::install(&log_dir, holds_instance_lock) {
                     eprintln!("the log file in {} could not be opened: {error:#}", log_dir.display());
                 }
             }
-            if let Ok(data_dir) = app.path().app_data_dir() {
-                if let Some(owner) = cmd::output::claim_output_at_launch(&data_dir) {
+            if let Some((data_dir, claim)) = instance {
+                if let Some(owner) = cmd::output::claim_output_at_launch(&data_dir, claim) {
                     app.manage(owner);
                 }
             }
@@ -326,6 +335,7 @@ pub fn run() {
             cmd::output::get_output_dir_info,
             cmd::output::cleanup_output_cmd,
             cmd::output::cleanup_history_cmd,
+            cmd::workspace::app_log_crash::previous_session_crash_cmd,
             cmd::ops::run_op_cmd,
             cmd::ops::history_get_cmd,
             cmd::ops::history_set_head_cmd,

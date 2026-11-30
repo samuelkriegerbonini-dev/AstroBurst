@@ -104,6 +104,8 @@ export interface HistoryNode {
   bytes: number;
   checkpoint: boolean;
   replayable?: boolean;
+  rebuilt_app?: string;
+  rebuilt_at?: string;
 }
 
 export interface FileFingerprint {
@@ -115,6 +117,7 @@ export interface FileFingerprint {
 export interface HistoryImage extends FileFingerprint {
   id: string;
   base?: FileFingerprint;
+  sha256?: string;
 }
 
 export interface HistoryDoc {
@@ -199,6 +202,7 @@ export interface RehydrateResult {
   head: string | null;
   node: NodeView | null;
   rebuilt: string[];
+  rebuilt_by_other_version?: string[];
 }
 
 export interface RunOpResult {
@@ -215,6 +219,7 @@ export interface RunOpResult {
   elapsed_ms: number;
   previewUrl?: string;
   modelPreviewUrl?: string;
+  rebuilt_by_other_version?: string[];
   [extra: string]: unknown;
 }
 

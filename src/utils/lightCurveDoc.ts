@@ -331,6 +331,6 @@ export function periodogramEntry(input: PeriodogramLogInput): MeasurementLogDraf
       frequency_step_per_day: result.frequency_step,
       baseline_days: result.baseline_days,
     },
-    notes: [...result.notes, "periods in days, frequencies in cycles per day"],
+    notes: [...result.notes, ...result.warnings.map((warning) => `warning: ${warning}`), "periods in days, frequencies in cycles per day"],
   };
 }

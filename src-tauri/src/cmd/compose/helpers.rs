@@ -9,11 +9,11 @@ use serde_json::json;
 use crate::core::imaging::sampling::{cell_range, preview_dims};
 use crate::core::imaging::stats::{compute_image_stats, is_valid_pixel};
 use crate::infra::cache::{ImageEntry, GLOBAL_IMAGE_CACHE};
-use crate::types::compose::{AlignMethod, WhiteBalance};
+use crate::types::compose::AlignMethod;
 use crate::types::constants::{
     ALIGN_METHOD_AFFINE, ALIGN_METHOD_PHASE,
-    DEFAULT_SCNR_AMOUNT, DEFAULT_WB_VALUE,
-    SCNR_METHOD_MAXIMUM, WB_MODE_MANUAL, WB_MODE_NONE,
+    DEFAULT_SCNR_AMOUNT,
+    SCNR_METHOD_MAXIMUM,
     COMPOSITE_KEY_R, COMPOSITE_KEY_G, COMPOSITE_KEY_B,
     COMPOSITE_ORIG_R, COMPOSITE_ORIG_G, COMPOSITE_ORIG_B,
     COMPOSITE_STRETCHED_R, COMPOSITE_STRETCHED_G, COMPOSITE_STRETCHED_B,
@@ -22,7 +22,6 @@ use crate::types::constants::{
     RES_SHADOW, RES_MIDTONE, RES_HIGHLIGHT,
 };
 use crate::types::image::{ImageStats, ScnrConfig, ScnrMethod, StfParams};
-use crate::types::stacking::DrizzleKernel;
 
 pub(crate) fn parse_scnr_config(
     enabled: Option<bool>,
@@ -44,23 +43,6 @@ pub(crate) fn parse_scnr_config(
     })
 }
 
-pub(crate) fn parse_wb(
-    mode: Option<&str>,
-    r: Option<f64>,
-    g: Option<f64>,
-    b: Option<f64>,
-) -> WhiteBalance {
-    match mode {
-        Some(WB_MODE_MANUAL) => WhiteBalance::Manual(
-            r.unwrap_or(DEFAULT_WB_VALUE),
-            g.unwrap_or(DEFAULT_WB_VALUE),
-            b.unwrap_or(DEFAULT_WB_VALUE),
-        ),
-        Some(WB_MODE_NONE) => WhiteBalance::None,
-        _ => WhiteBalance::Auto,
-    }
-}
-
 pub(crate) fn parse_align_method_checked(method: Option<&str>) -> anyhow::Result<AlignMethod> {
     let Some(name) = method else {
         return Ok(AlignMethod::default());
@@ -78,12 +60,6 @@ pub(crate) fn align_method_str(method: AlignMethod) -> &'static str {
     match method {
         AlignMethod::Affine => ALIGN_METHOD_AFFINE,
         AlignMethod::PhaseCorrelation => ALIGN_METHOD_PHASE,
-    }
-}
-pub(crate) fn parse_drizzle_kernel(kernel: Option<&str>) -> anyhow::Result<DrizzleKernel> {
-    match kernel {
-        Some(name) => DrizzleKernel::from_name(name).map_err(anyhow::Error::msg),
-        None => Ok(DrizzleKernel::Square),
     }
 }
 
@@ -790,58 +766,5 @@ mod tests {
         assert_eq!(parse_align_method_checked(Some(ALIGN_METHOD_PHASE)).unwrap(), AlignMethod::PhaseCorrelation);
         assert_eq!(parse_align_method_checked(Some(ALIGN_METHOD_AFFINE)).unwrap(), AlignMethod::Affine);
         assert_eq!(parse_align_method_checked(Some(" Affine ")).unwrap(), AlignMethod::Affine);
-    }
-
-    #[test]
-    fn drizzle_kernel_names_are_read_like_the_other_stacking_names() {
-        assert_eq!(parse_drizzle_kernel(Some(" Gaussian ")).unwrap(), DrizzleKernel::Gaussian);
-        assert_eq!(parse_drizzle_kernel(None).unwrap(), DrizzleKernel::Square);
-        for (name, kernel) in [
-            ("square", DrizzleKernel::Square),
-            ("gaussian", DrizzleKernel::Gaussian),
-            ("lanczos3", DrizzleKernel::Lanczos3),
-            ("LANCZOS", DrizzleKernel::Lanczos3),
-        ] {
-            assert_eq!(parse_drizzle_kernel(Some(name)).unwrap(), kernel, "{name}");
-            assert_eq!(DrizzleKernel::from_name(kernel.name()), Ok(kernel));
-        }
-        let err = parse_drizzle_kernel(Some("turbo")).expect_err("an unknown kernel ran as square");
-        assert_eq!(err.to_string(), "unknown kernel 'turbo' (supported: square, gaussian, lanczos3, lanczos)");
-    }
-}
-
-pub(crate) fn parse_rejection_method(
-    name: Option<&str>,
-) -> anyhow::Result<crate::types::stacking::RejectionMethod> {
-    match name {
-        Some(n) => crate::types::stacking::RejectionMethod::from_name(n).map_err(anyhow::Error::msg),
-        None => Ok(crate::types::stacking::RejectionMethod::default()),
-    }
-}
-
-pub(crate) fn parse_combine_method(
-    name: Option<&str>,
-) -> anyhow::Result<crate::types::stacking::CombineMethod> {
-    match name {
-        Some(n) => crate::types::stacking::CombineMethod::from_name(n).map_err(anyhow::Error::msg),
-        None => Ok(crate::types::stacking::CombineMethod::default()),
-    }
-}
-
-pub(crate) fn parse_normalization_method(
-    name: Option<&str>,
-) -> anyhow::Result<crate::types::stacking::NormalizationMethod> {
-    match name {
-        Some(n) => crate::types::stacking::NormalizationMethod::from_name(n).map_err(anyhow::Error::msg),
-        None => Ok(crate::types::stacking::NormalizationMethod::default()),
-    }
-}
-
-pub(crate) fn parse_rejection_normalization(
-    name: Option<&str>,
-) -> anyhow::Result<crate::types::stacking::RejectionNormalization> {
-    match name {
-        Some(n) => crate::types::stacking::RejectionNormalization::from_name(n).map_err(anyhow::Error::msg),
-        None => Ok(crate::types::stacking::RejectionNormalization::default()),
     }
 }

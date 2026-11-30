@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use anyhow::{bail, ensure, Context, Result};
 use crate::core::analysis::resolution::psf_noise_equivalent_area_px;
@@ -14,9 +14,11 @@ use crate::infra::wcs_source::header_wcs;
 use crate::service::cubeprep::{filter_registry, read_cube_file};
 use crate::types::header::HduHeader;
 use crate::types::image_ref::{ImageRef, PlaneSelector};
-use super::dq::dq_flag_counts;
+use super::dq::{apply_dq_policy, dq_flag_counts, plane_masks, valid_dq_table_keys, DQ_TABLE_KEY_ERROR};
 use super::memory::memory_estimate;
 use crate::service::sagui::types::{Band, InputInfo, NoiseCorrelation};
+
+const CUBE_PREP_PRODUCTS: [&str; 3] = ["cube", "cube-edit", "psf-matched"];
 
 fn unit_refusal(unit: &UnitInfo) -> Option<String> {
     let bunit = unit.bunit.clone().unwrap_or_default();
@@ -66,7 +68,10 @@ pub(in crate::service::sagui) fn validate_cube(cube: &Cube) -> Result<InputInfo>
         let psf_area_px = psf_fwhm_arcsec.zip(pixscale_arcsec).map(|(fwhm, scale)| psf_noise_equivalent_area_px(fwhm / scale));
         Ok(Band { filter: plane.filter.clone(), pivot_um, psf_fwhm_arcsec, pixscale_arcsec, psf_area_px })
     }).collect::<Result<Vec<_>>>()?;
-    let mut warnings = vec!["External cubes require aligned bands and a verified common PSF; a target name alone does not validate matching".to_string()];
+    let mut warnings = Vec::new();
+    if !card_text(&cube.header, "ABPROC").is_some_and(|product| CUBE_PREP_PRODUCTS.contains(&product.trim())) {
+        warnings.push("External cubes require aligned bands and a verified common PSF; a target name alone does not validate matching".to_string());
+    }
     if cube.err.is_none() { warnings.push("ERR is absent: regional uncertainties remain unknown".into()); }
     if cube.dq.is_none() { warnings.push("DQ is absent: only finite-value support can be checked".into()); }
     warnings.extend(zero_error_warnings(cube));
@@ -148,4 +153,11 @@ pub(in crate::service::sagui) fn load_input(path: &str) -> Result<(Cube, InputIn
 
 pub fn inspect_input(path: &str) -> Result<InputInfo> {
     Ok(load_input(path)?.1)
+}
+
+pub fn inspect_input_with_policy(path: &str, bits: u32, by_table: &BTreeMap<String, u32>) -> Result<InputInfo> {
+    ensure!(valid_dq_table_keys(by_table), "{DQ_TABLE_KEY_ERROR}");
+    let (cube, mut info, _) = load_input(path)?;
+    apply_dq_policy(&cube, &mut info.dq_flags, &plane_masks(&cube, bits, by_table));
+    Ok(info)
 }

@@ -62,8 +62,14 @@ const RES: PeriodogramSearch = {
   false_alarm_probability: 6.64610294915559e-14,
   fap_method: "baluev",
   notes: ["note a", "note b"],
+  warnings: [],
   elapsed_ms: 3,
 };
+
+const TREND_WARNING =
+  "the highest peak is at a period of 50.0000 d, longer than the 10.0000 d the series spans: it cannot be told from a trend and is not a measured period; remove the trend or set a longest period (a minimum frequency) inside the series";
+const SPARSE_GRID_WARNING =
+  "the capped frequency grid has 0.40 samples per peak (step 2.500000e-2 cycles per day, peak width 1.000000e-2, the inverse of the time span): a peak between two samples can be missed, and the best power and its false-alarm probability are underestimated; narrow the period range";
 
 const SEARCH = "Search period";
 
@@ -248,6 +254,40 @@ describe("PeriodogramSection", () => {
     tree = await searched(m, alias);
     expect(markedText(tree, "data-alias-warning")).toBe(periodogramAliasWarning(alias));
     expect(marked(tree, "data-alias-warning")[0].props.className).toBe("text-[9px] text-amber-400/90");
+  });
+
+  it("the warnings of the search are shown above the result, outside the folded notes", async () => {
+    const m = model();
+    const drawn = async (result: PeriodogramSearch): Promise<unknown> => {
+      backend.search.mockResolvedValueOnce(result);
+      click(searchButton(render(m)));
+      return vi.waitFor(() => {
+        const tree = render(m);
+        expect(plots(tree)).toHaveLength(1);
+        return tree;
+      });
+    };
+    const warned = await drawn({ ...RES, warnings: [SPARSE_GRID_WARNING, TREND_WARNING] });
+    const shown = marked(warned, "data-periodogram-warning");
+    expect(shown.map((e) => textOf(e.props.children))).toEqual([SPARSE_GRID_WARNING, TREND_WARNING]);
+    for (const warning of shown) {
+      expect(warning.type).toBe("div");
+      expect(warning.props.className).toBe("text-[9px] text-amber-400/90");
+    }
+    const elements = all(warned);
+    const firstWarning = elements.indexOf(shown[0]);
+    expect(firstWarning).toBeGreaterThan(-1);
+    expect(firstWarning).toBeLessThan(elements.findIndex((e) => e.type === ProfilePlot));
+    expect(firstWarning).toBeLessThan(elements.findIndex((e) => e.props["data-card"] === "period"));
+    const notes = marked(warned, "data-periodogram-notes")[0];
+    expect(marked(notes, "data-periodogram-warning")).toHaveLength(0);
+    expect(textOf(notes)).not.toContain("trend");
+    expect(elementsOf<Props>(notes).filter((e) => e.type === "li").map((e) => textOf(e.props.children))).toEqual(["note a", "note b"]);
+    expect(button(warned, "Fold at this period")).toBeDefined();
+
+    hooks.mount();
+    const clean = await drawn(RES);
+    expect(marked(clean, "data-periodogram-warning")).toHaveLength(0);
   });
 
   it("a period range is sent as a frequency range and a wrong range blocks the search", () => {

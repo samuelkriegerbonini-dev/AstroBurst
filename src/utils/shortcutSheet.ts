@@ -26,7 +26,7 @@ export function shortcutSheet(mac: boolean): readonly ShortcutGroup[] {
       id: "general",
       title: null,
       rows: [
-        { keys: `${mod}O`, desc: "Open FITS files" },
+        { keys: `${mod}O`, desc: "Open files" },
         { keys: `${mod}K`, desc: "Search everywhere" },
         { keys: "Shift Shift", desc: "Search everywhere" },
         { keys: `${mod}1 / ${mod}2`, desc: "Switch to Workspace / Archive" },

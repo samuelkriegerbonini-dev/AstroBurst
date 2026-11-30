@@ -657,6 +657,15 @@ describe("lineFitSpaxelRows", () => {
     expect(value(twoModeBelow, "Fit")).toContain("converged, below S/N threshold");
   });
 
+  it("reports a fit held at a bound (mask bit 256) as at a bound, not as below the S/N threshold", () => {
+    const pinned = spaxel({ mask: 256, ncomp: 1, converged: true, single: component({ snr: 30 }) });
+    expect(value(pinned, "Fit")).toContain("stopped at a bound of the centre or the width, not reported as fitted");
+    expect(value(pinned, "Fit")).not.toContain("below S/N threshold");
+    const floor = spaxel({ mask: 256 | 32, ncomp: 1, converged: false, single: null });
+    expect(value(floor, "Fit")).toContain("did not converge, width at the lower bound");
+    expect(value(spaxel({ mask: 1, ncomp: 1, converged: true }), "Fit")).not.toContain("bound");
+  });
+
   it("shows the raw ΔBIC next to the value the auto rule compares, ΔBIC / max(1, χ²_red)", () => {
     const s = spaxel({ delta_bic: 512.5, chi2_red: 1.089, mask: 65 });
     expect(value(s, "ΔBIC")).toBe("512.5 raw, 470.6 / max(1, χ²_red)");

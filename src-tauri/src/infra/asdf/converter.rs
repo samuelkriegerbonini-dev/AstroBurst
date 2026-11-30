@@ -1872,6 +1872,32 @@ mod tests {
         assert!(((inv - 3.593143551386226e-4) / 3.593143551386226e-4).abs() <= 1e-4, "inv_err_px {inv} vs gwcs 1.0.3 3.5931e-4");
     }
 
+    #[test]
+    fn a_second_header_request_of_a_file_reuses_its_sip_fit_instead_of_fitting_again() {
+        use crate::infra::asdf::asdf_bridge::{asdf_plane_header, ASDF_WCS_NOTE_CARD};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nircam_gwcs.asdf");
+        std::fs::write(&path, test_fixtures::nircam_gwcs_with_inline_data()).unwrap();
+        let entries_of_file = || {
+            WCS_CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(key, _)| key.0.path == path).count()
+        };
+
+        let first = asdf_plane_header(&path, None).unwrap();
+        assert_eq!(first.get("A_ORDER"), Some("5"), "the first header request did not fit TAN-SIP");
+        assert_eq!(entries_of_file(), 1, "the fit of the first header request was not kept");
+        let held = "held in the fit cache";
+        for (key, wcs) in WCS_CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter_mut() {
+            if key.0.path == path {
+                *wcs = AsdfWcs::None(Some(held.to_string()));
+            }
+        }
+
+        let second = asdf_plane_header(&path, None).unwrap();
+        assert_eq!(second.get(ASDF_WCS_NOTE_CARD), Some(held), "the second header request fitted the gWCS again");
+        assert_eq!(second.get("A_ORDER"), None);
+        assert_eq!(entries_of_file(), 1);
+    }
+
     const ROMAN_SIDECAR_WITH_TABULAR: &str = "roman:
   wcs_l2: !<tag:stsci.edu:gwcs/wcs-1.4.0>
     name: ''

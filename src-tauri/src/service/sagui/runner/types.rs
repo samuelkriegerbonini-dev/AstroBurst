@@ -18,6 +18,8 @@ pub struct SaguiConfig {
     pub starlet_scales: Vec<usize>,
     pub starlet_threshold: f64,
     pub dq_exclude_bits: u32,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dq_exclude_by_table: BTreeMap<String, u32>,
     pub psf_target: String,
     pub mode: String,
     pub knn_k: usize,
@@ -41,6 +43,9 @@ pub struct PlaneDqFlags {
     pub filter: String,
     pub table: &'static str,
     pub flagged_finite: BTreeMap<String, usize>,
+    pub flag_bits: BTreeMap<String, u32>,
+    pub mask: u32,
+    pub removed_by_mask: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -96,6 +101,10 @@ pub struct SaguiResult {
     pub labels: Vec<u32>,
     #[serde(default)]
     pub labels_bin_path: String,
+    #[serde(default)]
+    pub labels_width: usize,
+    #[serde(default)]
+    pub labels_height: usize,
     pub regions: Vec<Region>,
     pub warnings: Vec<String>,
 }

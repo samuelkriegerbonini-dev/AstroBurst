@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use tauri_plugin_fs::FsExt;
 use crate::infra::progress::ProgressHandle;
 use crate::service::sagui::{self, InputInfo, SaguiConfig, SaguiResult};
@@ -19,8 +20,8 @@ pub async fn load_sagui_result_cmd(app: tauri::AppHandle, manifest_path: String)
 }
 
 #[tauri::command]
-pub async fn inspect_sagui_input_cmd(path: String) -> Result<InputInfo, String> {
-    tokio::task::spawn_blocking(move || sagui::inspect_input(&path).map_err(|e| format!("{e:#}"))).await.map_err(|e| e.to_string())?
+pub async fn inspect_sagui_input_cmd(path: String, dq_exclude_bits: Option<u32>, dq_exclude_by_table: Option<BTreeMap<String, u32>>) -> Result<InputInfo, String> {
+    tokio::task::spawn_blocking(move || sagui::inspect_input_with_policy(&path, dq_exclude_bits.unwrap_or(sagui::SAGUI_DEFAULT_DQ_MASK), &dq_exclude_by_table.unwrap_or_default()).map_err(|e| format!("{e:#}"))).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

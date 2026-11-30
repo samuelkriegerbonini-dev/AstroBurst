@@ -8,6 +8,7 @@ import { useMeasurementSource } from "../../hooks/useAnalysisTarget";
 import { FOCUSABLE_SELECTOR, focusTrapTarget } from "../../utils/focusTrap";
 import { useToolHost } from "../../context/ToolHostContext";
 import { deepZoomAvailable } from "../../utils/analysisSections";
+import { DEFAULT_ROW_ORDER, type RowOrder } from "../../utils/pixelMapping";
 
 interface TileViewerPanelProps {
   filePath: string | null;
@@ -15,9 +16,10 @@ interface TileViewerPanelProps {
   rgbPath: string | null;
   imageWidth?: number;
   imageHeight?: number;
+  rowOrder?: RowOrder;
 }
 
-function TileViewerPanelInner({ filePath, composite, rgbPath, imageWidth, imageHeight }: TileViewerPanelProps) {
+function TileViewerPanelInner({ filePath, composite, rgbPath, imageWidth, imageHeight, rowOrder = DEFAULT_ROW_ORDER }: TileViewerPanelProps) {
   const source = useMeasurementSource(true);
   const [tileSize, setTileSize] = useState(256);
   const [isOpen, setIsOpen] = useState(false);
@@ -134,6 +136,7 @@ function TileViewerPanelInner({ filePath, composite, rgbPath, imageWidth, imageH
             rgbPath={rgbPath}
             imageWidth={imageWidth || 0}
             imageHeight={imageHeight || 0}
+            rowOrder={rowOrder}
             tileSize={tileSize}
             sourceLabel={source?.text ?? null}
             className="w-full h-full"

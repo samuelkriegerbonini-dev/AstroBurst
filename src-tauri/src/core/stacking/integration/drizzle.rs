@@ -12,6 +12,9 @@ use crate::core::stacking::combine::{
     check_percentile_window, comparison_terms, reject_and_combine_with, rejection_rescaling, stats_of_common_samples,
     KernelScratch, Sample, FRAME_STATS_MAX_SAMPLES,
 };
+use crate::core::stacking::planes::{
+    check_planes, cropped_plane, plan_planes, planes_in_use, typical_inverse_variance, without_excluded, FramePlanes,
+};
 use crate::core::stacking::{
     never_cancelled, no_stage, stop_if_cancelled, CancelCheck, StageCallback, STAGE_ALIGN, STAGE_DRIZZLE,
 };
@@ -19,7 +22,7 @@ use crate::types::error::AppError;
 use crate::types::header::HduHeader;
 use crate::types::stacking::{
     AlignmentMethod, DrizzleConfig, DrizzleKernel, DrizzleResult, FrameAlignment, RejectionMethod,
-    RejectionParams,
+    RejectionParams, WeightKind,
 };
 
 struct KeepMask {
@@ -135,8 +138,11 @@ impl KeepMask {
     #[inline]
     fn keeps(&self, frame: usize, iy: usize, ix: usize) -> bool {
         let (sx, sy) = self.shifts[frame];
-        let ry = iy as i64 - sy;
-        let rx = ix as i64 - sx;
+        self.keeps_reference_pixel(frame, iy as i64 - sy, ix as i64 - sx)
+    }
+
+    #[inline]
+    fn keeps_reference_pixel(&self, frame: usize, ry: i64, rx: i64) -> bool {
         if ry < 0 || rx < 0 || ry >= self.in_rows as i64 || rx >= self.in_cols as i64 {
             return true;
         }
@@ -170,6 +176,7 @@ fn scatter_frame(
     band_start: usize,
     band_end: usize,
     keep: Option<(&KeepMask, usize)>,
+    planes: Option<DropPlanes>,
 ) {
     let (in_rows, in_cols) = frame.dim();
     let src = frame.as_slice().expect("contiguous");
@@ -193,6 +200,10 @@ fn scatter_frame(
                     continue;
                 }
             }
+            let (input_weight, variance) = DropPlanes::of_pixel(planes, row_base + ix);
+            if !(input_weight > 0.0) {
+                continue;
+            }
 
             let cx = (ix as f64 + 0.5 + dx) * scale;
             let cy = (iy as f64 + 0.5 + dy) * scale;
@@ -214,21 +225,13 @@ fn scatter_frame(
                                 ox as f64, oy as f64, ox as f64 + 1.0, oy as f64 + 1.0,
                             )
                         }
-                        DrizzleKernel::Gaussian => {
-                            let dist2 = (ox as f64 + 0.5 - cx).powi(2)
-                                + (oy as f64 + 0.5 - cy).powi(2);
-                            (-dist2 / (2.0 * sigma * sigma)).exp()
-                        }
-                        DrizzleKernel::Lanczos3 => {
-                            let ddx = (ox as f64 + 0.5 - cx).abs() / scale;
-                            let ddy = (oy as f64 + 0.5 - cy).abs() / scale;
-                            lanczos3(ddx) * lanczos3(ddy)
-                        }
+                        DrizzleKernel::Gaussian => gaussian_weight(ox, oy, cx, cy, sigma),
+                        DrizzleKernel::Lanczos3 => lanczos3_weight(ox, oy, cx, cy, scale),
                     };
 
                     if w.abs() > 1e-4 {
                         let idx = (oy - band_start) * out_cols + ox;
-                        acc.push(idx, val, w);
+                        acc.push_with_variance(idx, val, w * input_weight, variance);
                     }
                 }
             }
@@ -236,9 +239,190 @@ fn scatter_frame(
     }
 }
 
+#[inline]
+fn gaussian_weight(ox: usize, oy: usize, cx: f64, cy: f64, sigma: f64) -> f64 {
+    let dist2 = (ox as f64 + 0.5 - cx).powi(2)
+        + (oy as f64 + 0.5 - cy).powi(2);
+    (-dist2 / (2.0 * sigma * sigma)).exp()
+}
+
+#[inline]
+fn lanczos3_weight(ox: usize, oy: usize, cx: f64, cy: f64, scale: f64) -> f64 {
+    let ddx = (ox as f64 + 0.5 - cx).abs() / scale;
+    let ddy = (oy as f64 + 0.5 - cy).abs() / scale;
+    lanczos3(ddx) * lanczos3(ddy)
+}
+
+type Corner = (f64, f64);
+
+const CLIPPED_DROP_CORNERS: usize = 8;
+
+fn clip_against(polygon: &[Corner], clipped: &mut [Corner; CLIPPED_DROP_CORNERS], inside: impl Fn(Corner) -> f64) -> usize {
+    let mut count = 0;
+    for (k, &point) in polygon.iter().enumerate() {
+        let following = polygon[(k + 1) % polygon.len()];
+        let (here, there) = (inside(point), inside(following));
+        if here >= 0.0 && count < CLIPPED_DROP_CORNERS {
+            clipped[count] = point;
+            count += 1;
+        }
+        if (here >= 0.0) != (there >= 0.0) && count < CLIPPED_DROP_CORNERS {
+            let t = here / (here - there);
+            clipped[count] = (point.0 + t * (following.0 - point.0), point.1 + t * (following.1 - point.1));
+            count += 1;
+        }
+    }
+    count
+}
+
+fn polygon_area(polygon: &[Corner]) -> f64 {
+    let mut twice = 0.0;
+    for (k, &(x0, y0)) in polygon.iter().enumerate() {
+        let (x1, y1) = polygon[(k + 1) % polygon.len()];
+        twice += x0 * y1 - x1 * y0;
+    }
+    twice.abs() * 0.5
+}
+
+fn drop_overlap(drop: &[Corner; 4], ox: usize, oy: usize) -> f64 {
+    let local = drop.map(|(x, y)| (x - ox as f64, y - oy as f64));
+    let mut first = [(0.0, 0.0); CLIPPED_DROP_CORNERS];
+    let mut second = [(0.0, 0.0); CLIPPED_DROP_CORNERS];
+    let count = clip_against(&local, &mut first, |corner| corner.0);
+    let count = clip_against(&first[..count], &mut second, |corner| 1.0 - corner.0);
+    let count = clip_against(&second[..count], &mut first, |corner| corner.1);
+    let count = clip_against(&first[..count], &mut second, |corner| 1.0 - corner.1);
+    polygon_area(&second[..count])
+}
+
+fn columns_within(per_column: f64, at_first_column: f64, lowest: f64, highest: f64) -> (f64, f64) {
+    if per_column.abs() < 1e-12 {
+        return if at_first_column >= lowest && at_first_column <= highest {
+            (f64::NEG_INFINITY, f64::INFINITY)
+        } else {
+            (f64::INFINITY, f64::NEG_INFINITY)
+        };
+    }
+    let (one, other) = ((lowest - at_first_column) / per_column, (highest - at_first_column) / per_column);
+    (one.min(other), one.max(other))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scatter_transformed_frame(
+    acc: &mut DrizzleAccumulator,
+    frame: &Array2<f32>,
+    to_reference: &affine::AffineTransform,
+    scale: f64,
+    pixfrac: f64,
+    kernel: DrizzleKernel,
+    out_rows: usize,
+    out_cols: usize,
+    band_start: usize,
+    band_end: usize,
+    keep: Option<(&KeepMask, usize)>,
+    planes: Option<DropPlanes>,
+) {
+    let (in_rows, in_cols) = frame.dim();
+    let src = frame.as_slice().expect("contiguous");
+
+    let (half, sigma, support) = drizzle_support(scale, pixfrac, kernel);
+    let (ux, uy) = (to_reference.a * half, to_reference.c * half);
+    let (vx, vy) = (to_reference.b * half, to_reference.d * half);
+    let (reach_x, reach_y) = match kernel {
+        DrizzleKernel::Square => (ux.abs() + vx.abs(), uy.abs() + vy.abs()),
+        DrizzleKernel::Gaussian | DrizzleKernel::Lanczos3 => (support, support),
+    };
+    let reference_x = ((-reach_x - 1.0) / scale - 0.5, (out_cols as f64 + reach_x + 1.0) / scale - 0.5);
+    let reference_y = ((band_start as f64 - reach_y - 1.0) / scale - 0.5, (band_end as f64 + reach_y + 1.0) / scale - 0.5);
+
+    for iy in 0..in_rows {
+        let row = iy as f64;
+        let by_x = columns_within(to_reference.a, to_reference.b * row + to_reference.tx, reference_x.0, reference_x.1);
+        let by_y = columns_within(to_reference.c, to_reference.d * row + to_reference.ty, reference_y.0, reference_y.1);
+        let (first, last) = (by_x.0.max(by_y.0), by_x.1.min(by_y.1));
+        if !(first <= last) {
+            continue;
+        }
+        let ix_lo = (first.floor() - 1.0).clamp(0.0, in_cols as f64) as usize;
+        let ix_hi = (last.ceil() + 2.0).clamp(0.0, in_cols as f64) as usize;
+        let row_base = iy * in_cols;
+        for ix in ix_lo..ix_hi {
+            let val = src[row_base + ix];
+            if !val.is_finite() {
+                continue;
+            }
+            let (rx, ry) = to_reference.map(ix as f64, row);
+            if let Some((mask, frame_index)) = keep {
+                if !mask.keeps_reference_pixel(frame_index, ry.round() as i64, rx.round() as i64) {
+                    continue;
+                }
+            }
+            let (input_weight, variance) = DropPlanes::of_pixel(planes, row_base + ix);
+            if !(input_weight > 0.0) {
+                continue;
+            }
+
+            let cx = (rx + 0.5) * scale;
+            let cy = (ry + 0.5) * scale;
+
+            let ox_min = clamp_index((cx - reach_x).floor() as i64, out_cols);
+            let ox_max = clamp_index((cx + reach_x).ceil() as i64, out_cols);
+            let oy_min = clamp_index((cy - reach_y).floor() as i64, out_rows).max(band_start);
+            let oy_max = clamp_index((cy + reach_y).ceil() as i64, out_rows).min(band_end - 1);
+            if oy_min > oy_max {
+                continue;
+            }
+            let drop = [
+                (cx - ux - vx, cy - uy - vy),
+                (cx + ux - vx, cy + uy - vy),
+                (cx + ux + vx, cy + uy + vy),
+                (cx - ux + vx, cy - uy + vy),
+            ];
+
+            for oy in oy_min..=oy_max {
+                for ox in ox_min..=ox_max {
+                    let w = match kernel {
+                        DrizzleKernel::Square => drop_overlap(&drop, ox, oy),
+                        DrizzleKernel::Gaussian => gaussian_weight(ox, oy, cx, cy, sigma),
+                        DrizzleKernel::Lanczos3 => lanczos3_weight(ox, oy, cx, cy, scale),
+                    };
+
+                    if w.abs() > 1e-4 {
+                        let idx = (oy - band_start) * out_cols + ox;
+                        acc.push_with_variance(idx, val, w * input_weight, variance);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DropPlanes<'a> {
+    sigma: Option<&'a [f32]>,
+    weight_unit: Option<f64>,
+}
+
+impl DropPlanes<'_> {
+    #[inline]
+    fn of_pixel(planes: Option<Self>, index: usize) -> (f64, f64) {
+        let Some(planes) = planes else {
+            return (1.0, 0.0);
+        };
+        let sigma = planes.sigma.map_or(f64::NAN, |sigma| sigma[index] as f64);
+        let variance = sigma * sigma;
+        match planes.weight_unit {
+            Some(unit) if variance.is_finite() && variance > 0.0 => (1.0 / (variance * unit), variance),
+            Some(_) => (0.0, variance),
+            None => (1.0, variance),
+        }
+    }
+}
+
 struct DrizzleAccumulator {
     vsum: Vec<f64>,
     wsum: Vec<f64>,
+    esum: Vec<f64>,
     out_cols: usize,
 }
 
@@ -248,14 +432,28 @@ impl DrizzleAccumulator {
         Self {
             vsum: vec![0.0; n],
             wsum: vec![0.0; n],
+            esum: Vec::new(),
             out_cols,
         }
+    }
+
+    fn with_variances(mut self) -> Self {
+        self.esum = vec![0.0; self.wsum.len()];
+        self
     }
 
     #[inline]
     fn push(&mut self, idx: usize, val: f32, w: f64) {
         self.vsum[idx] += val as f64 * w;
         self.wsum[idx] += w;
+    }
+
+    #[inline]
+    fn push_with_variance(&mut self, idx: usize, val: f32, w: f64, variance: f64) {
+        self.push(idx, val, w);
+        if let Some(sum) = self.esum.get_mut(idx) {
+            *sum += w * w * variance;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -271,17 +469,28 @@ impl DrizzleAccumulator {
         band_start: usize,
         band_end: usize,
         keep: Option<(&KeepMask, usize)>,
+        planes: Option<DropPlanes>,
     ) {
         let out_cols = self.out_cols;
         scatter_frame(
             self, frame, dx, dy, scale, pixfrac, kernel, full_out_rows, out_cols,
-            band_start, band_end, keep,
+            band_start, band_end, keep, planes,
         );
     }
 
     fn finalize_into(&self, img: &mut [f32]) {
         for ((&v, &w), out) in self.vsum.iter().zip(self.wsum.iter()).zip(img.iter_mut()) {
             *out = if w > 1e-6 { (v / w) as f32 } else { f32::NAN };
+        }
+    }
+
+    fn finalize_planes(&self, weight_unit: f64, error: &mut [f32], weight: &mut [f32]) {
+        for (k, &w) in self.wsum.iter().enumerate() {
+            let covered = w > 1e-6;
+            weight[k] = if covered { (w * weight_unit) as f32 } else { 0.0 };
+            if let Some(&variance) = self.esum.get(k) {
+                error[k] = if covered { (variance.sqrt() / w) as f32 } else { f32::NAN };
+            }
         }
     }
 }
@@ -393,10 +602,26 @@ fn drizzle_band_rows(out_rows: usize, threads: usize) -> usize {
         .clamp(64.min(max_rows), max_rows)
 }
 
+#[derive(Debug, Clone, Copy)]
 enum Placement {
     Shift(f64, f64),
-    Warped(Array2<f32>),
-    Excluded,
+    Transformed { to_frame: affine::AffineTransform, to_reference: affine::AffineTransform },
+}
+
+impl Placement {
+    fn of(to_frame: affine::AffineTransform) -> Option<Self> {
+        if to_frame.is_translation() && to_frame.tx.is_finite() && to_frame.ty.is_finite() {
+            return Some(Placement::Shift(to_frame.tx, to_frame.ty));
+        }
+        to_frame.inverse().map(|to_reference| Placement::Transformed { to_frame, to_reference })
+    }
+
+    fn whole_frame_offset(&self) -> (f64, f64) {
+        match *self {
+            Placement::Shift(dx, dy) => (dx, dy),
+            Placement::Transformed { .. } => (0.0, 0.0),
+        }
+    }
 }
 
 fn register_frame(
@@ -405,7 +630,7 @@ fn register_frame(
     method: AlignmentMethod,
     rows: usize,
     cols: usize,
-) -> (Placement, FrameAlignment) {
+) -> (Option<Placement>, FrameAlignment) {
     let registration = match method {
         AlignmentMethod::PhaseCorrelation => pair::register_shift_or_stars(reference, target, rows, cols),
         AlignmentMethod::Affine => pair::register_stars(reference, target),
@@ -429,14 +654,176 @@ fn register_frame(
                 transform: Some(affine::AffineTransform::translation(dx, dy).terms()),
                 ..FrameAlignment::unaligned()
             };
-            (Placement::Shift(dx, dy), record)
+            (Some(Placement::Shift(dx, dy)), record)
         }
-        pair::Registration::Warp(result) => {
-            let record = star_record(&result, true);
-            (Placement::Warped(affine::warp_image(target, &result.transform, rows, cols)), record)
-        }
-        pair::Registration::Failed(result) => (Placement::Excluded, star_record(&result, false)),
+        pair::Registration::Warp(result) => match Placement::of(result.transform) {
+            Some(placement) => (Some(placement), star_record(&result, true)),
+            None => {
+                let mut record = star_record(&result, false);
+                record.rejection = Some(format!(
+                    "the fitted transform cannot be inverted (determinant {:.3e})",
+                    result.transform.determinant()
+                ));
+                (None, record)
+            }
+        },
+        pair::Registration::Failed(result) => (None, star_record(&result, false)),
     }
+}
+
+struct PlacedPlanes<'a> {
+    sigmas: Vec<Option<&'a [f32]>>,
+    weight_unit: Option<f64>,
+    propagate: bool,
+}
+
+struct Drizzled {
+    image: Array2<f32>,
+    keep_mask: Option<KeepMask>,
+    error: Option<Array2<f32>>,
+    weight: Option<Array2<f32>>,
+}
+
+struct BandJob<'a> {
+    frames: &'a [&'a Array2<f32>],
+    placements: &'a [Placement],
+    planes: Option<&'a PlacedPlanes<'a>>,
+    keep_mask: Option<&'a KeepMask>,
+    scale: f64,
+    pixfrac: f64,
+    kernel: DrizzleKernel,
+    out_rows: usize,
+    out_cols: usize,
+    band_rows: usize,
+    cancelled: CancelCheck<'a>,
+}
+
+impl BandJob<'_> {
+    fn run(&self, band: usize, image: &mut [f32], error_and_weight: Option<(&mut [f32], &mut [f32])>) {
+        let band_start = band * self.band_rows;
+        let band_end = (band_start + self.band_rows).min(self.out_rows);
+        let mut accumulator = DrizzleAccumulator::new(band_end - band_start, self.out_cols);
+        if self.planes.is_some_and(|planes| planes.propagate) {
+            accumulator = accumulator.with_variances();
+        }
+        for (i, (&frame, placement)) in self.frames.iter().zip(self.placements).enumerate() {
+            if (self.cancelled)() {
+                return;
+            }
+            let keep = self.keep_mask.map(|mask| (mask, i));
+            let planes = self.planes.map(|planes| DropPlanes { sigma: planes.sigmas[i], weight_unit: planes.weight_unit });
+            match *placement {
+                Placement::Shift(dx, dy) => accumulator.drizzle_frame(
+                    frame, -dx, -dy, self.scale, self.pixfrac, self.kernel,
+                    self.out_rows, band_start, band_end, keep, planes,
+                ),
+                Placement::Transformed { to_reference, .. } => scatter_transformed_frame(
+                    &mut accumulator, frame, &to_reference, self.scale, self.pixfrac, self.kernel,
+                    self.out_rows, self.out_cols, band_start, band_end, keep, planes,
+                ),
+            }
+        }
+        accumulator.finalize_into(image);
+        if let Some((error, weight)) = error_and_weight {
+            let weight_unit = self.planes.and_then(|planes| planes.weight_unit).unwrap_or(1.0);
+            accumulator.finalize_planes(weight_unit, error, weight);
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn drizzle_placed(
+    frames: &[&Array2<f32>],
+    placements: &[Placement],
+    scale: f64,
+    pixfrac: f64,
+    kernel: DrizzleKernel,
+    rejection: Option<&RejectionParams>,
+    band_rows: usize,
+    cancelled: CancelCheck,
+) -> Result<(Array2<f32>, Option<KeepMask>)> {
+    let drizzled = drizzle_placed_with_planes(frames, placements, None, scale, pixfrac, kernel, rejection, band_rows, cancelled)?;
+    Ok((drizzled.image, drizzled.keep_mask))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drizzle_placed_with_planes(
+    frames: &[&Array2<f32>],
+    placements: &[Placement],
+    planes: Option<&PlacedPlanes>,
+    scale: f64,
+    pixfrac: f64,
+    kernel: DrizzleKernel,
+    rejection: Option<&RejectionParams>,
+    band_rows: usize,
+    cancelled: CancelCheck,
+) -> Result<Drizzled> {
+    let (in_rows, in_cols) = frames[0].dim();
+    let out_rows = (in_rows as f64 * scale).ceil() as usize;
+    let out_cols = (in_cols as f64 * scale).ceil() as usize;
+
+    let keep_mask = rejection.map(|params| {
+        let offsets: Vec<(f64, f64)> = placements.iter().map(Placement::whole_frame_offset).collect();
+        let on_the_reference_grid: Vec<Cow<Array2<f32>>> = frames
+            .iter()
+            .zip(placements)
+            .map(|(&frame, placement)| match placement {
+                Placement::Shift(..) => Cow::Borrowed(frame),
+                Placement::Transformed { to_frame, .. } => Cow::Owned(affine::warp_image(frame, to_frame, in_rows, in_cols)),
+            })
+            .collect();
+        KeepMask::build(&on_the_reference_grid, &offsets, in_rows, in_cols, params, cancelled)
+    });
+    stop_if_cancelled(cancelled)?;
+
+    let mut img_data = vec![0.0f32; out_rows * out_cols];
+    let (mut error_data, mut weight_data) = match planes {
+        Some(_) => (vec![f32::NAN; out_rows * out_cols], vec![0.0f32; out_rows * out_cols]),
+        None => (Vec::new(), Vec::new()),
+    };
+
+    let chunk = (band_rows * out_cols).max(1);
+    let job = BandJob {
+        frames,
+        placements,
+        planes,
+        keep_mask: keep_mask.as_ref(),
+        scale,
+        pixfrac,
+        kernel,
+        out_rows,
+        out_cols,
+        band_rows,
+        cancelled,
+    };
+    match planes {
+        Some(_) => img_data
+            .par_chunks_mut(chunk)
+            .zip(error_data.par_chunks_mut(chunk))
+            .zip(weight_data.par_chunks_mut(chunk))
+            .enumerate()
+            .for_each(|(band, ((image, error), weight))| job.run(band, image, Some((error, weight)))),
+        None => img_data
+            .par_chunks_mut(chunk)
+            .enumerate()
+            .for_each(|(band, image)| job.run(band, image, None)),
+    }
+    stop_if_cancelled(cancelled)?;
+
+    let image = Array2::from_shape_vec((out_rows, out_cols), img_data)
+        .context("Failed to reshape drizzle output")?;
+    let (error, weight) = match planes {
+        Some(planes) => (
+            planes
+                .propagate
+                .then(|| Array2::from_shape_vec((out_rows, out_cols), error_data).context("Failed to reshape the drizzle error plane"))
+                .transpose()?,
+            Some(Array2::from_shape_vec((out_rows, out_cols), weight_data).context("Failed to reshape the drizzle weight plane")?),
+        ),
+        None => (None, None),
+    };
+    Ok(Drizzled { image, keep_mask, error, weight })
 }
 
 pub fn drizzle_stack(
@@ -460,12 +847,23 @@ pub fn drizzle_stack_staged(
     cancelled: CancelCheck,
     on_stage: StageCallback,
 ) -> Result<DrizzleResult> {
+    drizzle_stack_with_planes(images, &[], config, cancelled, on_stage)
+}
+
+pub fn drizzle_stack_with_planes(
+    images: &[Array2<f32>],
+    planes: &[FramePlanes],
+    config: &DrizzleConfig,
+    cancelled: CancelCheck,
+    on_stage: StageCallback,
+) -> Result<DrizzleResult> {
     if images.is_empty() {
         bail!("No images to drizzle");
     }
     if images.len() < 2 {
         bail!("Drizzle requires at least 2 frames for sub-pixel reconstruction");
     }
+    check_planes(images, planes)?;
 
     let min_rows = images.iter().map(|img| img.dim().0).min().unwrap_or(0);
     let min_cols = images.iter().map(|img| img.dim().1).min().unwrap_or(0);
@@ -486,9 +884,20 @@ pub fn drizzle_stack_staged(
     let in_rows = min_rows;
     let in_cols = min_cols;
 
-    let images_ref: Vec<Cow<Array2<f32>>> = images
+    let mut excluded_pixels = 0u64;
+    let blanked: Vec<Cow<Array2<f32>>> = images
+        .iter()
+        .enumerate()
+        .map(|(i, image)| {
+            let (frame, count) = without_excluded(image, planes.get(i));
+            excluded_pixels += count;
+            frame
+        })
+        .collect();
+    let images_ref: Vec<Cow<Array2<f32>>> = blanked
         .iter()
         .map(|img| {
+            let img = img.as_ref();
             let (r, c) = img.dim();
             if r == in_rows && c == in_cols {
                 Cow::Borrowed(img)
@@ -507,10 +916,10 @@ pub fn drizzle_stack_staged(
     let reference: &Array2<f32> = images_ref[0].as_ref();
 
     let total = images_ref.len();
-    let mut offsets: Vec<(f64, f64)> = Vec::with_capacity(total);
-    offsets.push((0.0, 0.0));
-    let mut frames: Vec<Cow<Array2<f32>>> = Vec::with_capacity(total);
-    frames.push(Cow::Borrowed(reference));
+    let mut placements: Vec<Placement> = Vec::with_capacity(total);
+    placements.push(Placement::Shift(0.0, 0.0));
+    let mut frames: Vec<&Array2<f32>> = Vec::with_capacity(total);
+    frames.push(reference);
     let mut alignment: Vec<FrameAlignment> = Vec::with_capacity(total);
     alignment.push(FrameAlignment::reference());
     let mut members: Vec<usize> = vec![0];
@@ -527,7 +936,7 @@ pub fn drizzle_stack_staged(
 
     if config.align {
         let align_reference = pair::AlignReference::new(reference);
-        let registrations: Option<Vec<(Placement, FrameAlignment)>> = images_ref[1..]
+        let registrations: Option<Vec<(Option<Placement>, FrameAlignment)>> = images_ref[1..]
             .par_iter()
             .map(|target| {
                 (!cancelled()).then(|| {
@@ -543,9 +952,9 @@ pub fn drizzle_stack_staged(
         };
         for (i, (placement, record)) in registrations.into_iter().enumerate() {
             match placement {
-                Placement::Shift(dx, dy) => {
-                    offsets.push((dx, dy));
-                    frames.push(Cow::Borrowed(images_ref[1 + i].as_ref()));
+                Some(placement) => {
+                    placements.push(placement);
+                    frames.push(images_ref[1 + i].as_ref());
                     members.push(1 + i);
                     if let Some(reason) = record.rejection.as_deref() {
                         let message = format!(
@@ -560,24 +969,7 @@ pub fn drizzle_stack_staged(
                         warnings.push(message);
                     }
                 }
-                Placement::Warped(warped) => {
-                    offsets.push((0.0, 0.0));
-                    frames.push(Cow::Owned(warped));
-                    members.push(1 + i);
-                    if let Some(reason) = record.rejection.as_deref() {
-                        let message = format!(
-                            "Frame {} of {} was drizzled on a {} shift (confidence {:.2}) after its star match was refused: {}",
-                            i + 2,
-                            total,
-                            record.method,
-                            record.confidence.unwrap_or(0.0),
-                            reason
-                        );
-                        log::warn!("{}", message);
-                        warnings.push(message);
-                    }
-                }
-                Placement::Excluded => {
+                None => {
                     let message = format!(
                         "Frame {} of {} was left out of the drizzle: it could not be aligned to frame 1 ({}, confidence {:.2}){}",
                         i + 2,
@@ -594,8 +986,8 @@ pub fn drizzle_stack_staged(
         }
     } else {
         for (i, target) in images_ref[1..].iter().enumerate() {
-            offsets.push((0.0, 0.0));
-            frames.push(Cow::Borrowed(target.as_ref()));
+            placements.push(Placement::Shift(0.0, 0.0));
+            frames.push(target.as_ref());
             alignment.push(FrameAlignment::unaligned());
             members.push(1 + i);
         }
@@ -612,12 +1004,32 @@ pub fn drizzle_stack_staged(
     let band_rows = drizzle_band_rows(out_rows, rayon::current_num_threads());
     on_stage(STAGE_DRIZZLE);
 
-    let keep_mask = if config.rejection == RejectionMethod::None {
-        None
-    } else {
-        Some(KeepMask::build(&frames, &offsets, in_rows, in_cols, &params, cancelled))
+    let plan = planes_in_use(planes).then(|| plan_planes(planes, &members, total, None));
+    if let Some(plan) = &plan {
+        warnings.extend(plan.warnings.iter().cloned());
+    }
+    let sigmas: Vec<Option<Cow<Array2<f32>>>> = members
+        .iter()
+        .map(|&i| planes.get(i).and_then(|frame| frame.sigma.as_ref()).map(|sigma| cropped_plane(sigma, in_rows, in_cols)))
+        .collect();
+    let placed = plan.as_ref().map(|plan| {
+        let sigmas: Vec<Option<&[f32]>> =
+            sigmas.iter().map(|sigma| sigma.as_ref().map(|sigma| sigma.as_slice().expect("contiguous"))).collect();
+        let weight_unit = sigmas[0].filter(|_| plan.weighted).map(|sigma| typical_inverse_variance(sigma, 1.0));
+        PlacedPlanes { sigmas, weight_unit, propagate: plan.propagate }
+    });
+
+    let rejection = (config.rejection != RejectionMethod::None).then_some(&params);
+    let Drizzled { image, keep_mask, error, weight } = drizzle_placed_with_planes(
+        &frames, &placements, placed.as_ref(), scale, pixfrac, config.kernel, rejection, band_rows, cancelled,
+    )?;
+    let product_planes = match (plan, weight) {
+        (Some(plan), Some(weight)) => {
+            let weight_kind = if plan.weighted { WeightKind::OverlapInverseVariance } else { WeightKind::Overlap };
+            Some(plan.product(error, weight, weight_kind, excluded_pixels))
+        }
+        _ => None,
     };
-    stop_if_cancelled(cancelled)?;
     let rejected_pixels = keep_mask.as_ref().map_or(0, |mask| mask.rejected);
     if let Some(mask) = &keep_mask {
         match &mask.rescaling {
@@ -635,44 +1047,17 @@ pub fn drizzle_stack_staged(
         }
     }
 
-    let mut img_data = vec![0.0f32; out_rows * out_cols];
-
-    let chunk = (band_rows * out_cols).max(1);
-    img_data
-        .par_chunks_mut(chunk)
-        .enumerate()
-        .for_each(|(b, img_chunk)| {
-            let band_start = b * band_rows;
-            let band_end = (band_start + band_rows).min(out_rows);
-            let mut accumulator = DrizzleAccumulator::new(band_end - band_start, out_cols);
-            for (i, img) in frames.iter().enumerate() {
-                if cancelled() {
-                    return;
-                }
-                let (dx, dy) = offsets[i];
-                accumulator.drizzle_frame(
-                    img.as_ref(), -dx, -dy, scale, pixfrac, config.kernel,
-                    out_rows, band_start, band_end,
-                    keep_mask.as_ref().map(|mask| (mask, i)),
-                );
-            }
-            accumulator.finalize_into(img_chunk);
-        });
-    stop_if_cancelled(cancelled)?;
-
-    let image = Array2::from_shape_vec((out_rows, out_cols), img_data)
-        .context("Failed to reshape drizzle output")?;
-
     Ok(DrizzleResult {
         image,
         frame_count: frames.len(),
         output_scale: scale,
         input_dims: (in_rows, in_cols),
         output_dims: (out_rows, out_cols),
-        offsets,
+        offsets: placements.iter().map(Placement::whole_frame_offset).collect(),
         rejected_pixels,
         alignment,
         warnings,
+        planes: product_planes,
     })
 }
 
@@ -1344,5 +1729,577 @@ mod tests {
         let result = drizzle_stack(&blank, &cfg).unwrap();
         assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
         assert!(result.warnings[0].starts_with("Rejection normalization was skipped"), "{}", result.warnings[0]);
+    }
+
+    const DRIZZLE_ORACLE: &str = "scripts/oracle/drizzle_affine_oracle.py";
+    const DRIZZLE_ORACLE_TOOL: &str = "numpy 2.5.4, reproject 0.21.0";
+    const FIT_RADIUS: i64 = 8;
+    const FIT_FLOOR: f64 = 0.2;
+    const HALF_PIXEL_DITHERS: [(f64, f64); 4] = [(0.0, 0.0), (0.5, 0.0), (0.0, 0.5), (0.5, 0.5)];
+
+    fn drizzle_oracle() -> serde_json::Value {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stacking/drizzle_affine_golden.json");
+        let document: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(fixture).unwrap()).unwrap();
+        assert_eq!(document["generator"], DRIZZLE_ORACLE);
+        assert!(document["tool"].as_str().unwrap().starts_with(DRIZZLE_ORACLE_TOOL), "{}", document["tool"]);
+        document
+    }
+
+    fn numbers(value: &serde_json::Value) -> Vec<f64> {
+        value.as_array().unwrap().iter().map(|number| number.as_f64().unwrap()).collect()
+    }
+
+    fn oracle_transforms(case: &serde_json::Value) -> Vec<affine::AffineTransform> {
+        case["transforms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|terms| {
+                let t = numbers(terms);
+                affine::AffineTransform { a: t[0], b: t[1], tx: t[2], c: t[3], d: t[4], ty: t[5] }
+            })
+            .collect()
+    }
+
+    fn fwhm_per_sigma() -> f64 {
+        2.0 * (2.0 * std::f64::consts::LN_2).sqrt()
+    }
+
+    fn centre_sampled_stars(size: usize, stars: &[(f64, f64, f64)], to_frame: &affine::AffineTransform, fwhm: f64) -> Array2<f32> {
+        let sigma = fwhm / fwhm_per_sigma();
+        let mut frame = Array2::<f64>::zeros((size, size));
+        for &(x, y, flux) in stars {
+            let (fx, fy) = to_frame.map(x, y);
+            let amplitude = flux / (2.0 * std::f64::consts::PI * sigma * sigma);
+            for ((py, px), value) in frame.indexed_iter_mut() {
+                let r2 = (px as f64 - fx).powi(2) + (py as f64 - fy).powi(2);
+                *value += amplitude * (-r2 / (2.0 * sigma * sigma)).exp();
+            }
+        }
+        frame.mapv(|value| value as f32)
+    }
+
+    fn placed(frames: &[Array2<f32>], placements: &[Placement], scale: f64, pixfrac: f64, kernel: DrizzleKernel, band_rows: usize) -> Array2<f32> {
+        let borrowed: Vec<&Array2<f32>> = frames.iter().collect();
+        drizzle_placed(&borrowed, placements, scale, pixfrac, kernel, None, band_rows, &never_cancelled).unwrap().0
+    }
+
+    fn largest_difference(a: &Array2<f32>, b: &Array2<f32>) -> f32 {
+        assert_eq!(a.dim(), b.dim());
+        a.iter()
+            .zip(b.iter())
+            .map(|(&p, &q)| if p.is_nan() && q.is_nan() { 0.0 } else { (p - q).abs() })
+            .fold(0.0, |worst, gap| if gap > worst || gap.is_nan() { gap } else { worst })
+    }
+
+    fn turn_about_centre(size: usize, degrees: f64, shift: (f64, f64)) -> affine::AffineTransform {
+        let centre = (size as f64 - 1.0) * 0.5;
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        affine::AffineTransform {
+            a: cos,
+            b: -sin,
+            tx: centre - cos * centre + sin * centre + shift.0,
+            c: sin,
+            d: cos,
+            ty: centre - sin * centre - cos * centre + shift.1,
+        }
+    }
+
+    fn half_turn_about_centre(size: usize, shift: (f64, f64)) -> affine::AffineTransform {
+        let centre = (size as f64 - 1.0) * 0.5;
+        affine::AffineTransform { a: -1.0, b: 0.0, tx: 2.0 * centre + shift.0, c: 0.0, d: -1.0, ty: 2.0 * centre + shift.1 }
+    }
+
+    struct OracleRun {
+        name: String,
+        case: serde_json::Value,
+        stars: Vec<(f64, f64, f64)>,
+        frames: Vec<Array2<f32>>,
+        placements: Vec<Placement>,
+        scale: f64,
+        pixfrac: f64,
+        kernel: DrizzleKernel,
+        out: usize,
+    }
+
+    impl OracleRun {
+        fn of(name: &str) -> Self {
+            let document = drizzle_oracle();
+            let case = document["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|case| case["name"] == name)
+                .unwrap_or_else(|| panic!("{DRIZZLE_ORACLE} has no case {name}"))
+                .clone();
+            let size = case["size"].as_u64().unwrap() as usize;
+            let scale = case["scale"].as_f64().unwrap();
+            let stars: Vec<(f64, f64, f64)> = case["stars"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|star| {
+                    let s = numbers(star);
+                    (s[0], s[1], s[2])
+                })
+                .collect();
+            let transforms = oracle_transforms(&case);
+            let star_fwhm = case["star_fwhm"].as_f64().unwrap();
+            Self {
+                name: name.to_string(),
+                frames: transforms.iter().map(|to_frame| centre_sampled_stars(size, &stars, to_frame, star_fwhm)).collect(),
+                placements: transforms.iter().map(|&to_frame| Placement::of(to_frame).expect("an invertible transform")).collect(),
+                stars,
+                scale,
+                pixfrac: case["pixfrac"].as_f64().unwrap(),
+                kernel: DrizzleKernel::from_name(case["kernel"].as_str().unwrap()).unwrap(),
+                out: (size as f64 * scale).ceil() as usize,
+                case,
+            }
+        }
+
+        fn drizzle(&self, pixfrac: f64, band_rows: usize) -> Array2<f32> {
+            placed(&self.frames, &self.placements, self.scale, pixfrac, self.kernel, band_rows)
+        }
+
+        fn assert_every_pixel_matches(&self) -> Array2<f32> {
+            let expected = self.case["expected"].as_array().unwrap();
+            assert_eq!(expected.len(), self.out * self.out);
+            let ignored = ["largest_change_from_ignoring_overlaps_below_1e-4", "largest_change_from_ignoring_weights_below_1e-4"]
+                .iter()
+                .find_map(|key| self.case[*key].as_f64())
+                .unwrap();
+            let tolerance = 4.0 * ignored + 1e-5 * self.case["peak"].as_f64().unwrap();
+            for band_rows in [16, 5, self.out] {
+                let image = self.drizzle(self.pixfrac, band_rows);
+                assert_eq!(image.dim(), (self.out, self.out));
+                for ((oy, ox), &got) in image.indexed_iter() {
+                    match expected[oy * self.out + ox].as_f64() {
+                        Some(want) => assert!(
+                            (got as f64 - want).abs() <= tolerance,
+                            "{}, bands of {band_rows} rows: pixel ({oy}, {ox}) is {got}, {DRIZZLE_ORACLE} gives {want} (tolerance {tolerance})",
+                            self.name
+                        ),
+                        None => assert!(got.is_nan(), "{}: pixel ({oy}, {ox}) is {got} where no input pixel reaches", self.name),
+                    }
+                }
+            }
+            self.drizzle(self.pixfrac, self.out)
+        }
+    }
+
+    fn output_position(x: f64, y: f64, scale: f64) -> (f64, f64) {
+        ((x + 0.5) * scale - 0.5, (y + 0.5) * scale - 0.5)
+    }
+
+    fn star_window(image: &Array2<f32>, x: f64, y: f64) -> Vec<(f64, f64, f64)> {
+        let (rows, cols) = image.dim();
+        let (cx, cy) = (x.round() as i64, y.round() as i64);
+        let mut window = Vec::new();
+        for py in (cy - FIT_RADIUS).max(0)..(cy + FIT_RADIUS + 1).min(rows as i64) {
+            for px in (cx - FIT_RADIUS).max(0)..(cx + FIT_RADIUS + 1).min(cols as i64) {
+                let value = image[[py as usize, px as usize]] as f64;
+                if value.is_finite() {
+                    window.push(((px - cx) as f64, (py - cy) as f64, value));
+                }
+            }
+        }
+        window
+    }
+
+    fn solve_four(mut rows: [[f64; 5]; 4]) -> [f64; 4] {
+        for col in 0..4 {
+            let pivot = (col..4).max_by(|&p, &q| rows[p][col].abs().total_cmp(&rows[q][col].abs())).unwrap();
+            rows.swap(col, pivot);
+            for row in 0..4 {
+                if row != col {
+                    let factor = rows[row][col] / rows[col][col];
+                    for k in col..5 {
+                        rows[row][k] -= factor * rows[col][k];
+                    }
+                }
+            }
+        }
+        [rows[0][4] / rows[0][0], rows[1][4] / rows[1][1], rows[2][4] / rows[2][2], rows[3][4] / rows[3][3]]
+    }
+
+    struct FittedStar {
+        fwhm: f64,
+        flux: f64,
+    }
+
+    fn fitted_star(image: &Array2<f32>, x: f64, y: f64) -> FittedStar {
+        let window = star_window(image, x, y);
+        let peak = window.iter().map(|&(_, _, value)| value).fold(f64::NEG_INFINITY, f64::max);
+        let mut normal = [[0.0f64; 5]; 4];
+        for &(dx, dy, value) in window.iter().filter(|&&(_, _, value)| value > FIT_FLOOR * peak) {
+            let basis = [1.0, dx, dy, dx * dx + dy * dy];
+            let weight = value * value;
+            for (row, &left) in normal.iter_mut().zip(&basis) {
+                for (cell, &right) in row.iter_mut().zip(&basis) {
+                    *cell += weight * left * right;
+                }
+                row[4] += weight * left * value.ln();
+            }
+        }
+        let curvature = solve_four(normal)[3];
+        FittedStar {
+            fwhm: (-1.0 / (2.0 * curvature)).sqrt() * fwhm_per_sigma(),
+            flux: window.iter().map(|&(_, _, value)| value).sum(),
+        }
+    }
+
+    fn star_moments(image: &Array2<f32>, x: f64, y: f64) -> (f64, f64, f64) {
+        let window = star_window(image, x, y);
+        let flux: f64 = window.iter().map(|&(_, _, value)| value).sum();
+        let mean_x = window.iter().map(|&(dx, _, value)| dx * value).sum::<f64>() / flux;
+        let mean_y = window.iter().map(|&(_, dy, value)| dy * value).sum::<f64>() / flux;
+        let spread = window
+            .iter()
+            .map(|&(dx, dy, value)| ((dx - mean_x).powi(2) + (dy - mean_y).powi(2)) * value)
+            .sum::<f64>()
+            / flux;
+        (x.round() + mean_x, y.round() + mean_y, spread * 0.5)
+    }
+
+    fn mean_fitted_fwhm(image: &Array2<f32>, stars: &[(f64, f64, f64)], scale: f64) -> f64 {
+        stars
+            .iter()
+            .map(|&(x, y, _)| {
+                let (ox, oy) = output_position(x, y, scale);
+                fitted_star(image, ox, oy).fwhm
+            })
+            .sum::<f64>()
+            / stars.len() as f64
+    }
+
+    #[test]
+    fn drizzle_of_dithered_frames_with_small_rotations_matches_the_oracle() {
+        OracleRun::of("dithers_with_small_rotations").assert_every_pixel_matches();
+    }
+
+    #[test]
+    fn drizzle_of_a_half_turned_frame_matches_the_oracle() {
+        OracleRun::of("half_turn_pair").assert_every_pixel_matches();
+    }
+
+    #[test]
+    fn drizzle_with_pixfrac_one_matches_the_oracle_that_agrees_with_reproject_exact() {
+        let run = OracleRun::of("pixfrac_one_wide_rotations");
+        assert_eq!(run.pixfrac, 1.0);
+        assert!(run.case["reproject_exact_largest_value_gap_over_peak"].as_f64().unwrap() < 1e-6);
+        run.assert_every_pixel_matches();
+    }
+
+    #[test]
+    fn lanczos3_drizzle_of_transformed_frames_matches_the_oracle_and_ignores_pixfrac() {
+        let run = OracleRun::of("lanczos3_ignores_pixfrac");
+        assert_eq!((run.kernel, run.pixfrac), (DrizzleKernel::Lanczos3, 0.5));
+        let image = run.assert_every_pixel_matches();
+        assert_eq!(largest_difference(&image, &run.drizzle(1.0, run.out)), 0.0);
+    }
+
+    #[test]
+    fn transformed_drizzle_keeps_the_flux_and_the_fitted_width_of_every_star() {
+        for name in ["dithers_with_small_rotations", "half_turn_pair"] {
+            let run = OracleRun::of(name);
+            let image = run.drizzle(run.pixfrac, run.out);
+            let widths = numbers(&run.case["fitted_fwhm_output_px"]);
+            assert_eq!(widths.len(), run.stars.len());
+            for (&(x, y, flux), want) in run.stars.iter().zip(widths) {
+                let (ox, oy) = output_position(x, y, run.scale);
+                let star = fitted_star(&image, ox, oy);
+                assert!(
+                    (star.fwhm / want - 1.0).abs() < 0.005,
+                    "{name}: the star at ({x}, {y}) has a fitted FWHM of {} output px, {DRIZZLE_ORACLE} gives {want}",
+                    star.fwhm
+                );
+                let kept = star.flux / (run.scale * run.scale);
+                assert!((kept / flux - 1.0).abs() < 1e-3, "{name}: the star of flux {flux} at ({x}, {y}) came out with {kept}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_half_turned_frame_half_a_pixel_away_keeps_each_centroid_and_adds_a_quarter_pixel_of_variance() {
+        let run = OracleRun::of("half_turn_pair");
+        let image = run.drizzle(run.pixfrac, run.out);
+        let by_hand = (run.scale * 1.5 / fwhm_per_sigma()).powi(2) + 0.25;
+        assert!((run.case["analytic_variance_output_px2"].as_f64().unwrap() - by_hand).abs() < 1e-12);
+        for &(x, y, _) in &run.stars {
+            let (ox, oy) = output_position(x, y, run.scale);
+            let (mean_x, mean_y, variance) = star_moments(&image, ox, oy);
+            assert!(
+                (mean_x - ox).abs() < 0.01 && (mean_y - oy).abs() < 0.01,
+                "the star expected at ({ox}, {oy}) has its centroid at ({mean_x}, {mean_y})"
+            );
+            assert!((variance / by_hand - 1.0).abs() < 0.005, "the star at ({ox}, {oy}) has variance {variance}, by hand {by_hand}");
+        }
+    }
+
+    #[test]
+    fn transformed_drizzle_of_white_noise_has_the_noise_the_drop_weights_predict() {
+        let document = drizzle_oracle();
+        let cases = document["noise"].as_array().unwrap();
+        assert_eq!(cases.len(), 2);
+        assert_eq!(cases[0]["predicted_sigma_for_unit_noise"], 0.5);
+        let mut rng = SeededNoise(0xD1CE_5EED_0BAD_F00D);
+        for case in cases {
+            let size = case["size"].as_u64().unwrap() as usize;
+            let scale = case["scale"].as_f64().unwrap();
+            let margin = case["margin_output_px"].as_u64().unwrap() as usize;
+            let placements: Vec<Placement> = oracle_transforms(case)
+                .into_iter()
+                .map(|to_frame| Placement::of(to_frame).expect("an invertible transform"))
+                .collect();
+            let frames: Vec<Array2<f32>> = placements
+                .iter()
+                .map(|_| Array2::from_shape_fn((size, size), |_| rng.gaussian() as f32))
+                .collect();
+            let out = (size as f64 * scale).ceil() as usize;
+            let image = placed(&frames, &placements, scale, case["pixfrac"].as_f64().unwrap(), DrizzleKernel::Square, out);
+            let interior = image.slice(ndarray::s![margin..out - margin, margin..out - margin]);
+            let sigma = (interior.iter().map(|&value| (value as f64).powi(2)).sum::<f64>() / interior.len() as f64).sqrt();
+            let predicted = case["predicted_sigma_for_unit_noise"].as_f64().unwrap();
+            assert!(
+                (sigma / predicted - 1.0).abs() < 0.04,
+                "{}: unit noise drizzles to sigma {sigma}, the drop weights of {DRIZZLE_ORACLE} predict {predicted}",
+                case["name"]
+            );
+        }
+    }
+
+    fn scattered_stars(count: usize, size: usize) -> Vec<(f64, f64, f64)> {
+        let mut rng = SeededNoise(0x5EED_0F57_A125_0001);
+        let margin = 10.0;
+        let span = size as f64 - 1.0 - 2.0 * margin;
+        let mut stars: Vec<(f64, f64, f64)> = Vec::with_capacity(count);
+        for _ in 0..count * 2000 {
+            if stars.len() == count {
+                break;
+            }
+            let (x, y) = (margin + rng.unit() * span, margin + rng.unit() * span);
+            let flux = 4000.0 + rng.unit() * 6000.0;
+            if stars.iter().all(|&(sx, sy, _)| (sx - x).abs().max((sy - y).abs()) >= 9.0) {
+                stars.push((x, y, flux));
+            }
+        }
+        assert_eq!(stars.len(), count);
+        stars
+    }
+
+    fn star_view(stars: &[(f64, f64, f64)], size: usize, to_frame: &affine::AffineTransform) -> Array2<f32> {
+        use crate::core::synth::psf::{render_stars, GaussianPsf};
+        use crate::core::synth::star_field::Star;
+        let seen: Vec<Star> = stars
+            .iter()
+            .map(|&(x, y, flux)| {
+                let (fx, fy) = to_frame.map(x, y);
+                Star { x: fx, y: fy, z: 0.0, flux, temperature: 5800.0 }
+            })
+            .collect();
+        render_stars(&seen, &GaussianPsf::from_fwhm(1.5), size as u32, size as u32)
+    }
+
+    fn registered_by_stars(record: &FrameAlignment) -> bool {
+        record.included && (record.method == "affine" || record.method == "rigid")
+    }
+
+    #[test]
+    fn affine_drizzle_keeps_the_dither_resolution() {
+        let stars = scattered_stars(30, 96);
+        let frames: Vec<Array2<f32>> = HALF_PIXEL_DITHERS
+            .iter()
+            .map(|&(dx, dy)| star_view(&stars, 96, &affine::AffineTransform::translation(dx, dy)))
+            .collect();
+        let mut cfg = config(2.0);
+        cfg.pixfrac = 0.5;
+        cfg.align = true;
+        cfg.rejection = RejectionMethod::None;
+        let by_shift = drizzle_stack(&frames, &cfg).unwrap();
+        cfg.alignment_method = AlignmentMethod::Affine;
+        let by_stars = drizzle_stack(&frames, &cfg).unwrap();
+        assert!(by_stars.alignment[1..].iter().all(registered_by_stars), "{:?}", by_stars.alignment);
+
+        let known: Vec<Placement> = HALF_PIXEL_DITHERS.iter().map(|&(dx, dy)| Placement::Shift(dx, dy)).collect();
+        let on_known_dithers = placed(&frames, &known, 2.0, 0.5, DrizzleKernel::Square, 192);
+        let star_fwhm = mean_fitted_fwhm(&by_stars.image, &stars, 2.0);
+        let shift_fwhm = mean_fitted_fwhm(&by_shift.image, &stars, 2.0);
+        let known_fwhm = mean_fitted_fwhm(&on_known_dithers, &stars, 2.0);
+        assert!(
+            star_fwhm <= shift_fwhm * 1.02 && (star_fwhm / known_fwhm - 1.0).abs() <= 0.02,
+            "mean fitted FWHM in output px: {star_fwhm} registered by stars, {shift_fwhm} registered by {:?}, {known_fwhm} placed on the known dithers",
+            by_shift.alignment.iter().map(|record| record.method.as_str()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_frame_rotated_by_180_degrees_keeps_the_resolution_of_the_unrotated_pair() {
+        let stars = scattered_stars(30, 96);
+        let reference = star_view(&stars, 96, &affine::AffineTransform::identity());
+        let dithered = star_view(&stars, 96, &affine::AffineTransform::translation(0.5, 0.5));
+        let turned = star_view(&stars, 96, &half_turn_about_centre(96, (0.5, 0.5)));
+        let mut cfg = config(2.0);
+        cfg.pixfrac = 0.5;
+        cfg.align = true;
+        cfg.rejection = RejectionMethod::None;
+        assert_eq!(cfg.alignment_method, AlignmentMethod::PhaseCorrelation);
+        let unrotated = drizzle_stack(&[reference.clone(), dithered.clone()], &cfg).unwrap();
+        let rotated = drizzle_stack(&[reference.clone(), turned], &cfg).unwrap();
+        assert!(registered_by_stars(&rotated.alignment[1]), "{:?}", rotated.alignment[1]);
+
+        let known = [Placement::Shift(0.0, 0.0), Placement::Shift(0.5, 0.5)];
+        let on_known_dither = placed(&[reference, dithered], &known, 2.0, 0.5, DrizzleKernel::Square, 192);
+        let rotated_fwhm = mean_fitted_fwhm(&rotated.image, &stars, 2.0);
+        let unrotated_fwhm = mean_fitted_fwhm(&unrotated.image, &stars, 2.0);
+        let known_fwhm = mean_fitted_fwhm(&on_known_dither, &stars, 2.0);
+        assert!(
+            rotated_fwhm <= unrotated_fwhm * 1.02 && (rotated_fwhm / known_fwhm - 1.0).abs() <= 0.02,
+            "mean fitted FWHM in output px: {rotated_fwhm} with the second frame rotated by 180 degrees, {unrotated_fwhm} unrotated (registered by {}), {known_fwhm} placed on the known dither",
+            unrotated.alignment[1].method
+        );
+    }
+
+    #[test]
+    fn a_frame_the_star_method_registers_by_phase_correlation_is_drizzled_on_its_shift() {
+        let frames = vec![blob_frame(50.0), blob_frame(50.5)];
+        let mut cfg = config(2.0);
+        cfg.align = true;
+        cfg.rejection = RejectionMethod::None;
+        let by_shift = drizzle_stack(&frames, &cfg).unwrap();
+        cfg.alignment_method = AlignmentMethod::Affine;
+        let by_stars = drizzle_stack(&frames, &cfg).unwrap();
+        let record = &by_stars.alignment[1];
+        assert!(record.included && record.method == "phase_correlation", "{record:?}");
+        assert_eq!(by_shift.alignment[1].method, "phase_correlation");
+        let [a, b, tx, c, d, ty] = record.transform.expect("a registered frame records its placement");
+        assert_eq!((a, b, c, d), (1.0, 0.0, 0.0, 1.0));
+        let gap = largest_difference(&by_stars.image, &by_shift.image);
+        assert!(gap == 0.0, "the shift ({tx}, {ty}) found by both methods gave images that differ by up to {gap}");
+        assert_eq!(by_stars.offsets[1], (tx, ty));
+    }
+
+    #[test]
+    fn a_registered_translation_is_placed_as_a_shift_and_a_flat_transform_is_refused() {
+        let translation = Placement::of(affine::AffineTransform::translation(3.5, -2.0));
+        assert!(matches!(translation, Some(Placement::Shift(dx, dy)) if dx == 3.5 && dy == -2.0), "{translation:?}");
+        let flat = affine::AffineTransform { a: 1.0, b: 2.0, tx: 0.0, c: 2.0, d: 4.0, ty: 0.0 };
+        assert!(Placement::of(flat).is_none());
+        let half_turn = half_turn_about_centre(96, (0.5, 0.5));
+        match Placement::of(half_turn) {
+            Some(Placement::Transformed { to_frame, to_reference }) => {
+                assert_eq!(to_frame.terms(), half_turn.terms());
+                assert_eq!(to_reference.terms(), half_turn.terms());
+            }
+            other => panic!("a half turn was placed as {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_translation_placed_as_a_transform_drizzles_like_the_same_shift() {
+        let stars = [(9.3, 11.6, 5000.0), (20.7, 18.2, 8000.0)];
+        let (dx, dy) = (0.3, -1.7);
+        let frames = vec![
+            centre_sampled_stars(32, &stars, &affine::AffineTransform::identity(), 2.0),
+            centre_sampled_stars(32, &stars, &affine::AffineTransform::translation(dx, dy), 2.0),
+        ];
+        let as_transform = Placement::Transformed {
+            to_frame: affine::AffineTransform::translation(dx, dy),
+            to_reference: affine::AffineTransform::translation(-dx, -dy),
+        };
+        for (kernel, pixfrac) in [
+            (DrizzleKernel::Square, 0.7),
+            (DrizzleKernel::Square, 1.0),
+            (DrizzleKernel::Gaussian, 0.7),
+            (DrizzleKernel::Lanczos3, 1.0),
+        ] {
+            let shifted = placed(&frames, &[Placement::Shift(0.0, 0.0), Placement::Shift(dx, dy)], 2.0, pixfrac, kernel, 64);
+            let transformed = placed(&frames, &[Placement::Shift(0.0, 0.0), as_transform], 2.0, pixfrac, kernel, 64);
+            let gap = largest_difference(&shifted, &transformed);
+            assert!(gap <= 1e-3, "{kernel:?} at pixfrac {pixfrac}: the transform and the shift differ by up to {gap}");
+        }
+    }
+
+    #[test]
+    fn a_frame_identical_to_the_reference_drizzles_the_same_under_an_identity_transform() {
+        let stars = [(9.3, 11.6, 5000.0), (20.7, 18.2, 8000.0)];
+        let frame = centre_sampled_stars(32, &stars, &affine::AffineTransform::identity(), 2.0);
+        let frames = vec![frame.clone(), frame];
+        let unit = Placement::Transformed {
+            to_frame: affine::AffineTransform::identity(),
+            to_reference: affine::AffineTransform::identity(),
+        };
+        for (kernel, pixfrac) in [
+            (DrizzleKernel::Square, 0.7),
+            (DrizzleKernel::Square, 1.0),
+            (DrizzleKernel::Gaussian, 0.7),
+            (DrizzleKernel::Lanczos3, 0.5),
+        ] {
+            let unplaced = placed(&frames, &[Placement::Shift(0.0, 0.0), Placement::Shift(0.0, 0.0)], 2.0, pixfrac, kernel, 64);
+            let transformed = placed(&frames, &[Placement::Shift(0.0, 0.0), unit], 2.0, pixfrac, kernel, 64);
+            let gap = largest_difference(&unplaced, &transformed);
+            assert!(gap <= 1e-3, "{kernel:?} at pixfrac {pixfrac}: the identity transform moved the image by up to {gap}");
+        }
+    }
+
+    #[test]
+    fn uncovered_output_pixels_of_a_transformed_frame_are_nan_not_zero() {
+        let frames = vec![Array2::from_elem((16, 16), 5.0f32), Array2::from_elem((16, 16), 5.0f32)];
+        let turned = Placement::of(turn_about_centre(16, 20.0, (0.3, -0.2))).expect("a rotation");
+        let image = placed(&frames, &[Placement::Shift(0.0, 0.0), turned], 4.0, 0.1, DrizzleKernel::Square, 64);
+        let holes = image.iter().filter(|value| value.is_nan()).count();
+        assert!(holes > 0 && holes < image.len());
+        assert!(image.iter().all(|&value| value.is_nan() || (value - 5.0).abs() < 1e-4));
+    }
+
+    #[test]
+    fn a_cosmic_ray_in_a_transformed_frame_is_rejected() {
+        let mut frames: Vec<Array2<f32>> = (0..5).map(|_| Array2::from_elem((24, 24), 1.0f32)).collect();
+        frames[2][[8, 10]] = 10000.0;
+        let mut placements = vec![Placement::Shift(0.0, 0.0); 5];
+        placements[2] = Placement::of(half_turn_about_centre(24, (0.5, 0.5))).expect("a half turn");
+        let borrowed: Vec<&Array2<f32>> = frames.iter().collect();
+        let params = config(2.0).rejection_params();
+
+        let (image, mask) =
+            drizzle_placed(&borrowed, &placements, 2.0, 0.7, DrizzleKernel::Square, Some(&params), 48, &never_cancelled).unwrap();
+        assert!(mask.is_some_and(|mask| mask.rejected >= 1));
+        for oy in 29..35 {
+            for ox in 25..31 {
+                assert!((image[[oy, ox]] - 1.0).abs() < 1e-3, "pixel ({oy}, {ox}) = {} != 1.0", image[[oy, ox]]);
+            }
+        }
+
+        let (leaked, _) =
+            drizzle_placed(&borrowed, &placements, 2.0, 0.7, DrizzleKernel::Square, None, 48, &never_cancelled).unwrap();
+        assert!(leaked[[31, 27]] > 100.0, "ray missing without rejection: {}", leaked[[31, 27]]);
+    }
+
+    #[test]
+    fn the_overlap_of_a_turned_drop_with_an_output_pixel_is_the_clipped_area() {
+        let diamond = [(0.0, 1.0), (1.0, 0.0), (2.0, 1.0), (1.0, 2.0)];
+        for (ox, oy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            assert!((drop_overlap(&diamond, ox, oy) - 0.5).abs() < 1e-12, "pixel ({ox}, {oy}): {}", drop_overlap(&diamond, ox, oy));
+        }
+        assert!(drop_overlap(&diamond, 2, 2).abs() < 1e-12);
+        let clockwise = [(1.0, 2.0), (2.0, 1.0), (1.0, 0.0), (0.0, 1.0)];
+        assert!((drop_overlap(&clockwise, 0, 0) - 0.5).abs() < 1e-12);
+        let inside = [(3.25, 7.25), (3.75, 7.25), (3.75, 7.75), (3.25, 7.75)];
+        assert!((drop_overlap(&inside, 3, 7) - 0.25).abs() < 1e-12);
+        assert_eq!(drop_overlap(&inside, 4, 7), 0.0);
+        let covering = [(-1.0, -1.0), (3.0, -1.0), (3.0, 3.0), (-1.0, 3.0)];
+        assert!((drop_overlap(&covering, 1, 1) - 1.0).abs() < 1e-12);
+
+        let (sin, cos) = 30f64.to_radians().sin_cos();
+        let (ux, uy, vx, vy) = (0.7 * cos, 0.7 * sin, -0.7 * sin, 0.7 * cos);
+        let (cx, cy) = (5.3, 4.6);
+        let turned = [
+            (cx - ux - vx, cy - uy - vy),
+            (cx + ux - vx, cy + uy - vy),
+            (cx + ux + vx, cy + uy + vy),
+            (cx - ux + vx, cy - uy + vy),
+        ];
+        let total: f64 = (0..10).flat_map(|oy| (0..10).map(move |ox| drop_overlap(&turned, ox, oy))).sum();
+        assert!((total - 1.96).abs() < 1e-12, "a drop of side 1.4 spreads an area of {total}");
     }
 }

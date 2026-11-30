@@ -1,6 +1,6 @@
 import type { WcsCard, WcsInfo, WriteSolvedWcsResult } from "../shared/types/astrometry";
 import type { GaiaRefineDecision, GaiaRefineResult, SolveCredit } from "../services/astrometry";
-import { formatDuration, type SolveField } from "./plateSolveResult";
+import { catalogHostField, formatDuration, type SolveField } from "./plateSolveResult";
 import { formatSignificant } from "./formatSignificant";
 import { effectiveBinFiles, resolveChannelPath, spccInputs, type WizardState } from "./wizard";
 import { normalizeOutputPath } from "./processingChain";
@@ -102,6 +102,14 @@ export function creditedSolveTier(
   return refined === null || refined.wcs_kind === "solve" ? solve.catalog : null;
 }
 
+export function solveHistoryForWrite(
+  solve: { history?: readonly string[] | null } | null,
+  refined: GaiaRefineResult | null,
+): readonly string[] | null {
+  const lines = solve?.history ?? [];
+  return refined === null && lines.length > 0 ? lines : null;
+}
+
 export function gaiaRefineBlocker(hasWcs: boolean): string | null {
   return hasWcs ? null : NO_WCS_TO_REFINE;
 }
@@ -198,6 +206,7 @@ export function gaiaRefineFields(result: GaiaRefineResult): SolveField[] {
     ),
     result.representation ? { key: "refine-representation", label: "WCS update", value: result.representation } : null,
     { key: "refine-catalog", label: "Catalogue", value: `${result.catalog} (${result.catalog_source})` },
+    catalogHostField("refine-catalog-host", result.catalog_host),
   ];
   return entries.filter((entry): entry is SolveField => entry !== null);
 }
