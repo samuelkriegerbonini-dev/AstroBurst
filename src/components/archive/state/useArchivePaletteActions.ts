@@ -9,7 +9,7 @@ export interface ArchivePaletteInput {
   mode: AppMode;
   setMode: (mode: AppMode) => void;
   around: AroundTarget | null;
-  controller: Pick<ArchiveController, "searchAround" | "openRomanAccess" | "toggleView" | "clearCache">;
+  controller: Pick<ArchiveController, "searchAround" | "toggleView" | "clearCache">;
 }
 
 function archiveHint(): string {
@@ -32,15 +32,6 @@ export function buildArchivePaletteActions({ mode, setMode, around, controller }
       },
     });
   }
-  actions.push({
-    id: "mast-token",
-    label: "MAST token",
-    keywords: ["mast", "roman", "token", "key"],
-    run: () => {
-      setMode("archive");
-      controller.openRomanAccess();
-    },
-  });
   if (mode === "archive") {
     actions.push({ id: "mast-view", label: "Toggle gallery or table", hint: "V", keywords: ["mast", "gallery", "table", "view"], run: () => controller.toggleView() });
   }

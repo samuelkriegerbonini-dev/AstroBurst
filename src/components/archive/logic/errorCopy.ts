@@ -1,10 +1,10 @@
-import type { MastError, MastErrorCode, MastMissionId } from "../../../shared/types/mast";
+import type { MastError, MastErrorCode } from "../../../shared/types/mast";
 import { missionLabelOf } from "./missionLabels";
 import { formatBytes } from "./productView";
 import { elapsedText } from "./resultsView";
 
-export type ErrorSurface = "search" | "thumb" | "preview" | "list" | "products" | "token-save" | "token-check";
-export type ErrorPlacement = "blocking" | "banner" | "inline" | "item" | "roman" | "unavailable" | "silent";
+export type ErrorSurface = "search" | "thumb" | "preview" | "list" | "products";
+export type ErrorPlacement = "blocking" | "banner" | "inline" | "item" | "unavailable" | "silent";
 export type BannerKind = "network" | "timeout" | "server" | "rate-limited" | "decode" | "cache";
 export type SlotSurface = "thumb" | "preview" | "list";
 export type SlotTone = "server" | "transient" | "muted";
@@ -15,7 +15,6 @@ export interface ErrorContextInput {
   missionLabel?: string;
   now?: Date;
   rowPublic?: boolean;
-  tokenSaved?: boolean;
   levelSearch?: boolean;
 }
 
@@ -55,13 +54,6 @@ export interface PausedQueue {
 
 export const DETAIL_MAX_CHARS = 300;
 export const MISSING_FILE: MastError = { code: "mast_cache", message: "the cached image file is missing", context: {} };
-export const ROMAN_CONFIRMED_TEXT = "Roman access confirmed.";
-export const ROMAN_NO_ACCESS_TEXT =
-  "MAST accepted your token, but this account does not have Roman access yet. Access is granted by STScI (for example to programme PIs and the collaborators they add).";
-export const TOKEN_EXPIRY_TEXT = "Tokens expire after 10 days without use or 60 days after creation.";
-export const TOKEN_EXPIRED_TITLE = "Token on this computer: saved, no longer accepted by MAST";
-export const TOKEN_REJECTED_TEXT = "MAST did not accept this token (mistyped, expired or revoked). Nothing was saved.";
-export const TOKEN_CHECK_UNREACHABLE_TEXT = "MAST could not be reached to check Roman access.";
 export const THUMBS_GAVE_UP_TEXT = "MAST kept limiting requests, so thumbnails stay paused.";
 
 const DEFAULT_TIMEOUT_SEC: Record<ErrorSurface, number> = {
@@ -70,12 +62,9 @@ const DEFAULT_TIMEOUT_SEC: Record<ErrorSurface, number> = {
   preview: 120,
   list: 60,
   products: 120,
-  "token-save": 30,
-  "token-check": 30,
 };
 
 const DEFAULT_RETRY_AFTER_SEC = 10;
-const TOKEN_MISSIONS: readonly MastMissionId[] = ["roman", "roman_cgi"];
 
 const SHORT: Record<MastErrorCode, string> = {
   mast_network: "network",
@@ -91,7 +80,6 @@ const SHORT: Record<MastErrorCode, string> = {
   mast_too_large: "too large",
   mast_not_image: "not an image",
   mast_bad_input: "invalid",
-  mast_token_rejected: "token rejected",
   mast_cache: "cache",
   mast_size_mismatch: "size mismatch",
   mast_busy: "busy",
@@ -162,8 +150,8 @@ export function rateLimitText(kind: "thumbs" | "search", seconds: number, status
   return `MAST is limiting requests${http}. ${action} in ${Math.max(0, Math.ceil(seconds))} s.`;
 }
 
-export function tokenSaveFailureText(tokenSaved: boolean): string {
-  return tokenSaved ? "Token saved. MAST could not be reached to check Roman access." : "Could not reach MAST to check the token. Nothing was saved.";
+export function unauthorizedText(label: string, status: number | null): string {
+  return `MAST refused the ${label} request (HTTP ${status ?? 401}). The data may still be in its exclusive access period.`;
 }
 
 function unreachableTitle(err: MastError): string {
@@ -281,23 +269,8 @@ function itemLevel(kind: BannerKind, text: string, err: MastError): ErrorView {
   return { placement: "item", bannerKind: kind, text, short: SHORT[err.code] };
 }
 
-function tokenView(err: MastError, ctx: ErrorContextInput): ErrorView {
-  const short = SHORT[err.code];
-  if (err.code === "mast_cancelled") return { placement: "silent", text: "", short };
-  if (err.code === "mast_token_rejected") {
-    return ctx.surface === "token-save"
-      ? { placement: "roman", text: TOKEN_REJECTED_TEXT, short }
-      : { placement: "roman", title: TOKEN_EXPIRED_TITLE, text: TOKEN_EXPIRY_TEXT, short };
-  }
-  if (err.code === "mast_unauthorized") return { placement: "roman", text: ROMAN_NO_ACCESS_TEXT, short };
-  if (err.code === "mast_bad_input") return { placement: "roman", text: err.message, short };
-  const text = ctx.surface === "token-save" ? tokenSaveFailureText(ctx.tokenSaved ?? false) : TOKEN_CHECK_UNREACHABLE_TEXT;
-  return { placement: "roman", text, short };
-}
-
 export function errorView(err: MastError, ctx: ErrorContextInput): ErrorView {
   const { surface } = ctx;
-  if (surface === "token-save" || surface === "token-check") return tokenView(err, ctx);
   const short = SHORT[err.code];
   const isSearch = surface === "search";
   const rowPublic = ctx.rowPublic ?? true;
@@ -328,11 +301,10 @@ export function errorView(err: MastError, ctx: ErrorContextInput): ErrorView {
     }
     case "mast_bad_input":
       return isSearch ? { placement: "inline", text: err.message, short, field: inlineField(err.message) } : { placement: "item", text: err.message, short };
-    case "mast_unauthorized":
-      if (isSearch || (err.context.mission && TOKEN_MISSIONS.includes(err.context.mission))) return { placement: "roman", text: ROMAN_NO_ACCESS_TEXT, short: "token needed" };
-      return { placement: "item", text: noImageText(err, false), short: "exclusive access" };
-    case "mast_token_rejected":
-      return { placement: "roman", title: TOKEN_EXPIRED_TITLE, text: TOKEN_EXPIRY_TEXT, short };
+    case "mast_unauthorized": {
+      const text = unauthorizedText(missionName(err, ctx), err.context.status ?? null);
+      return isSearch ? { placement: "banner", bannerKind: "server", text, short } : { placement: "item", text, short };
+    }
     case "mast_no_image":
       if (isSearch) return level("server", noImageText(err, rowPublic));
       return { placement: "item", text: noImageText(err, rowPublic), short: rowPublic ? short : "exclusive access" };
@@ -442,8 +414,6 @@ function slotCopy(err: MastError, ctx: SlotContext): SlotCopy | null {
       return { tone: "muted", title: "Not served by MAST", meta: joined([c.mission ? missionLabelOf(c.mission) : null, slotOperation(err, ctx.surface)], " "), badge: "N/A", retry: false };
     case "mast_bad_input":
       return { tone: "muted", title: "Request not sent", meta: causeText(err), badge: "BAD", retry: false };
-    case "mast_token_rejected":
-      return { tone: "muted", title: "Token not accepted", meta: null, badge: "KEY", retry: false };
     case "mast_size_mismatch":
       return { tone: "server", title: "Size differs from the listing", meta: causeText(err), badge: "SIZE", retry: true };
     case "mast_busy":

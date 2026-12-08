@@ -9,7 +9,6 @@ import {
   effectiveView,
   largeEntry,
   resultsState,
-  romanPanelState,
   selectedRow,
   unavailableInfo,
   visibleBanner,
@@ -144,7 +143,7 @@ describe("search states", () => {
     expect(visibleBanner(same, 10)?.text).not.toContain("previous results");
   });
 
-  it("raises a server banner with the status when a mission without a token answers 401", () => {
+  it("raises a server banner with the status and the exclusive-access wording when MAST answers 401", () => {
     const s = run(
       searched(),
       { type: "searchStarted", generation: 2, text: "M17", kind: "name", name: "M17", query: null, at: 0 },
@@ -153,6 +152,8 @@ describe("search states", () => {
     const banner = visibleBanner(s, 10);
     expect(banner?.kind).toBe("server");
     expect(banner?.text).toContain("401");
+    expect(banner?.text).toContain("exclusive access period");
+    expect(banner?.text).not.toMatch(/token/i);
     expect(s.live.text).toContain("401");
   });
 
@@ -246,18 +247,16 @@ describe("views and selection", () => {
     expect(resultsState(s)).toBe("idle");
   });
 
-  it("locks Roman and marks undeployed missions unavailable", () => {
-    expect(resultsState(run(base(), { type: "missionSwitched", form: { ...base().form, mission: "roman", filters: {} }, generation: 1 }))).toBe("locked");
+  it("opens Roman like JWST and HST, and marks undeployed missions and Roman CGI unavailable", () => {
+    expect(resultsState(run(base(), { type: "missionSwitched", form: { ...base().form, mission: "roman", filters: {} }, generation: 1 }))).toBe("idle");
+    expect(resultsState(run(base(), { type: "missionSwitched", form: { ...base().form, mission: "roman_cgi", filters: {} }, generation: 1 }))).toBe("unavailable");
     expect(resultsState(run(base(), { type: "missionSwitched", form: { ...base().form, mission: "tess", filters: {} }, generation: 1 }))).toBe("unavailable");
   });
 
-  it("opens Roman results once access is confirmed", () => {
-    const s = run(
-      base(),
-      { type: "tokenStatus", status: { present: true, authorized: true } },
-      { type: "missionSwitched", form: { ...base().form, mission: "roman", filters: {} }, generation: 1 },
-    );
-    expect(resultsState(s)).toBe("idle");
+  it("locks a mission whose probe reports an authorized-only answer", () => {
+    const authorizedOnly = MISSIONS.map((m) => (m.id === "hst" ? { ...m, availability: "token" as const } : m));
+    const s = run(createInitialState(), { type: "missionsLoaded", missions: authorizedOnly }, { type: "missionSwitched", form: { ...base().form, mission: "hst", filters: {} }, generation: 1 });
+    expect(resultsState(s)).toBe("locked");
   });
 });
 
@@ -332,171 +331,40 @@ describe("Large view", () => {
   });
 });
 
-describe("Roman token panel", () => {
+describe("Roman search", () => {
+  const romanQuery: MastQuery = { ...QUERY, mission: "roman", filters: {} };
+  const id = "r0000101001001001001_0001_wfi01";
   const roman = (s: ArchiveState) => run(s, { type: "missionSwitched", form: { ...s.form, mission: "roman", filters: {} }, generation: s.generation + 1 });
 
-  it("shows none without a token", () => {
-    expect(romanPanelState(run(roman(base()), { type: "tokenStatus", status: { present: false, authorized: null } }))).toBe("none");
-  });
-
-  it("walks checking, then authorized, and announces it", () => {
-    let s = run(roman(base()), { type: "tokenCheckStarted", step: "info" });
-    expect(romanPanelState(s)).toBe("checking");
-    s = run(s, { type: "tokenStep", step: "auth" });
-    expect(s.token.step).toBe("auth");
-    s = run(s, { type: "tokenSaved", status: { present: true, authorized: true }, at: 5 });
-    expect(romanPanelState(s)).toBe("authorized");
-    expect(s.live.text).toBe("Roman access confirmed.");
-  });
-
-  it("shows not-authorized when MAST accepts the token without Roman access", () => {
-    const s = run(roman(base()), { type: "tokenCheckStarted", step: "info" }, { type: "tokenSaved", status: { present: true, authorized: false }, at: 5 });
-    expect(romanPanelState(s)).toBe("not-authorized");
-  });
-
-  it("shows rejected with nothing saved", () => {
-    const s = run(roman(base()), { type: "tokenCheckStarted", step: "info" }, {
-      type: "tokenSaveFailed",
-      error: { code: "mast_token_rejected", message: "anon", context: {} },
-      status: { present: false, authorized: null },
-    });
-    expect(romanPanelState(s)).toBe("rejected");
-    expect(s.token.message).toBe("MAST did not accept this token (mistyped, expired or revoked). Nothing was saved.");
-  });
-
-  it("shows unreachable with the right copy for /info and for the Roman check", () => {
-    const info = run(roman(base()), { type: "tokenCheckStarted", step: "info" }, { type: "tokenSaveFailed", error: netErr, status: { present: false, authorized: null } });
-    expect(romanPanelState(info)).toBe("unreachable");
-    expect(info.token.status).toEqual({ present: false, authorized: null });
-    expect(info.token.message).toBe("Could not reach MAST to check the token. Nothing was saved.");
-    const auth = run(roman(base()), { type: "tokenCheckStarted", step: "info" }, { type: "tokenSaveFailed", error: netErr, status: { present: true, authorized: null } });
-    expect(romanPanelState(auth)).toBe("unreachable");
-    expect(auth.token.message).toBe("Token saved. MAST could not be reached to check Roman access.");
-  });
-
-  it("shows expired after a rejected recheck or a Roman search answering token rejected", () => {
-    const authorized = run(roman(base()), { type: "tokenStatus", status: { present: true, authorized: true } });
-    const viaCheck = run(authorized, { type: "tokenCheckStarted", step: "info" }, { type: "tokenCheckFailed", error: { code: "mast_token_rejected", message: "", context: {} } });
-    expect(romanPanelState(viaCheck)).toBe("expired");
-    const viaSearch = run(
-      authorized,
-      { type: "searchStarted", generation: 9, text: "M16", kind: "coordinates", name: null, query: { ...QUERY, mission: "roman" }, at: 0 },
-      { type: "searchFailed", generation: 9, error: { code: "mast_token_rejected", message: "", context: {} }, at: 1 },
-    );
-    expect(romanPanelState(viaSearch)).toBe("expired");
-    expect(resultsState(viaSearch)).toBe("locked");
-  });
-
-  it("hides the selected row and its detail with the results when the Roman panel replaces them", () => {
-    const romanQuery: MastQuery = { ...QUERY, mission: "roman", filters: {} };
-    const id = "r0000101001001001001_0001_wfi01";
+  it("shows Roman results with no token state", () => {
     const shown = run(
-      roman(run(base(), { type: "tokenStatus", status: { present: true, authorized: true } })),
+      roman(base()),
       { type: "searchStarted", generation: 9, text: "M16", kind: "coordinates", name: null, query: romanQuery, at: 0 },
       { type: "pageLoaded", generation: 9, page: page([row(id, { instrument: "WFI" })], { mission: "roman" }) },
     );
     expect(resultsState(shown)).toBe("ready");
     expect(selectedRow(shown)?.datasetId).toBe(id);
     expect(detailShown(shown)).toBe(true);
-    const again = { type: "searchStarted", generation: 10, text: "M16", kind: "coordinates", name: null, query: romanQuery, at: 2 } as const;
-    const expired = run(shown, again, { type: "searchFailed", generation: 10, error: { code: "mast_token_rejected", message: "", context: {} }, at: 3 });
-    expect(resultsState(expired)).toBe("locked");
-    expect(romanPanelState(expired)).toBe("expired");
-    expect(selectedRow(expired)).toBeNull();
-    expect(detailShown(expired)).toBe(false);
-    const noAccess = run(shown, again, { type: "searchFailed", generation: 10, error: { code: "mast_unauthorized", message: "", context: { mission: "roman", status: 401 } }, at: 3 });
-    expect(resultsState(noAccess)).toBe("locked");
-    expect(selectedRow(noAccess)).toBeNull();
-    const back = run(expired, { type: "tokenChecked", status: { present: true, authorized: true }, at: 4 });
-    expect(resultsState(back)).toBe("ready");
-    expect(selectedRow(back)?.datasetId).toBe(id);
+    expect("token" in shown).toBe(false);
   });
 
-  it("marks Roman not authorized after a Roman 401", () => {
-    const s = run(
-      roman(run(base(), { type: "tokenStatus", status: { present: true, authorized: true } })),
-      { type: "searchStarted", generation: 9, text: "M16", kind: "coordinates", name: null, query: { ...QUERY, mission: "roman" }, at: 0 },
-      { type: "searchFailed", generation: 9, error: { code: "mast_unauthorized", message: "", context: { mission: "roman", status: 401 } }, at: 1 },
+  it("keeps the Roman results on screen when MAST refuses a later search, with the exclusive-access banner", () => {
+    const shown = run(
+      roman(base()),
+      { type: "searchStarted", generation: 9, text: "M16", kind: "coordinates", name: null, query: romanQuery, at: 0 },
+      { type: "pageLoaded", generation: 9, page: page([row(id, { instrument: "WFI" })], { mission: "roman" }) },
     );
-    expect(romanPanelState(s)).toBe("not-authorized");
-  });
-
-  it("goes back to none after Remove", () => {
-    const s = run(roman(base()), { type: "tokenStatus", status: { present: true, authorized: false } }, { type: "tokenCleared" });
-    expect(romanPanelState(s)).toBe("none");
-  });
-});
-
-describe("Roman token panel focus, replace and manage", () => {
-  const roman = (s: ArchiveState) => run(s, { type: "missionSwitched", form: { ...s.form, mission: "roman", filters: {} }, generation: s.generation + 1 });
-  const lastFocus = (s: ArchiveState) => s.token.focus?.target ?? null;
-
-  it("asks for focus on the outcome after a save or a check, and on the field after a rejected token", () => {
-    const saved = run(roman(base()), { type: "tokenCheckStarted", step: "info" }, { type: "tokenSaved", status: { present: true, authorized: false }, at: 5 });
-    expect(lastFocus(saved)).toBe("outcome");
-    const rejected = run(roman(base()), { type: "tokenCheckStarted", step: "info" }, {
-      type: "tokenSaveFailed",
-      error: { code: "mast_token_rejected", message: "anon", context: {} },
-      status: { present: false, authorized: null },
-    });
-    expect(lastFocus(rejected)).toBe("field");
-    const badFormat = run(roman(base()), {
-      type: "tokenSaveFailed",
-      error: { code: "mast_bad_input", message: "This is too short for a MAST token (at least 16 characters).", context: {} },
-      status: { present: false, authorized: null },
-    });
-    expect(romanPanelState(badFormat)).toBe("rejected");
-    expect(badFormat.token.message).toBe("This is too short for a MAST token (at least 16 characters).");
-    expect(lastFocus(badFormat)).toBe("field");
-    const checked = run(roman(base()), { type: "tokenCheckStarted", step: "info" }, { type: "tokenChecked", status: { present: true, authorized: true }, at: 7 });
-    expect(romanPanelState(checked)).toBe("authorized");
-    expect(checked.token.checkedAt).toBe(7);
-    expect(checked.live.text).toBe("Roman access confirmed.");
-    expect(lastFocus(checked)).toBe("outcome");
-  });
-
-  it("clears a focus request once it is done, and only that one", () => {
-    const s = run(roman(base()), { type: "tokenSaved", status: { present: true, authorized: false }, at: 5 });
-    const seq = s.token.focus?.seq ?? -1;
-    expect(run(s, { type: "tokenFocusDone", seq: seq + 1 }).token.focus).not.toBeNull();
-    expect(run(s, { type: "tokenFocusDone", seq }).token.focus).toBeNull();
-  });
-
-  it("uses the saved flag when the controller knows which check failed", () => {
-    const replaced = run(roman(run(base(), { type: "tokenStatus", status: { present: true, authorized: true } })), { type: "tokenCheckStarted", step: "info" }, {
-      type: "tokenSaveFailed",
-      error: netErr,
-      status: { present: true, authorized: true },
-      saved: false,
-    });
-    expect(replaced.token.message).toBe("Could not reach MAST to check the token. Nothing was saved.");
-  });
-
-  it("opens and closes the replace form and the management view", () => {
-    let s = run(roman(base()), { type: "tokenStatus", status: { present: true, authorized: true } });
-    s = run(s, { type: "tokenPanel", open: true });
-    expect(s.token.expanded).toBe(true);
-    expect(lastFocus(s)).toBe("panel");
-    s = run(s, { type: "tokenReplace", open: true });
-    expect(s.token.replacing).toBe(true);
-    expect(lastFocus(s)).toBe("field");
-    s = run(s, { type: "tokenSaved", status: { present: true, authorized: true }, at: 9 });
-    expect(s.token.replacing).toBe(false);
-    s = run(s, { type: "tokenPanel", open: false });
-    expect(s.token.expanded).toBe(false);
-    expect(lastFocus(s)).toBe("outcome");
-  });
-
-  it("forgets the panel layout and pending focus when another mission is chosen", () => {
-    let s = run(roman(base()), { type: "tokenStatus", status: { present: true, authorized: true } }, { type: "tokenPanel", open: true }, { type: "tokenReplace", open: true });
-    s = run(s, { type: "missionSwitched", form: { ...s.form, mission: "jwst", filters: {} }, generation: s.generation + 1 });
-    expect(s.token).toMatchObject({ expanded: false, replacing: false, focus: null, status: { present: true, authorized: true } });
-  });
-
-  it("announces a removed token and puts focus on the empty field", () => {
-    const s = run(roman(base()), { type: "tokenStatus", status: { present: true, authorized: false } }, { type: "tokenCleared" });
-    expect(s.live.text).toBe("Token removed from this computer.");
-    expect(lastFocus(s)).toBe("field");
+    const refused = run(
+      shown,
+      { type: "searchStarted", generation: 10, text: "M17", kind: "coordinates", name: null, query: romanQuery, at: 2 },
+      { type: "searchFailed", generation: 10, error: { code: "mast_unauthorized", message: "", context: { mission: "roman", status: 401 } }, at: 3 },
+    );
+    expect(resultsState(refused)).toBe("ready");
+    expect(selectedRow(refused)?.datasetId).toBe(id);
+    const banner = visibleBanner(refused, 3);
+    expect(banner).toMatchObject({ kind: "server", retry: "search", previous: "M16" });
+    expect(banner?.text).toContain("MAST refused the Roman request (HTTP 401). The data may still be in its exclusive access period.");
+    expect(banner?.text).not.toMatch(/token/i);
   });
 });
 

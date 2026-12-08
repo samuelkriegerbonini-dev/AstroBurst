@@ -4,7 +4,7 @@ use crate::infra::mast::api::mission::Mission;
 use crate::infra::mast::api::roman::RomanDatasetProducts;
 use crate::infra::mast::client::MastClient;
 use crate::infra::mast::error::MastResult;
-use crate::infra::mast::models::{AuthCheck, DatasetIds, SearchParams};
+use crate::infra::mast::models::{DatasetIds, SearchParams};
 
 #[derive(Debug, Clone)]
 pub struct RomanSpectraApi {
@@ -26,10 +26,6 @@ impl RomanSpectraApi {
 
     pub async fn search(&self, params: &SearchParams) -> MastResult<RomanSpectraSearchResults> {
         self.endpoint.search(params).await
-    }
-
-    pub async fn auth_check(&self) -> MastResult<AuthCheck> {
-        self.endpoint.auth_check().await
     }
 
     pub async fn list_products(

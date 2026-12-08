@@ -128,7 +128,7 @@ describe("download confirmation", () => {
     expect(downloadsOffered({ capabilities: caps(false, true) })).toBe(true);
     expect(downloadsUnavailable({ id: "jwst", label: "JWST", capabilities: caps(true) })).toBeNull();
     expect(downloadsUnavailable({ id: "roman", label: "Roman", capabilities: caps(true, true) })).toBeNull();
-    expect(downloadsUnavailable({ id: "roman", label: "Roman", capabilities: caps(true, false), downloadsNote: "needs an authorized MAST token." })).toBe("Roman downloads are not offered: needs an authorized MAST token.");
+    expect(downloadsUnavailable({ id: "roman", label: "Roman", capabilities: caps(true, false), downloadsNote: "MAST serves no files for it yet." })).toBe("Roman downloads are not offered: MAST serves no files for it yet.");
     expect(downloadsUnavailable({ id: "tess", label: "TESS", capabilities: caps(false), note: null })).toBe("TESS downloads are not offered by AstroBurst yet.");
     const html = renderToStaticMarkup(
       createElement(DownloadBarView, {
@@ -136,14 +136,14 @@ describe("download confirmation", () => {
         bytes: 0,
         confirming: null,
         error: null,
-        unavailable: "Roman downloads are not offered: needs an authorized MAST token.",
+        unavailable: "Roman downloads are not offered: MAST serves no files for it yet.",
         onDownload: vi.fn(),
         onConfirm: vi.fn(),
         onCancel: vi.fn(),
       }),
     );
     expect(html).toContain('data-state="unavailable"');
-    expect(html).toContain("Roman downloads are not offered: needs an authorized MAST token.");
+    expect(html).toContain("Roman downloads are not offered: MAST serves no files for it yet.");
     expect(html).not.toContain("Download and open");
     expect(html).not.toContain("<button");
   });
@@ -494,7 +494,7 @@ describe("download requests", () => {
     const jwst = { id: "jwst", label: "JWST", capabilities: { ...caps, images: true } } as const;
     const classyMission = { id: "classy", label: "CLASSY", capabilities: caps } as const;
     const iue = { id: "iue", label: "IUE", capabilities: caps } as const;
-    const roman = { id: "roman", label: "Roman", capabilities: { ...caps, downloads: false }, downloadsNote: "needs an authorized MAST token" } as never;
+    const roman = { id: "roman", label: "Roman", capabilities: { ...caps, downloads: false }, downloadsNote: "MAST serves no files for it yet" } as never;
     const ceers = product({ mastUri: "mast:HLSP/ceers/nircam1/ceers_nircam1_f200w_v0.5_i2d.fits" });
     const classy = product({
       filename: "hlsp_classy_hst_cos_j0021+0052_multi_v1_coadded.fits",
@@ -506,11 +506,11 @@ describe("download requests", () => {
     expect(productDownloadRefusal(classy, classyMission)).toBeNull();
     expect(productDownloadRefusal(lwp, iue)).toBeNull();
     expect(productDownloadRefusal(product({ mastUri: "" }), jwst)).toBe(NO_URI_TEXT);
-    expect(productDownloadRefusal(product(), roman)).toBe("Roman downloads are not offered: needs an authorized MAST token.");
+    expect(productDownloadRefusal(product(), roman)).toBe("Roman downloads are not offered: MAST serves no files for it yet.");
     expect(listDownloadRefusal([lwp, lwp], iue)).toBeNull();
     expect(listDownloadRefusal([product({ mastUri: "" }), product({ mastUri: "" })], jwst)).toBe(NO_URI_TEXT);
     expect(listDownloadRefusal([], iue)).toBeNull();
-    expect(listDownloadRefusal([product()], roman)).toBe("Roman downloads are not offered: needs an authorized MAST token.");
+    expect(listDownloadRefusal([product()], roman)).toBe("Roman downloads are not offered: MAST serves no files for it yet.");
   });
 
   it("keeps the calibration versions when a stopped download is resumed or retried", () => {
@@ -564,9 +564,7 @@ describe("footer downloads pill", () => {
         total: 0,
         thumbs: 0,
         queued: 0,
-        romanUnlocked: false,
         processing: null,
-        onRoman: vi.fn(),
         downloads: { downloading: 2, queued: 1, done: 0, failed: 0, stopped: 0, total: 3 },
         drawerOpen: false,
         onDownloads,
@@ -578,7 +576,7 @@ describe("footer downloads pill", () => {
     expect(pill).toContain('data-queued="1"');
     expect(pill).toContain('aria-expanded="false"');
     expect(html).toContain("Downloads: 2 running, 1 queued");
-    const quiet = renderToStaticMarkup(createElement(FooterStatusView, { total: 0, thumbs: 0, queued: 0, romanUnlocked: false, processing: null, onRoman: vi.fn() }));
+    const quiet = renderToStaticMarkup(createElement(FooterStatusView, { total: 0, thumbs: 0, queued: 0, processing: null }));
     expect(quiet).not.toContain("mast-downloads-pill");
     expect(downloadsPillText({ downloading: 0, queued: 0, done: 3, failed: 0, stopped: 0, total: 3 })).toBe("Downloads: 3 done");
     expect(downloadsPillText({ downloading: 0, queued: 0, done: 1, failed: 2, stopped: 0, total: 3 })).toBe("Downloads: 2 failed");

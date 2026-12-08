@@ -7,7 +7,6 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::Semaphore;
 
 use crate::infra::mast::api::MissionEndpoint;
-use super::auth::{AuthSession, TokenStore};
 use super::cache::{
     DiskBudget, MemoryLru, IMAGE_CAP_BYTES, IMAGE_SET_ENTRIES, LIST_CAP_BYTES, LIST_TTL, PRODUCT_LIST_ENTRIES, SEARCH_CACHE_ENTRIES,
     SEARCH_CACHE_ROWS, SEARCH_CACHE_TTL,
@@ -18,10 +17,8 @@ use super::lookup::NameCache;
 use crate::infra::mast::ratelimit::RateLimiter;
 use super::registry::Registry;
 use super::settings::MastSettings;
-use crate::core::mast::errors::{unauthorized_without_token, OpKind};
-use crate::core::mast::types::{
-    MastAvailability, MastCmdError, MastErrorCode, MastImageSet, MastLevelClass, MastMissionId, MastProductList, MastRow, MastSearchPage,
-};
+use crate::core::mast::errors::OpKind;
+use crate::core::mast::types::{MastAvailability, MastCmdError, MastImageSet, MastLevelClass, MastMissionId, MastProductList, MastRow, MastSearchPage};
 
 pub const THUMBNAIL_PERMITS: usize = 4;
 pub const LIST_PERMITS: usize = 1;
@@ -60,9 +57,6 @@ pub struct ProbeResult {
 pub struct MastHub {
     settings: MastSettings,
     anon: MastClient,
-    auth: Mutex<AuthSession>,
-    auth_serial: tokio::sync::Mutex<()>,
-    token_store: Option<TokenStore>,
     cache_root: PathBuf,
     registry: Registry,
     limiter: RateLimiter,
@@ -90,17 +84,10 @@ impl fmt::Debug for MastHub {
         f.debug_struct("MastHub")
             .field("settings", &self.settings)
             .field("anon", &self.anon)
-            .field("has_token_client", &self.has_token_client())
-            .field("token_authorized", &self.auth_session().authorized())
-            .field("token_store", &self.token_store)
             .field("cache_root", &self.cache_root)
             .field("registry", &self.registry)
             .finish()
     }
-}
-
-pub fn needs_token(mission: MastMissionId) -> bool {
-    matches!(mission, MastMissionId::Roman | MastMissionId::RomanCgi)
 }
 
 fn guard<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -144,9 +131,6 @@ impl MastHub {
         Ok(Self {
             settings,
             anon,
-            auth: Mutex::new(AuthSession::default()),
-            auth_serial: tokio::sync::Mutex::new(()),
-            token_store: None,
             cache_root,
             registry: Registry::new(),
             limiter: RateLimiter::new(),
@@ -168,25 +152,6 @@ impl MastHub {
             image_budget: Arc::new(DiskBudget::new(IMAGE_CAP_BYTES)),
             list_budget: Arc::new(DiskBudget::new(LIST_CAP_BYTES)),
         })
-    }
-
-    pub fn with_token_store(mut self, store: TokenStore) -> Self {
-        self.token_store = Some(store);
-        self
-    }
-
-    pub fn token_store(&self) -> Result<&TokenStore, MastCmdError> {
-        self.token_store
-            .as_ref()
-            .ok_or_else(|| MastCmdError::new(MastErrorCode::Cache, "token storage is not available"))
-    }
-
-    pub fn auth_session(&self) -> MutexGuard<'_, AuthSession> {
-        guard(&self.auth)
-    }
-
-    pub fn auth_serial(&self) -> &tokio::sync::Mutex<()> {
-        &self.auth_serial
     }
 
     #[cfg(test)]
@@ -313,27 +278,8 @@ impl MastHub {
         self.anon.clone().with_timeout(self.settings.timeout(kind))
     }
 
-    pub fn has_token_client(&self) -> bool {
-        self.auth_session().roman().is_some()
-    }
-
-    pub fn set_token_client(&self, client: Option<MastClient>) {
-        self.auth_session().set_roman(client);
-    }
-
-    pub fn client_for(&self, mission: MastMissionId, kind: OpKind) -> Result<MastClient, MastCmdError> {
-        if !needs_token(mission) {
-            return Ok(self.anon_client(kind));
-        }
-        let session = self.auth_session();
-        match session.roman() {
-            Some(client) => Ok(client.clone().with_timeout(self.settings.timeout(kind))),
-            None => Err(unauthorized_without_token(mission)),
-        }
-    }
-
-    pub fn endpoint(&self, mission: MastMissionId, kind: OpKind) -> Result<MissionEndpoint, MastCmdError> {
-        Ok(MissionEndpoint::new(self.client_for(mission, kind)?, mission))
+    pub fn endpoint(&self, mission: MastMissionId, kind: OpKind) -> MissionEndpoint {
+        MissionEndpoint::new(self.anon_client(kind), mission)
     }
 
     pub fn record_probe(&self, mission: MastMissionId, result: ProbeResult) {
@@ -348,37 +294,22 @@ impl MastHub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infra::mast::testing::MARKER_TOKEN;
     use std::time::Duration;
 
     #[test]
-    fn hub_hands_out_clients_per_mission_and_never_prints_a_token() {
+    fn every_mission_gets_the_anonymous_client_with_its_timeout() {
         let dir = tempfile::tempdir().unwrap();
         let settings = MastSettings { timeout_override: Some(Duration::from_millis(1500)), ..Default::default() };
         let hub = MastHub::new(settings, dir.path().to_path_buf()).unwrap();
         assert_eq!(hub.cache_root(), dir.path());
-        let anon = hub.client_for(MastMissionId::Jwst, OpKind::Search).unwrap();
-        assert!(!anon.has_token());
-        assert_eq!(anon.timeout(), Duration::from_millis(1500));
-        assert_eq!(anon.base_url(), "https://mast.stsci.edu");
-        for mission in [MastMissionId::Roman, MastMissionId::RomanCgi] {
-            assert!(needs_token(mission));
-            let error = hub.client_for(mission, OpKind::Search).unwrap_err();
-            assert_eq!(error.code, crate::core::mast::types::MastErrorCode::Unauthorized);
-            assert_eq!(error.context.mission, Some(mission));
+        for mission in [MastMissionId::Jwst, MastMissionId::Hst, MastMissionId::Roman, MastMissionId::RomanCgi, MastMissionId::RomanSpectra] {
+            let endpoint = hub.endpoint(mission, OpKind::Search);
+            assert_eq!(endpoint.mission(), mission);
+            assert_eq!(endpoint.client().timeout(), Duration::from_millis(1500));
+            assert_eq!(endpoint.client().base_url(), "https://mast.stsci.edu");
         }
-        assert!(!needs_token(MastMissionId::RomanSpectra));
-        let token_client = MastClient::builder().token(MARKER_TOKEN).redirects(RedirectRules::Never).build().unwrap();
-        hub.set_token_client(Some(token_client));
-        assert!(hub.has_token_client());
-        let roman = hub.endpoint(MastMissionId::Roman, OpKind::Search).unwrap();
-        assert!(roman.client().has_token());
-        assert!(!hub.client_for(MastMissionId::Hst, OpKind::Search).unwrap().has_token());
         let printed = format!("{hub:?}");
-        assert!(!printed.contains(MARKER_TOKEN), "{printed}");
-        assert!(printed.contains("has_token_client: true"));
-        hub.set_token_client(None);
-        assert!(hub.client_for(MastMissionId::Roman, OpKind::Search).is_err());
+        assert!(printed.contains("MastHub"), "{printed}");
         hub.record_probe(MastMissionId::Tess, ProbeResult { availability: MastAvailability::Open, checked_on: "2026-10-16".into() });
         assert_eq!(hub.probes().len(), 1);
     }

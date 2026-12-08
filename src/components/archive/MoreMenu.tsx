@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
 import { ChevronDown, ChevronRight, Loader2 } from "lucide-react";
-import { romanLockOf, type ArchiveState } from "./state/archiveReducer";
+import type { ArchiveState } from "./state/archiveReducer";
 import type { ArchiveController } from "./state/archiveController";
 import { moreMenuView, notServedTitle, type MoreEntry, type MoreMenuView } from "./logic/missionState";
 import { useNow } from "./state/useNow";
@@ -133,7 +133,7 @@ export default function MoreMenu({ state, ctl, onPicked }: MoreMenuProps) {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const now = useNow(open ? 30_000 : null);
-  const view = moreMenuView(state.missions, romanLockOf(state), state.probes, state.form.mission, now);
+  const view = moreMenuView(state.missions, state.probes, state.form.mission, now);
 
   useEffect(() => {
     if (!open) return;

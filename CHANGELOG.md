@@ -6,6 +6,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-08
+
+### Changed
+- Archive: Roman is open to everyone. MAST no longer asks for authorization on Roman (its `auth_check` endpoint is gone and searches no longer answer 401, checked 2026-12-08), so the Roman tab works like JWST and HST: search, previews, product lists and downloads go to MAST without a token.
+- Roman CGI is listed as not processed by AstroBurst (coronagraphy), without a token note.
+- A 401 from MAST reads as exclusive access for every mission instead of asking for a token, and the copied curl command of a Roman request carries no Authorization header.
+- The window title reads "AstroBurst: FITS & ASDF Astronomy Workbench".
+
+### Removed
+- The MAST token: the Roman access panel and its token field, the Roman locked or unlocked status in the Archive footer, the MAST token action of the command palette, the commands `mast_token_status_cmd`, `mast_token_save_cmd` and `mast_token_clear_cmd`, the `mast_token_rejected` error code, the `mast_token_transport` setting and the `ASTROBURST_MAST_AUTH_URL` override, which only served the token check. A token saved by an earlier version is deleted at start-up.
+
+### Limitations
+- MAST's Roman service was slow on 2026-12-08 (searches timed out or answered HTTP 500 on MAST's side), so a live Roman search with rows, previews and a download was not run; the anonymous Roman requests are covered by tests against a local server. The new Archive views were covered by automated tests, not checked by eye in the running app.
+- The headless server still reads `ASTROBURST_MAST_TOKEN` and reports it in `GET /v2/capabilities`; no server route uses MAST yet.
+
 ## [0.9.2] - 2026-11-30
 
 ### Added

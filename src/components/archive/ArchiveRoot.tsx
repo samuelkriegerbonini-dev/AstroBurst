@@ -141,16 +141,13 @@ export default function ArchiveRoot({ active, workspaceFile, onSwitchToWorkspace
       const s = archiveStore.getState();
       if (s.large.open) return;
       if (e.key === "Escape") {
-        const layer = innermostLayer({ menuOpen: false, largeOpen: false, drawerOpen: s.detail.narrow && s.detail.drawerOpen, downloadsOpen: downloadsStore.getState().drawerOpen, tokenChecking: s.token.checking, searching: !!s.run });
+        const layer = innermostLayer({ menuOpen: false, largeOpen: false, drawerOpen: s.detail.narrow && s.detail.drawerOpen, downloadsOpen: downloadsStore.getState().drawerOpen, searching: !!s.run });
         if (layer === "drawer") {
           e.preventDefault();
           ctl.closeDrawer();
         } else if (layer === "downloads") {
           e.preventDefault();
           setDrawerOpen(false);
-        } else if (layer === "token") {
-          e.preventDefault();
-          ctl.cancelTokenCheck();
         } else if (layer === "search") {
           e.preventDefault();
           ctl.cancelSearch();

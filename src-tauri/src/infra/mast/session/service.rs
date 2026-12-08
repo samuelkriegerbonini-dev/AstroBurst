@@ -8,7 +8,6 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::Value;
 
 use crate::infra::mast::api::MissionEndpoint;
-use super::auth;
 use super::cache::{
     cached_image, dataset_dir, dir_info, evict_to_cap, list_file, read_stored, read_stored_at, remove_file, remove_tree, representative_file,
     safe_filename, stored_name, sweep_stale_temps, touch, write_atomic, write_stored, DiskBudget, ListKind, IMG_DIR, LISTS_DIR, LIST_TTL, REPRESENTATIVE_NAME,
@@ -17,7 +16,7 @@ use super::cache::{
 use crate::infra::mast::client::ImageOp;
 use crate::infra::mast::download::{fetch, Fetched, ProgressThrottle, HEAD_KEEP};
 use crate::infra::mast::error::MastError;
-use super::hub::{needs_token, CachedSearch, MastHub, ProbeResult, StoredProducts};
+use super::hub::{CachedSearch, MastHub, ProbeResult, StoredProducts};
 use crate::infra::mast::api::roman::RomanDatasetProduct;
 use crate::core::mast::products::ListedProduct;
 use crate::core::mast::types::MastCalibration;
@@ -37,7 +36,7 @@ use crate::core::mast::products::classify as classify_products;
 use crate::core::mast::query::{build_params, canonical_key, probe_params, validate, ValidQuery, PAGE_LIMIT};
 use crate::core::mast::types::{
     MastAvailability, MastCacheInfo, MastCacheKind, MastCmdError, MastErrorCode, MastErrorContext, MastImageRef, MastImageSet, MastLevelClass,
-    MastMission, MastMissionId, MastPreviewRef, MastProductList, MastProgressEvent, MastQuery, MastResolved, MastSearchPage, MastTokenStatus,
+    MastMission, MastMissionId, MastPreviewRef, MastProductList, MastProgressEvent, MastQuery, MastResolved, MastSearchPage,
     MissionCapabilities, PreviewSize, PreviewSource, ProgressStage,
 };
 
@@ -123,22 +122,16 @@ where
 }
 
 pub async fn probe_mission(hub: &MastHub, id: MastMissionId) -> Result<MastMission, MastCmdError> {
-    let availability = match hub.endpoint(id, OpKind::Probe) {
-        Err(error) if error.code == MastErrorCode::Unauthorized => MastAvailability::Token,
-        Err(error) => return Err(error),
-        Ok(endpoint) => {
-            let op = Operation::mission(id, OpKind::Probe, "search");
-            window_check(hub, &op)?;
-            if id == MastMissionId::RomanCgi && !auth::authorized_for(&endpoint).await? {
-                MastAvailability::Token
-            } else {
-                probe_search(hub, &endpoint, &op).await?
-            }
-        }
-    };
+    let listed = mission(id);
+    if listed.availability == MastAvailability::Unsupported {
+        return Ok(listed);
+    }
+    let op = Operation::mission(id, OpKind::Probe, "search");
+    window_check(hub, &op)?;
+    let availability = probe_search(hub, &hub.endpoint(id, OpKind::Probe), &op).await?;
     let checked_on = utc_date(SystemTime::now());
     hub.record_probe(id, ProbeResult { availability, checked_on: checked_on.clone() });
-    Ok(merge_probe(mission(id), availability, &checked_on))
+    Ok(merge_probe(listed, availability, &checked_on))
 }
 
 async fn probe_search(hub: &MastHub, endpoint: &MissionEndpoint, op: &Operation) -> Result<MastAvailability, MastCmdError> {
@@ -164,14 +157,10 @@ pub async fn resolve(hub: &MastHub, name: &str) -> Result<Option<MastResolved>, 
 }
 
 pub async fn search(hub: &MastHub, request_id: &str, query: &MastQuery, refresh: bool) -> Result<MastSearchPage, MastCmdError> {
-    auth::screen_unauthorized(hub, run_search(hub, request_id, query, refresh)).await
-}
-
-async fn run_search(hub: &MastHub, request_id: &str, query: &MastQuery, refresh: bool) -> Result<MastSearchPage, MastCmdError> {
     let started = Instant::now();
     validate_request_id(request_id)?;
     let valid = validate(query)?;
-    let endpoint = hub.endpoint(valid.mission, OpKind::Search)?;
+    let endpoint = hub.endpoint(valid.mission, OpKind::Search);
     let unfiltered_total = if refresh { None } else { unfiltered_total(hub, &valid) };
     if let Some(plan) = local_level::plan(&valid) {
         if let Some((wide, from_cache)) = wide_answer(hub, &endpoint, request_id, &plan.wide, refresh, started).await? {
@@ -468,7 +457,7 @@ async fn load_set(hub: &MastHub, id: MastMissionId, dataset: &str, caller: Calle
         return Ok((set, true));
     }
     let op = Operation::mission(id, OpKind::ImageList, "get_image_list");
-    let endpoint = hub.endpoint(id, OpKind::ImageList)?;
+    let endpoint = hub.endpoint(id, OpKind::ImageList);
     window_check(hub, &op)?;
     let listed = fetch_list(hub, &endpoint, dataset, caller).await.classified(hub, &op)?;
     hub.limiter().on_success();
@@ -492,16 +481,11 @@ fn stamp(hub: &MastHub, set: MastImageSet, started: Instant, from_cache: bool) -
 }
 
 pub async fn image_list(hub: &MastHub, id: MastMissionId, dataset_id: &str) -> Result<MastImageSet, MastCmdError> {
-    auth::screen_unauthorized(hub, run_image_list(hub, id, dataset_id)).await
-}
-
-async fn run_image_list(hub: &MastHub, id: MastMissionId, dataset_id: &str) -> Result<MastImageSet, MastCmdError> {
     let started = Instant::now();
     dataset_dir(hub.cache_root(), id, dataset_id)?;
     if !capabilities(hub, id).images {
         return Err(not_deployed(&Operation::mission(id, OpKind::ImageList, "get_image_list"), NO_IMAGES));
     }
-    hub.client_for(id, OpKind::ImageList)?;
     let (set, from_cache) = load_set(hub, id, dataset_id, Caller::Pane).await?;
     Ok(stamp(hub, set, started, from_cache))
 }
@@ -781,17 +765,6 @@ pub async fn thumbnail(
     level_class: MastLevelClass,
     filename: Option<&str>,
 ) -> Result<MastImageRef, MastCmdError> {
-    auth::screen_unauthorized(hub, run_thumbnail(hub, request_id, id, dataset_id, level_class, filename)).await
-}
-
-async fn run_thumbnail(
-    hub: &MastHub,
-    request_id: &str,
-    id: MastMissionId,
-    dataset_id: &str,
-    level_class: MastLevelClass,
-    filename: Option<&str>,
-) -> Result<MastImageRef, MastCmdError> {
     let started = Instant::now();
     validate_request_id(request_id)?;
     let dir = dataset_dir(hub.cache_root(), id, dataset_id)?;
@@ -802,7 +775,7 @@ async fn run_thumbnail(
     if !capabilities(hub, id).images {
         return Err(not_deployed(&op, NO_IMAGES));
     }
-    let endpoint = hub.endpoint(id, OpKind::Thumbnail)?;
+    let endpoint = hub.endpoint(id, OpKind::Thumbnail);
     let mut flight = hub.thumbnail_flight(id, dataset_id, filename).await;
     if let Some(answer) = flight.earlier_failure() {
         return Err(answer);
@@ -833,18 +806,6 @@ pub async fn preview(
     size: PreviewSize,
     progress: &ProgressSink<'_>,
 ) -> Result<MastPreviewRef, MastCmdError> {
-    auth::screen_unauthorized(hub, run_preview(hub, request_id, id, dataset_id, filename, size, progress)).await
-}
-
-async fn run_preview(
-    hub: &MastHub,
-    request_id: &str,
-    id: MastMissionId,
-    dataset_id: &str,
-    filename: &str,
-    size: PreviewSize,
-    progress: &ProgressSink<'_>,
-) -> Result<MastPreviewRef, MastCmdError> {
     let started = Instant::now();
     validate_request_id(request_id)?;
     let dir = dataset_dir(hub.cache_root(), id, dataset_id)?;
@@ -853,7 +814,7 @@ async fn run_preview(
     if !capabilities(hub, id).images {
         return Err(not_deployed(&op, NO_IMAGES));
     }
-    let endpoint = hub.endpoint(id, OpKind::Preview)?;
+    let endpoint = hub.endpoint(id, OpKind::Preview);
     let call = ImageCall { hub, request_id, id, dataset: dataset_id, dir, started };
     let (set, _) = load_set(hub, id, dataset_id, Caller::Pane).await?;
     if !set.entries.iter().any(|entry| entry.preview_filename.as_deref() == Some(filename)) {
@@ -985,19 +946,19 @@ fn roman_listed(item: RomanDatasetProduct) -> ListedProduct {
 }
 
 async fn listed_chunk(endpoint: &MissionEndpoint, chunk: &DatasetIds) -> Result<Vec<ListedProduct>, MastError> {
-    if needs_token(endpoint.mission()) {
-        let page = endpoint.post_list_products::<RomanDatasetProduct>(chunk).await?;
-        return Ok(page.products.into_iter().map(roman_listed).collect());
+    match endpoint.mission() {
+        MastMissionId::Roman | MastMissionId::RomanCgi => {
+            let page = endpoint.post_list_products::<RomanDatasetProduct>(chunk).await?;
+            Ok(page.products.into_iter().map(roman_listed).collect())
+        }
+        _ => {
+            let page = endpoint.post_list_products::<DatasetProduct>(chunk).await?;
+            Ok(page.products.into_iter().map(|raw| (raw, None)).collect())
+        }
     }
-    let page = endpoint.post_list_products::<DatasetProduct>(chunk).await?;
-    Ok(page.products.into_iter().map(|raw| (raw, None)).collect())
 }
 
 pub async fn products(hub: &MastHub, request_id: &str, id: MastMissionId, dataset_ids: &[String], refresh: bool) -> Result<MastProductList, MastCmdError> {
-    auth::screen_unauthorized(hub, run_products(hub, request_id, id, dataset_ids, refresh)).await
-}
-
-async fn run_products(hub: &MastHub, request_id: &str, id: MastMissionId, dataset_ids: &[String], refresh: bool) -> Result<MastProductList, MastCmdError> {
     let started = Instant::now();
     validate_request_id(request_id)?;
     let ids = requested_ids(hub, id, dataset_ids)?;
@@ -1005,7 +966,7 @@ async fn run_products(hub: &MastHub, request_id: &str, id: MastMissionId, datase
     if !capabilities(hub, id).products {
         return Err(not_deployed(&op, "no product listing for this mission"));
     }
-    let endpoint = hub.endpoint(id, OpKind::Products)?;
+    let endpoint = hub.endpoint(id, OpKind::Products);
     let single = match ids.as_slice() {
         [dataset] => Some(dataset.as_str()),
         _ => None,
@@ -1034,24 +995,6 @@ async fn run_products(hub: &MastHub, request_id: &str, id: MastMissionId, datase
         store_products(hub, &list, stored_at);
     }
     Ok(stamped(list, started, false))
-}
-
-pub async fn token_status(hub: &MastHub, request_id: &str, check: bool) -> Result<MastTokenStatus, MastCmdError> {
-    validate_request_id(request_id)?;
-    if check {
-        auth::check(hub).await
-    } else {
-        auth::stored_status(hub).await
-    }
-}
-
-pub async fn token_save(hub: &MastHub, request_id: &str, token: &str) -> Result<MastTokenStatus, MastCmdError> {
-    validate_request_id(request_id)?;
-    auth::save(hub, token).await
-}
-
-pub async fn token_clear(hub: &MastHub) -> Result<MastTokenStatus, MastCmdError> {
-    auth::clear(hub).await
 }
 
 pub fn cache_info(hub: &MastHub) -> MastCacheInfo {
@@ -1716,20 +1659,115 @@ mod tests {
         assert_eq!(merged.len(), 10);
     }
 
+    fn carries_no_credentials(request: &Recorded) -> bool {
+        request.header("authorization").is_none() && request.header("cookie").is_none()
+    }
+
     #[tokio::test]
-    async fn roman_without_token_fails_locally() {
+    async fn roman_search_and_product_list_go_out_anonymously_and_succeed() {
+        let listing = json!({
+            "products": [{
+                "product_key": "r0000101001001001001_0001_wfi01_cal.asdf",
+                "access": "PUBLIC",
+                "dataset": "r0000101001001001001_0001_wfi01",
+                "instrument_name": "WFI",
+                "filename": "r0000101001001001001_0001_wfi01_cal.asdf",
+                "uri": "mast:ROMAN/product/r0000101001001001001_0001_wfi01_cal.asdf",
+                "jdaviz_uri": "mast:ROMAN/product/r0000101001001001001_0001_wfi01_cal.asdf",
+                "authz_primary_identifier": "r00001",
+                "authz_secondary_identifier": "ROMAN",
+                "file_suffix": "_cal",
+                "category": "L2",
+                "size": 2048,
+                "type": "science",
+                "calibration_software_version": "0.16.0",
+                "crds_context_used": "roman_0042.pmap",
+                "crds_software_version": "12.0.0",
+                "edp_url": ""
+            }]
+        })
+        .to_string();
+        let server = serve_routes(vec![
+            Route::post("/search/roman/api/v0.1/search").json(r#"{"totalResults":0,"results":[],"info":[]}"#),
+            Route::post("/search/roman/api/v0.1/post_list_products").json(listing),
+        ])
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub_for(&server, dir.path());
+        let page = search(&hub, "g1:search", &m16(MastMissionId::Roman), false).await.unwrap();
+        assert_eq!(page.mission, MastMissionId::Roman);
+        let list = products(&hub, "g1:products", MastMissionId::Roman, &["r0000101001001001001_0001_wfi01".to_owned()], false).await.unwrap();
+        let product = &list.products[0];
+        assert_eq!(product.mast_uri, "mast:ROMAN/product/r0000101001001001001_0001_wfi01_cal.asdf");
+        assert_eq!(
+            product.calibration,
+            Some(MastCalibration {
+                calibration_software_version: "0.16.0".to_owned(),
+                crds_context: "roman_0042.pmap".to_owned(),
+                crds_software_version: "12.0.0".to_owned(),
+            })
+        );
+        let requests = server.requests();
+        assert_eq!(server.count("/search/roman/api/v0.1/search"), 1);
+        assert_eq!(server.count("/search/roman/api/v0.1/post_list_products"), 1);
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(carries_no_credentials), "{requests:?}");
+    }
+
+    #[tokio::test]
+    async fn a_roman_401_is_unauthorized_without_asking_for_a_token() {
+        let server = serve_routes(vec![Route::post("/search/roman/api/v0.1/search").status(401).json(r#"{"detail":"exclusive access"}"#)]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub_for(&server, dir.path());
+        let error = search(&hub, "g1:search", &m16(MastMissionId::Roman), false).await.unwrap_err();
+        assert_eq!(error.code, MastErrorCode::Unauthorized);
+        assert_eq!((error.context.mission, error.context.status), (Some(MastMissionId::Roman), Some(401)));
+        assert!(!error.message.to_ascii_lowercase().contains("token"), "{}", error.message);
+        assert_eq!(server.count("/search/roman/api/v0.1/search"), 1);
+        assert!(server.requests().iter().all(carries_no_credentials));
+    }
+
+    #[tokio::test]
+    async fn roman_cgi_is_unsupported_without_a_request() {
         let server = serve_routes(vec![Route::post("/search/").json(fixture("jwst_m16_l3.json"))]).await;
         let dir = tempfile::tempdir().unwrap();
         let hub = hub_for(&server, dir.path());
-        for mission in [MastMissionId::Roman, MastMissionId::RomanCgi] {
-            let error = search(&hub, "g1:search", &m16(mission), false).await.unwrap_err();
-            assert_eq!(error.code, MastErrorCode::Unauthorized);
-            assert_eq!(error.context.mission, Some(mission));
-            assert_eq!(error.context.status, None);
-            let probed = probe_mission(&hub, mission).await.unwrap();
-            assert_eq!(probed.availability, MastAvailability::Token);
-        }
+        let probed = probe_mission(&hub, MastMissionId::RomanCgi).await.unwrap();
+        assert_eq!(probed.availability, MastAvailability::Unsupported);
+        assert!(!probed.capabilities.search && !probed.capabilities.images && !probed.capabilities.products && !probed.capabilities.downloads);
+        assert_eq!(probed.note.as_deref(), Some("coronagraphy is not processed by the app"));
+        let listed = missions(&hub).into_iter().find(|m| m.id == MastMissionId::RomanCgi).unwrap();
+        assert_eq!(listed.availability, MastAvailability::Unsupported);
+        let error = products(&hub, "g1:products", MastMissionId::RomanCgi, &["x1".to_owned()], false).await.unwrap_err();
+        assert_eq!(error.code, MastErrorCode::NotDeployed);
         assert!(server.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_roman_thumbnail_follows_an_allowlisted_redirect_with_no_credentials() {
+        let storage = serve_routes(vec![Route::get("/s3/").header("Content-Type", "image/jpeg").bytes(synthetic_jpeg(32, 24, false, None))]).await;
+        let server = serve_routes(vec![Route::get("/search/roman/api/v0.1/get_image_thumbnail")
+            .status(302)
+            .header("Location", &format!("{}/s3/roman/r0001_cal_thumb.jpg", storage.base))])
+        .await;
+        let base = server.base.clone();
+        let settings = MastSettings {
+            base_override: Some(crate::infra::mast::settings::HostOverride::Loopback(storage.port)),
+            ..MastSettings::from_lookup(move |name| match name {
+                ENV_MAST_URL => Some(base.clone()),
+                ENV_MAST_TIMEOUT_MS => Some("5000".to_owned()),
+                _ => None,
+            })
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let hub = MastHub::new(settings, dir.path().to_path_buf()).unwrap();
+        let shown = thumbnail(&hub, "g1:thumb:r0001", MastMissionId::Roman, "r0001", MastLevelClass::Unknown, None).await.unwrap();
+        assert_eq!(shown.filename, "r0001_cal_thumb.jpg");
+        assert_eq!(server.count("/search/roman/api/v0.1/get_image_thumbnail"), 1);
+        assert!(server.requests().iter().all(carries_no_credentials));
+        let served = storage.requests();
+        assert_eq!(served.len(), 1);
+        assert!(served.iter().all(carries_no_credentials));
     }
 
     const L3: &str = "jw02739-o001_t001_nircam";
@@ -1859,8 +1897,6 @@ mod tests {
         assert_eq!(iue.context.mission, Some(MastMissionId::Iue));
         assert_eq!(iue.context.operation.as_deref(), Some("search/iue/api/v0.1/get_image_list"));
         assert_eq!(iue.context.status, None);
-        let roman = image_list(&hub, MastMissionId::Roman, "r0001").await.unwrap_err();
-        assert_eq!(roman.code, MastErrorCode::Unauthorized);
         for bad in ["../x", "CON", ""] {
             assert_eq!(image_list(&hub, MastMissionId::Jwst, bad).await.unwrap_err().code, MastErrorCode::BadInput, "{bad}");
         }
@@ -3257,10 +3293,6 @@ mod tests {
             assert_eq!(error.code, MastErrorCode::NotDeployed, "{id:?}");
             assert_eq!(error.context.mission, Some(id));
         }
-        let roman = products(&hub, "g1:products", MastMissionId::Roman, &["r0001".to_owned()], false).await.unwrap_err();
-        assert_eq!(roman.code, MastErrorCode::Unauthorized);
-        assert_eq!(roman.context.mission, Some(MastMissionId::Roman));
-        assert_eq!(roman.context.status, None);
         let too_many: Vec<String> = (0..=PRODUCT_IDS_MAX).map(|n| format!("jw{n:05}")).collect();
         for bad in [Vec::new(), vec!["../x".to_owned()], vec!["CON".to_owned()], vec![L3.to_owned(), "a b".to_owned()], too_many] {
             let error = products(&hub, "g1:products", MastMissionId::Jwst, &bad, false).await.unwrap_err();
@@ -3412,7 +3444,7 @@ mod tests {
     async fn live_jwst_optical_elements_wildcard() {
         let dir = tempfile::tempdir().unwrap();
         let hub = live_hub(dir.path());
-        let endpoint: MissionEndpoint = hub.endpoint(MastMissionId::Jwst, OpKind::Search).unwrap();
+        let endpoint: MissionEndpoint = hub.endpoint(MastMissionId::Jwst, OpKind::Search);
         let params = |pattern: &str| {
             SearchParams::new()
                 .target("274.688 -13.792")
@@ -3451,7 +3483,7 @@ mod tests {
     async fn live_hst_dataset_condition() {
         let dir = tempfile::tempdir().unwrap();
         let hub = live_hub(dir.path());
-        let endpoint = hub.endpoint(MastMissionId::Hst, OpKind::Search).unwrap();
+        let endpoint = hub.endpoint(MastMissionId::Hst, OpKind::Search);
         let params = SearchParams::new()
             .page(0, 10)
             .select(["sci_data_set_name", "sci_targname", "sci_instrume"])
@@ -3487,7 +3519,7 @@ mod tests {
     async fn live_jwst_date_obs_server_sort() {
         let dir = tempfile::tempdir().unwrap();
         let hub = live_hub(dir.path());
-        let endpoint = hub.endpoint(MastMissionId::Jwst, OpKind::Search).unwrap();
+        let endpoint = hub.endpoint(MastMissionId::Jwst, OpKind::Search);
         let around = SearchParams::new()
             .target("274.688 -13.792")
             .radius(3.0, "arcminutes")
@@ -3583,7 +3615,7 @@ mod tests {
     async fn live_jwst_presets() {
         let dir = tempfile::tempdir().unwrap();
         let hub = live_hub(dir.path());
-        let endpoint: MissionEndpoint = hub.endpoint(MastMissionId::Jwst, OpKind::Search).unwrap();
+        let endpoint: MissionEndpoint = hub.endpoint(MastMissionId::Jwst, OpKind::Search);
         let mut failed = Vec::new();
         for (id, program) in [
             ("tso", 1366),
@@ -3644,11 +3676,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let hub = live_hub(dir.path());
         let started = Instant::now();
-        let found: SearchResults<FieldMap> = hub.endpoint(id, OpKind::Search).unwrap().search(&SearchParams::new().page(0, 50)).await.unwrap();
+        let found: SearchResults<FieldMap> = hub.endpoint(id, OpKind::Search).search(&SearchParams::new().page(0, 50)).await.unwrap();
         let search_ms = elapsed_ms(started);
         let ids: Vec<String> = found.results.iter().enumerate().map(|(i, raw)| normalize_row(id, raw, i as i64).dataset_id).collect();
         let invalid: Vec<&String> = ids.iter().filter(|v| validate_dataset_id(v).is_err()).collect();
-        let listings = hub.endpoint(id, OpKind::Products).unwrap();
+        let listings = hub.endpoint(id, OpKind::Products);
         let mut listed = Vec::new();
         for dataset in ids.iter().filter(|v| validate_dataset_id(v).is_ok()).take(3) {
             let started = Instant::now();

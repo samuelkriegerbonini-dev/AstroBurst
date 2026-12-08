@@ -42,7 +42,7 @@ function run(state: ArchiveState, ...actions: ArchiveAction[]): ArchiveState {
 }
 
 function base(): ArchiveState {
-  return run(createInitialState(), { type: "missionsLoaded", missions: MISSIONS }, { type: "tokenStatus", status: { present: false, authorized: null } });
+  return run(createInitialState(), { type: "missionsLoaded", missions: MISSIONS });
 }
 
 function searched(rows: MastRow[] = ROWS, state = base()): ArchiveState {
@@ -350,7 +350,7 @@ describe("products tab", () => {
   it("lists Roman products without checkboxes or download buttons when the mission does not offer downloads, and says why", () => {
     const listed = MISSIONS.find((m) => m.id === "roman");
     if (!listed) throw new Error("the fixtures lost the Roman mission");
-    const roman = { ...listed, capabilities: { ...listed.capabilities, downloads: false }, downloadsNote: "needs an authorized MAST token" } as typeof listed;
+    const roman = { ...listed, capabilities: { ...listed.capabilities, downloads: false }, downloadsNote: "MAST serves no files for it yet" } as typeof listed;
     const key = "roman:r0001";
     const s = run(
       base(),
@@ -362,7 +362,7 @@ describe("products tab", () => {
     expect(markup).toContain("a_i2d.fits");
     expect(markup).not.toContain("ab-mast-prow-pick");
     expect(tag(markup, "mast-dl-bar")).toContain('data-state="unavailable"');
-    expect(markup).toContain("Roman downloads are not offered: needs an authorized MAST token.");
+    expect(markup).toContain("Roman downloads are not offered: MAST serves no files for it yet.");
     expect(buttons(markup).filter((b) => /^Download/.test(b))).toEqual([]);
   });
 

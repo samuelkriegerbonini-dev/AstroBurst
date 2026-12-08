@@ -2,7 +2,6 @@ import { useMemo } from "react";
 import { Loader2 } from "lucide-react";
 import Banner from "./Banner";
 import FirstRun from "./FirstRun";
-import RomanPanel from "./RomanPanel";
 import SummaryLine from "./SummaryLine";
 import ResultsGallery from "./ResultsGallery";
 import ResultsTable from "./ResultsTable";
@@ -109,7 +108,7 @@ export default function ResultsRegion({ state, ctl, around, onEditQuery, onSwitc
       ) : null;
       break;
     case "locked":
-      content = mission?.id === "roman" ? <RomanPanel state={state} ctl={ctl} /> : <LockedView state={state} />;
+      content = <LockedView state={state} />;
       break;
     case "unavailable":
       content = <UnavailableView state={state} ctl={ctl} />;
@@ -134,7 +133,6 @@ export default function ResultsRegion({ state, ctl, around, onEditQuery, onSwitc
       tabIndex={-1}
       className="ab-mast-results"
     >
-      {mission?.id === "roman" && rs !== "locked" ? <RomanPanel state={state} ctl={ctl} /> : null}
       {banner ? <Banner banner={banner} ctl={ctl} /> : null}
       {running ? <SearchProgress state={state} ctl={ctl} /> : null}
       {rs === "ready" || rs === "empty" ? <SummaryLine state={state} ctl={ctl} /> : null}

@@ -373,12 +373,6 @@ pub fn run() {
             #[cfg(feature = "mast")]
             cmd::mast::mast_cancel_cmd,
             #[cfg(feature = "mast")]
-            cmd::mast::mast_token_status_cmd,
-            #[cfg(feature = "mast")]
-            cmd::mast::mast_token_save_cmd,
-            #[cfg(feature = "mast")]
-            cmd::mast::mast_token_clear_cmd,
-            #[cfg(feature = "mast")]
             cmd::mast::mast_cache_info_cmd,
             #[cfg(feature = "mast")]
             cmd::mast::mast_cache_clear_cmd,

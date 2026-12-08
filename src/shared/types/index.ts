@@ -105,7 +105,6 @@ export type {
   MastProductClass,
   MastProduct,
   MastProductList,
-  MastTokenStatus,
   MastCacheInfo,
   MastProgressEvent,
   MastErrorCode,

@@ -1,10 +1,10 @@
 use std::fmt;
 use std::time::Duration;
 
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, COOKIE, RETRY_AFTER};
+use reqwest::header::{HeaderMap, ACCEPT, CONTENT_TYPE, RETRY_AFTER};
 use reqwest::{redirect, Client, RequestBuilder, Response, StatusCode, Url};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::infra::mast::api::classy::ClassyApi;
 use crate::infra::mast::api::hst::HstApi;
@@ -18,7 +18,6 @@ use crate::infra::mast::api::tess::TessApi;
 use crate::infra::mast::api::ullyses::UllysesApi;
 use super::error::{MastError, MastResult};
 use super::models::HttpValidationError;
-use super::secret::SecretToken;
 use crate::core::mast::jpeg::{sniff, ImageKind, SNIFF_LEN};
 use crate::infra::net::http::host_matches;
 
@@ -36,35 +35,9 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 const ERROR_BODY_LIMIT: usize = 512;
 const ERROR_READ_LIMIT: usize = 4096;
 const JSON_MIME: &str = "application/json";
-const TOKEN_COOKIE: &str = "mast_token";
 
 pub type QueryPairs<'a> = [(&'a str, &'a str)];
 pub type ChunkSink<'a> = dyn FnMut(&[u8], Option<u64>) -> std::io::Result<()> + Send + 'a;
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AuthTransport {
-    #[default]
-    Header,
-    Cookie,
-}
-
-impl AuthTransport {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            AuthTransport::Header => "header",
-            AuthTransport::Cookie => "cookie",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "header" => Some(AuthTransport::Header),
-            "cookie" => Some(AuthTransport::Cookie),
-            _ => None,
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedirectAllowlist {
@@ -178,11 +151,8 @@ pub struct MastClientBuilder {
     base_url: String,
     timeout: Duration,
     user_agent: String,
-    token: Option<SecretToken>,
-    transport: AuthTransport,
     redirects: RedirectRules,
     json_cap: u64,
-    error_bodies: bool,
 }
 
 impl fmt::Debug for MastClientBuilder {
@@ -190,8 +160,6 @@ impl fmt::Debug for MastClientBuilder {
         f.debug_struct("MastClientBuilder")
             .field("base_url", &self.base_url)
             .field("timeout", &self.timeout)
-            .field("has_token", &self.token.is_some())
-            .field("transport", &self.transport)
             .field("redirects", &self.redirects)
             .finish()
     }
@@ -203,11 +171,8 @@ impl Default for MastClientBuilder {
             base_url: DEFAULT_BASE_URL.to_owned(),
             timeout: DEFAULT_TIMEOUT,
             user_agent: concat!("AstroBurst/", env!("CARGO_PKG_VERSION")).to_owned(),
-            token: None,
-            transport: AuthTransport::Header,
             redirects: RedirectRules::Allowlist(RedirectAllowlist::mast()),
             json_cap: DEFAULT_JSON_CAP,
-            error_bodies: true,
         }
     }
 }
@@ -228,21 +193,6 @@ impl MastClientBuilder {
         self
     }
 
-    pub fn token(mut self, token: impl Into<String>) -> Self {
-        self.token = SecretToken::new(token);
-        self
-    }
-
-    pub fn secret(mut self, token: SecretToken) -> Self {
-        self.token = Some(token);
-        self
-    }
-
-    pub fn transport(mut self, transport: AuthTransport) -> Self {
-        self.transport = transport;
-        self
-    }
-
     pub fn redirects(mut self, redirects: RedirectRules) -> Self {
         self.redirects = redirects;
         self
@@ -250,11 +200,6 @@ impl MastClientBuilder {
 
     pub fn json_cap(mut self, json_cap: u64) -> Self {
         self.json_cap = json_cap;
-        self
-    }
-
-    pub fn redact_error_bodies(mut self) -> Self {
-        self.error_bodies = false;
         self
     }
 
@@ -268,11 +213,8 @@ impl MastClientBuilder {
         Ok(MastClient {
             http,
             base_url: normalize_base_url(&self.base_url),
-            token: self.token,
-            transport: self.transport,
             timeout: self.timeout,
             json_cap: self.json_cap,
-            error_bodies: self.error_bodies,
         })
     }
 }
@@ -281,19 +223,14 @@ impl MastClientBuilder {
 pub struct MastClient {
     http: Client,
     base_url: String,
-    token: Option<SecretToken>,
-    transport: AuthTransport,
     timeout: Duration,
     json_cap: u64,
-    error_bodies: bool,
 }
 
 impl fmt::Debug for MastClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MastClient")
             .field("base_url", &self.base_url)
-            .field("has_token", &self.token.is_some())
-            .field("transport", &self.transport)
             .field("timeout", &self.timeout)
             .finish()
     }
@@ -312,22 +249,9 @@ impl MastClient {
         Self {
             http,
             base_url: normalize_base_url(base_url.as_ref()),
-            token: None,
-            transport: AuthTransport::Header,
             timeout: DEFAULT_TIMEOUT,
             json_cap: DEFAULT_JSON_CAP,
-            error_bodies: true,
         }
-    }
-
-    pub fn with_token(mut self, token: impl Into<String>) -> Self {
-        self.token = SecretToken::new(token);
-        self
-    }
-
-    pub fn with_transport(mut self, transport: AuthTransport) -> Self {
-        self.transport = transport;
-        self
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -337,14 +261,6 @@ impl MastClient {
 
     pub fn base_url(&self) -> &str {
         &self.base_url
-    }
-
-    pub fn has_token(&self) -> bool {
-        self.token.is_some()
-    }
-
-    pub fn transport(&self) -> AuthTransport {
-        self.transport
     }
 
     pub fn timeout(&self) -> Duration {
@@ -412,7 +328,7 @@ impl MastClient {
         let request = self.http.get(&url).query(query).header(ACCEPT, JSON_MIME);
         let response = self.send(&url, request).await?;
         let body = self.read_capped(&url, response, self.json_cap).await?;
-        decode_present(&url, &self.scrubbed(body, false))
+        decode_present(&url, &body)
     }
 
     pub async fn post_json<B, T>(&self, path: &str, payload: &B) -> MastResult<T>
@@ -446,7 +362,7 @@ impl MastClient {
             .body(body);
         let response = self.send(&url, request).await?;
         let body = self.read_capped(&url, response, self.json_cap).await?;
-        decode_present(&url, &self.scrubbed(body, false))
+        decode_present(&url, &body)
     }
 
     pub async fn post_form<T>(&self, path: &str, form: &QueryPairs<'_>) -> MastResult<T>
@@ -512,25 +428,11 @@ impl MastClient {
         let response = self.send(url, request).await?;
         let status = response.status();
         let body = self.read_capped(url, response, self.json_cap).await?;
-        decode_json(status, url, &self.scrubbed(body, false))
-    }
-
-    fn scrubbed(&self, body: Vec<u8>, cut: bool) -> Vec<u8> {
-        match &self.token {
-            Some(token) => scrub_secret(&body, token.expose().as_bytes(), cut),
-            None => body,
-        }
-    }
-
-    fn authorize(&self, request: RequestBuilder) -> RequestBuilder {
-        match self.token.as_ref().and_then(|token| auth_header(token, self.transport)) {
-            Some((name, value)) => request.header(name, value),
-            None => request,
-        }
+        decode_json(status, url, &body)
     }
 
     async fn send(&self, url: &str, request: RequestBuilder) -> MastResult<Response> {
-        let request = self.authorize(request).timeout(self.timeout);
+        let request = request.timeout(self.timeout);
         let response = request.send().await.map_err(|e| self.transport_error(url, e))?;
         if response.status().is_success() {
             Ok(response)
@@ -559,12 +461,8 @@ impl MastClient {
                 _ => break,
             }
         }
-        let cut = body.len() >= ERROR_READ_LIMIT;
         body.truncate(ERROR_READ_LIMIT);
-        if !self.error_bodies {
-            body.clear();
-        }
-        error_for_status(status, url, &self.scrubbed(body, cut), &headers)
+        error_for_status(status, url, &body, &headers)
     }
 
     async fn read_capped(&self, url: &str, mut response: Response, cap: u64) -> MastResult<Vec<u8>> {
@@ -580,39 +478,6 @@ impl MastClient {
         }
         Ok(body)
     }
-}
-
-pub fn auth_header(token: &SecretToken, transport: AuthTransport) -> Option<(HeaderName, HeaderValue)> {
-    let (name, raw) = match transport {
-        AuthTransport::Header => (AUTHORIZATION, format!("token {}", token.expose())),
-        AuthTransport::Cookie => (COOKIE, format!("{TOKEN_COOKIE}={}", token.expose())),
-    };
-    let mut value = HeaderValue::from_str(&raw).ok()?;
-    value.set_sensitive(true);
-    Some((name, value))
-}
-
-fn scrub_secret(body: &[u8], secret: &[u8], cut: bool) -> Vec<u8> {
-    if secret.is_empty() {
-        return body.to_vec();
-    }
-    let mut out = Vec::with_capacity(body.len());
-    let mut at = 0;
-    while at < body.len() {
-        if body[at..].starts_with(secret) {
-            out.extend_from_slice(b"***");
-            at += secret.len();
-        } else {
-            out.push(body[at]);
-            at += 1;
-        }
-    }
-    if cut {
-        if let Some(kept) = (1..secret.len()).rev().find(|n| out.ends_with(&secret[..*n])) {
-            out.truncate(out.len() - kept);
-        }
-    }
-    out
 }
 
 fn rounded_secs(duration: Duration) -> u64 {
@@ -751,7 +616,8 @@ fn error_for_status(status: StatusCode, url: &str, body: &[u8], headers: &Header
 pub(crate) mod tests {
     use super::*;
     use crate::infra::mast::models::SearchResults;
-    use crate::infra::mast::testing::{serve_routes, Route, MARKER_TOKEN};
+    use crate::infra::mast::testing::{serve_routes, Route};
+    use reqwest::header::HeaderValue;
     use serde_json::{json, Value};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -865,23 +731,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn blank_token_is_ignored() {
-        let client = MastClient::from_http(Client::new(), DEFAULT_BASE_URL).with_token("  ");
-        assert!(!client.has_token());
-        assert!(client.with_token("abc").has_token());
-    }
-
-    #[test]
-    fn client_debug_never_contains_token() {
-        let builder = MastClient::builder().token(MARKER_TOKEN).transport(AuthTransport::Cookie);
-        assert!(!format!("{builder:?}").contains(MARKER_TOKEN));
-        let client = builder.build().unwrap();
-        let printed = format!("{client:?} {:#?}", client.clone().with_transport(AuthTransport::Header));
-        assert!(!printed.contains(MARKER_TOKEN), "{printed}");
-        assert!(printed.contains("MastClient"));
-    }
-
-    #[test]
     fn allowlist_matches_mast_hosts_only() {
         let list = RedirectAllowlist::mast();
         for allowed in [
@@ -967,7 +816,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn token_client_does_not_follow_redirects() {
+    async fn a_client_told_never_to_redirect_stops_at_the_first_answer() {
         let server = serve_routes(vec![
             Route::get("/final").json("[]"),
             Route::get("/start").status(307).header("Location", "/final"),
@@ -975,7 +824,6 @@ pub(crate) mod tests {
         .await;
         let client = MastClient::builder()
             .base_url(&server.base)
-            .token(MARKER_TOKEN)
             .redirects(RedirectRules::Never)
             .build()
             .unwrap();
@@ -1057,16 +905,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn cookie_transport_sends_only_the_cookie() {
-        let server = serve_routes(vec![Route::get("/ping").json("[]")]).await;
-        let client = test_client(&server.base).with_token(MARKER_TOKEN).with_transport(AuthTransport::Cookie);
-        let _: Vec<Value> = client.get_json("ping", &[]).await.unwrap();
-        let request = &server.requests()[0];
-        assert_eq!(request.header("cookie"), Some(format!("mast_token={MARKER_TOKEN}").as_str()));
-        assert_eq!(request.header("authorization"), None);
-    }
-
-    #[tokio::test]
     async fn post_form_encodes_fields() {
         let server = serve_routes(vec![Route::post("/api/v0/invoke").json(r#"{"resolvedCoordinate":[]}"#)]).await;
         let value: Value = test_client(&server.base)
@@ -1092,9 +930,6 @@ pub(crate) mod tests {
             }
             other => panic!("unexpected error {other:?}"),
         }
-        let redacted = MastClient::builder().base_url(&server.base).redact_error_bodies().build().unwrap();
-        let error = redacted.get_json::<Value>("busy", &[]).await.unwrap_err();
-        assert!(matches!(error, MastError::Status { ref body, .. } if body.is_empty()), "{error:?}");
     }
 
     #[test]
@@ -1193,43 +1028,15 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn token_is_sent_as_authorization_header() {
+    async fn requests_go_out_without_credentials() {
         let (base, server) = serve_once("200 OK", "application/json", b"[]".to_vec()).await;
-        let client = test_client(&base).with_token("secret");
-        let decoded: Vec<Value> = client.get_json("ping", &[("a", "1")]).await.unwrap();
+        let decoded: Vec<Value> = test_client(&base).get_json("ping", &[("a", "1")]).await.unwrap();
         assert!(decoded.is_empty());
         let request = server.await.unwrap();
         assert_eq!(request.method, "GET");
         assert_eq!(request.target, "/ping?a=1");
-        assert!(request.headers.contains("authorization: token secret"));
-    }
-
-    #[tokio::test]
-    async fn echoed_token_is_scrubbed_from_answers() {
-        let echoed = format!(r#"{{"detail":"invalid token {MARKER_TOKEN}"}}"#);
-        let invalid = format!(r#"{{"detail":[{{"loc":["body","token"],"msg":"bad {MARKER_TOKEN}","type":"value_error"}}]}}"#);
-        let page = format!(r#"{{"messages":["token {MARKER_TOKEN} accepted"],"results":[]}}"#);
-        let cut = format!("{}{}", "x".repeat(ERROR_READ_LIMIT - 10), MARKER_TOKEN);
-        let server = serve_routes(vec![
-            Route::get("/unauthorized").status(401).json(echoed),
-            Route::get("/invalid").status(422).json(invalid),
-            Route::get("/page").json(page),
-            Route::get("/cut").status(500).html(cut),
-        ])
-        .await;
-        let client = test_client(&server.base).with_token(MARKER_TOKEN);
-        let unauthorized = client.get_json::<Value>("unauthorized", &[]).await.unwrap_err();
-        let invalid = client.get_json::<Value>("invalid", &[]).await.unwrap_err();
-        let page: Value = client.get_json("page", &[]).await.unwrap();
-        let cut = client.get_json::<Value>("cut", &[]).await.unwrap_err();
-        assert!(matches!(&unauthorized, MastError::Status { detail: Some(detail), .. } if detail == "invalid token ***"), "{unauthorized:?}");
-        assert_eq!(page["messages"][0], "token *** accepted");
-        let partial = &MARKER_TOKEN[..10];
-        for text in [format!("{unauthorized:?} {unauthorized}"), format!("{invalid:?} {invalid}"), page.to_string(), format!("{cut:?}")] {
-            assert!(!text.contains(partial), "{text}");
-        }
-        let anonymous = test_client(&server.base).get_json::<Value>("unauthorized", &[]).await.unwrap_err();
-        assert!(format!("{anonymous:?}").contains(MARKER_TOKEN), "a client without a token keeps the body as sent");
+        assert!(!request.headers.contains("authorization:"), "{}", request.headers);
+        assert!(!request.headers.contains("cookie:"), "{}", request.headers);
     }
 
     #[tokio::test]

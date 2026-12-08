@@ -1,7 +1,6 @@
 import type { KeyboardEvent } from "react";
-import { Lock, LockOpen } from "lucide-react";
-import { missionEntries, tabMissions, type MissionEntry, type RomanLock } from "./logic/missionState";
-import { romanLockOf, type ArchiveState } from "./state/archiveReducer";
+import { missionEntries, tabMissions, type MissionEntry } from "./logic/missionState";
+import type { ArchiveState } from "./state/archiveReducer";
 import type { ArchiveController } from "./state/archiveController";
 
 interface MissionTabsProps {
@@ -9,19 +8,12 @@ interface MissionTabsProps {
   ctl: Pick<ArchiveController, "switchMission">;
 }
 
-const LOCK_WORDS: Record<RomanLock, string> = {
-  locked: "locked",
-  checking: "checking the token",
-  unlocked: "unlocked",
-  expired: "token no longer accepted",
-};
-
 function tabLabel(entry: MissionEntry): string {
-  return entry.lock && entry.lock !== "unlocked" ? `${entry.label}, ${LOCK_WORDS[entry.lock]}` : `${entry.label}, ${entry.status}`;
+  return `${entry.label}, ${entry.status}`;
 }
 
 export default function MissionTabs({ state, ctl }: MissionTabsProps) {
-  const tabs = tabMissions(missionEntries(state.missions, romanLockOf(state)), state.form.mission);
+  const tabs = tabMissions(missionEntries(state.missions), state.form.mission);
   const current = state.form.mission;
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -53,7 +45,6 @@ export default function MissionTabs({ state, ctl }: MissionTabsProps) {
             data-mission={t.id}
             data-accent={t.accent}
             data-active={selected ? "true" : "false"}
-            data-lock={t.lock ?? undefined}
             aria-selected={selected}
             aria-disabled={!t.enabled}
             aria-controls="mast-results-region"
@@ -65,7 +56,6 @@ export default function MissionTabs({ state, ctl }: MissionTabsProps) {
               if (t.enabled && !selected) ctl.switchMission(t.id);
             }}
           >
-            {t.lock ? t.lock === "unlocked" ? <LockOpen size={11} aria-hidden="true" /> : <Lock size={11} aria-hidden="true" /> : null}
             {t.label}
             <span className="ab-mast-tab-status" data-status={t.status} aria-hidden="true">
               {t.status}

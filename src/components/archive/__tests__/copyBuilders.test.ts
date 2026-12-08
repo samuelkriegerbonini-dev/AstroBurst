@@ -21,10 +21,10 @@ describe("curlCommand", () => {
     expect(curl).not.toMatch(/authorization/i);
   });
 
-  it("adds the token placeholder, never a token, for Roman", () => {
+  it("sends no Authorization header for Roman either", () => {
     const curl = curlCommand("roman", BODY);
     expect(curl.startsWith("curl -X POST https://mast.stsci.edu/search/roman/api/v0.1/search")).toBe(true);
-    expect(curl).toContain(`-H "Authorization: token $MAST_API_TOKEN"`);
+    expect(curl).not.toMatch(/authorization|token/i);
   });
 
   it("escapes single quotes in the body for the shell", () => {

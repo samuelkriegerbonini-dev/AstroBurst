@@ -35,9 +35,6 @@ import {
   mastResolve,
   mastSearch,
   mastThumbnail,
-  mastTokenClear,
-  mastTokenSave,
-  mastTokenStatus,
   onMastDownload,
   onMastProgress,
 } from "../mast";
@@ -118,7 +115,7 @@ const QUERY: MastQuery = {
 };
 
 describe("MAST_COMMANDS", () => {
-  it("lists the 21 command names of the contract, in contract order", () => {
+  it("lists the 18 command names of the contract, in contract order", () => {
     expect(MAST_COMMANDS).toEqual([
       "mast_missions_cmd",
       "mast_probe_mission_cmd",
@@ -129,9 +126,6 @@ describe("MAST_COMMANDS", () => {
       "mast_preview_cmd",
       "mast_products_cmd",
       "mast_cancel_cmd",
-      "mast_token_status_cmd",
-      "mast_token_save_cmd",
-      "mast_token_clear_cmd",
       "mast_cache_info_cmd",
       "mast_cache_clear_cmd",
       "mast_download_cmd",
@@ -155,8 +149,8 @@ describe("MAST error codes", () => {
     const rust = rustSource("core/mast/contract/types.rs");
     const block = rust.slice(rust.indexOf("pub enum MastErrorCode"), rust.indexOf("impl MastErrorCode"));
     const codes = [...block.matchAll(/#\[serde\(rename = "(mast_\w+)"\)\]/g)].map((m) => m[1]);
-    expect(codes).toHaveLength(21);
-    expect(codes[20]).toBe("mast_peek_incomplete");
+    expect(codes).toHaveLength(20);
+    expect(codes[19]).toBe("mast_peek_incomplete");
     expect([...MAST_ERROR_CODES]).toEqual(codes);
   });
 
@@ -340,10 +334,6 @@ describe("MAST command wrappers", () => {
     ],
     ["cancel by prefix", () => mastCancel({ prefix: "g1:" }), "mast_cancel_cmd", { requestIds: null, prefix: "g1:" }],
     ["cancel by id", () => mastCancel({ requestIds: ["g2:preview:x"] }), "mast_cancel_cmd", { requestIds: ["g2:preview:x"], prefix: null }],
-    ["token status", () => mastTokenStatus("token:check", true), "mast_token_status_cmd", { requestId: "token:check", check: true }],
-    ["token status without check", () => mastTokenStatus("token:check", false), "mast_token_status_cmd", { requestId: "token:check", check: false }],
-    ["token save", () => mastTokenSave("token:save", "AB-TEST-TOKEN-0123456789abcdef"), "mast_token_save_cmd", { requestId: "token:save", token: "AB-TEST-TOKEN-0123456789abcdef" }],
-    ["token clear", () => mastTokenClear(), "mast_token_clear_cmd", {}],
     ["cache info", () => mastCacheInfo(), "mast_cache_info_cmd", {}],
     ["cache clear", () => mastCacheClear("images"), "mast_cache_clear_cmd", { kind: "images" }],
     [
@@ -388,9 +378,6 @@ describe("MAST command wrappers", () => {
       mastPreview("p", "jwst", "a", "b.jpg", "large"),
       mastProducts("q", "jwst", ["a"]),
       mastCancel({}),
-      mastTokenStatus("token:check", false),
-      mastTokenSave("token:save", "x"),
-      mastTokenClear(),
       mastCacheInfo(),
       mastCacheClear("all"),
       mastDownload("d", "hst", [CAL_INPUT], false),

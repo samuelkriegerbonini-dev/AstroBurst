@@ -7,9 +7,7 @@ use reqwest::Url;
 use crate::infra::mast::client::{RedirectAllowlist, DEFAULT_BASE_URL};
 use crate::core::mast::errors::OpKind;
 
-pub const DEFAULT_AUTH_URL: &str = "https://auth.mast.stsci.edu";
 pub const ENV_MAST_URL: &str = "ASTROBURST_MAST_URL";
-pub const ENV_MAST_AUTH_URL: &str = "ASTROBURST_MAST_AUTH_URL";
 pub const ENV_MAST_TIMEOUT_MS: &str = "ASTROBURST_MAST_TIMEOUT_MS";
 pub const ENV_MAST_RETRY_MS: &str = "ASTROBURST_MAST_RETRY_MS";
 pub const ENV_TEST_DATA_DIR: &str = "ASTROBURST_TEST_DATA_DIR";
@@ -31,9 +29,7 @@ pub enum HostOverride {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MastSettings {
     pub base_url: String,
-    pub auth_url: String,
     pub base_override: Option<HostOverride>,
-    pub auth_override: Option<HostOverride>,
     pub timeout_override: Option<Duration>,
     pub retry_backoff: Duration,
     pub test_data_dir: Option<PathBuf>,
@@ -43,9 +39,7 @@ impl Default for MastSettings {
     fn default() -> Self {
         Self {
             base_url: DEFAULT_BASE_URL.to_owned(),
-            auth_url: DEFAULT_AUTH_URL.to_owned(),
             base_override: None,
-            auth_override: None,
             timeout_override: None,
             retry_backoff: DEFAULT_RETRY_BACKOFF,
             test_data_dir: None,
@@ -88,7 +82,7 @@ pub const fn default_timeout(kind: OpKind) -> Duration {
     let secs = match kind {
         OpKind::Search | OpKind::Preview | OpKind::Products => 120,
         OpKind::ImageList | OpKind::Download => 60,
-        OpKind::Probe | OpKind::Lookup | OpKind::Thumbnail | OpKind::AuthCheck | OpKind::Info => 30,
+        OpKind::Probe | OpKind::Lookup | OpKind::Thumbnail => 30,
     };
     Duration::from_secs(secs)
 }
@@ -107,15 +101,6 @@ impl MastSettings {
                     settings.base_override = Some(host);
                 }
                 None => log::warn!("{ENV_MAST_URL} ignored: expected https://<host>.stsci.edu or http://127.0.0.1:<port>"),
-            }
-        }
-        if let Some(raw) = read_var(&lookup, ENV_MAST_AUTH_URL) {
-            match parse_override(&raw) {
-                Some((base, host)) => {
-                    settings.auth_url = base;
-                    settings.auth_override = Some(host);
-                }
-                None => log::warn!("{ENV_MAST_AUTH_URL} ignored: expected https://<host>.stsci.edu or http://127.0.0.1:<port>"),
             }
         }
         if let Some(raw) = read_var(&lookup, ENV_MAST_TIMEOUT_MS) {
@@ -206,22 +191,18 @@ mod tests {
         assert_eq!(defaults.timeout(OpKind::Thumbnail), Duration::from_secs(30));
         assert_eq!(defaults.timeout(OpKind::Preview), Duration::from_secs(120));
         assert_eq!(defaults.timeout(OpKind::Products), Duration::from_secs(120));
-        assert_eq!(defaults.timeout(OpKind::AuthCheck), Duration::from_secs(30));
-        assert_eq!(defaults.timeout(OpKind::Info), Duration::from_secs(30));
         assert_eq!(defaults.retry_backoff, Duration::from_secs(1));
 
         let canned = with(&[
             (ENV_MAST_URL, "http://127.0.0.1:43123/"),
-            (ENV_MAST_AUTH_URL, "http://127.0.0.1:43123"),
             (ENV_MAST_TIMEOUT_MS, "4000"),
             (ENV_MAST_RETRY_MS, "250"),
         ]);
         assert_eq!(canned.retry_backoff, Duration::from_millis(250));
         assert_eq!(canned.base_url, "http://127.0.0.1:43123");
-        assert_eq!(canned.auth_url, "http://127.0.0.1:43123");
         assert_eq!(canned.base_override, Some(HostOverride::Loopback(43123)));
         assert_eq!(canned.cache_dir_name(), TEST_CACHE_DIR);
-        for kind in [OpKind::Search, OpKind::Thumbnail, OpKind::Info] {
+        for kind in [OpKind::Search, OpKind::Thumbnail, OpKind::Download] {
             assert_eq!(canned.timeout(kind), Duration::from_millis(4000));
         }
         let list = canned.redirect_allowlist();
@@ -229,12 +210,11 @@ mod tests {
         assert!(!list.allows(&Url::parse("http://127.0.0.1:43124/x").unwrap()));
         assert!(list.allows(&Url::parse("https://stpubdata.s3.us-east-1.amazonaws.com/x").unwrap()));
 
-        let mirror = with(&[(ENV_MAST_URL, "https://MastDev.STScI.edu"), (ENV_MAST_AUTH_URL, "https://auth.mastdev.stsci.edu:8443")]);
+        let mirror = with(&[(ENV_MAST_URL, "https://MastDev.STScI.edu")]);
         assert_eq!(mirror.base_url, "https://mastdev.stsci.edu");
         assert_eq!(mirror.base_override, Some(HostOverride::Https("mastdev.stsci.edu".into())));
         assert_eq!(mirror.cache_dir_name(), TEST_CACHE_DIR);
         assert!(mirror.redirect_allowlist().allows(&Url::parse("https://mastdev.stsci.edu/x").unwrap()));
-        assert_eq!(mirror.auth_url, "https://auth.mastdev.stsci.edu:8443");
 
         for rejected in [
             "https://mirror.example.org",
@@ -252,9 +232,8 @@ mod tests {
             "not a url",
             "",
         ] {
-            let settings = with(&[(ENV_MAST_URL, rejected), (ENV_MAST_AUTH_URL, rejected)]);
+            let settings = with(&[(ENV_MAST_URL, rejected)]);
             assert_eq!(settings.base_url, DEFAULT_BASE_URL, "{rejected}");
-            assert_eq!(settings.auth_url, DEFAULT_AUTH_URL, "{rejected}");
             assert_eq!(settings.base_override, None, "{rejected}");
             assert_eq!(settings.cache_dir_name(), CACHE_DIR, "{rejected}");
         }

@@ -178,11 +178,6 @@ where
         .collect())
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthCheck {
-    pub authorized: bool,
-}
-
 pub(crate) fn lenient_search_params<'de, D>(deserializer: D) -> Result<SearchParams, D::Error>
 where
     D: Deserializer<'de>,
@@ -512,14 +507,6 @@ mod tests {
             assert!(!decoded.info.is_empty(), "{name}");
             assert!(decoded.total_results >= 0, "{name}");
         }
-    }
-
-    #[test]
-    fn auth_check_keeps_authorized_flag() {
-        let denied: AuthCheck = serde_json::from_str(r#"{"authorized":false}"#).unwrap();
-        let granted: AuthCheck = serde_json::from_str(r#"{"authorized":true,"extra":1}"#).unwrap();
-        assert!(!denied.authorized);
-        assert!(granted.authorized);
     }
 
     #[test]

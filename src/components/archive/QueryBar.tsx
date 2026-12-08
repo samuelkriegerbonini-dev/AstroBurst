@@ -5,12 +5,11 @@ import MoreMenu from "./MoreMenu";
 import QuickFilters, { ViewToggle } from "./QuickFilters";
 import PresetPicker from "./PresetPicker";
 import { ActiveFilters, FilterPanel, FiltersToggle } from "./ObjectFilters";
-import { currentMission, resultsState, romanLockOf, type ArchiveState } from "./state/archiveReducer";
+import { currentMission, resultsState, type ArchiveState } from "./state/archiveReducer";
 import type { ArchiveController } from "./state/archiveController";
 import { interpretQuery, QUERY_KINDS, type QueryKind } from "./logic/interpretQuery";
 import { EMPTY_QUERY_HINT, browserStorage, loadFiltersOpen, saveFiltersOpen } from "./logic/buildQuery";
-import { ROMAN_SEARCH_DISABLED, resultsGate } from "./logic/missionState";
-import { ROMAN_SEARCH_HINT } from "./logic/romanPanel";
+import { authorizedOnlyText, resultsGate } from "./logic/missionState";
 
 interface QueryBarProps {
   state: ArchiveState;
@@ -20,7 +19,6 @@ interface QueryBarProps {
 }
 
 const ERROR_ID = "mast-query-error";
-const SEARCH_HINT_ID = "mast-search-hint";
 const KIND_TITLES: Record<QueryKind, string> = {
   name: "Resolved with MAST name lookup, then searched by position",
   coordinates: "Searched by position (RA and Dec in degrees or sexagesimal)",
@@ -31,8 +29,8 @@ const KIND_TITLES: Record<QueryKind, string> = {
 function searchBlockReason(state: ArchiveState): string | null {
   const mission = currentMission(state);
   if (!mission) return "MAST missions are loading";
-  const gate = resultsGate(mission, romanLockOf(state));
-  if (gate === "locked") return ROMAN_SEARCH_DISABLED;
+  const gate = resultsGate(mission);
+  if (gate === "locked") return authorizedOnlyText(mission.label);
   if (gate === "unavailable") return mission.note ?? `MAST does not serve ${mission.label} searches right now`;
   if (!state.form.text.trim()) return EMPTY_QUERY_HINT;
   return null;
@@ -241,7 +239,6 @@ export default function QueryBar({ state, ctl, queryRef, onLeaveQuery }: QueryBa
             className="ab-btn-primary ab-mast-search-btn"
             disabled={!!blocked}
             aria-disabled={!!blocked}
-            aria-describedby={blocked === ROMAN_SEARCH_DISABLED ? SEARCH_HINT_ID : undefined}
             title={blocked ?? "Search (Enter)"}
             onClick={() => void ctl.search()}
           >
@@ -249,11 +246,6 @@ export default function QueryBar({ state, ctl, queryRef, onLeaveQuery }: QueryBa
           </button>
         )}
       </div>
-      {blocked === ROMAN_SEARCH_DISABLED ? (
-        <p id={SEARCH_HINT_ID} data-testid="mast-search-hint" className="ab-mast-query-hint">
-          {ROMAN_SEARCH_HINT}
-        </p>
-      ) : null}
       {queryError ? (
         <p id={ERROR_ID} data-testid="mast-query-error" className="ab-mast-query-error">
           {queryError.text}

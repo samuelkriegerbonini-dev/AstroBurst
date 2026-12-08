@@ -1,8 +1,7 @@
-import type { MastError, MastMission, MastMissionId, MastTokenStatus } from "../../../shared/types/mast";
+import type { MastError, MastMission, MastMissionId } from "../../../shared/types/mast";
 import { errorView, operationName } from "./errorCopy";
 import { downloadsOffered } from "./downloadView";
 
-export type RomanLock = "locked" | "checking" | "unlocked" | "expired";
 export type MissionAccent = "amber" | "sky" | "violet" | "muted";
 export type ResultsGate = "open" | "locked" | "unavailable";
 
@@ -12,15 +11,8 @@ export interface MissionEntry {
   placement: "tab" | "more";
   enabled: boolean;
   reason: string | null;
-  lock: RomanLock | null;
   accent: MissionAccent;
   status: string;
-}
-
-export interface TokenView {
-  status: MastTokenStatus | null;
-  checking: boolean;
-  expired: boolean;
 }
 
 export interface ViewAvailability {
@@ -34,22 +26,16 @@ export interface ViewAvailability {
 
 export const TAB_MISSIONS: readonly MastMissionId[] = ["jwst", "hst", "roman"];
 export const MORE_ORDER: readonly MastMissionId[] = ["iue", "classy", "ullyses", "roman_cgi", "roman_spectra", "tess", "multi_mission"];
-export const ROMAN_SEARCH_DISABLED = "Roman needs an authorized MAST token";
 
 export const STATUS_OPEN = "open";
-export const STATUS_TOKEN = "token";
-export const STATUS_NOT_PROCESSED = "token, not processed";
+export const STATUS_AUTHORIZED_ONLY = "authorized users only";
 export const STATUS_NOT_SERVED = "not served by MAST";
 export const STATUS_UNSUPPORTED = "not in AstroBurst";
 
 const ACCENTS: Partial<Record<MastMissionId, MissionAccent>> = { jwst: "amber", hst: "sky", roman: "violet" };
 
-export function romanLock(token: TokenView): RomanLock {
-  if (token.checking) return "checking";
-  const status = token.status;
-  if (!status || !status.present) return "locked";
-  if (token.expired) return "expired";
-  return status.authorized === true ? "unlocked" : "locked";
+export function authorizedOnlyText(label: string): string {
+  return `MAST answers ${label} searches only for authorized users.`;
 }
 
 function notDeployedReason(m: MastMission): string {
@@ -66,25 +52,21 @@ export function offerText(m: Pick<MastMission, "capabilities">): string {
   return m.capabilities.images ? listText([...parts, "previews"]) : `${listText(parts)}; no preview images at MAST`;
 }
 
-function entryFor(m: MastMission, roman: RomanLock): MissionEntry {
+function entryFor(m: MastMission): MissionEntry {
   const placement = TAB_MISSIONS.includes(m.id) ? "tab" : "more";
   const accent = ACCENTS[m.id] ?? "muted";
   const entry = { id: m.id, label: m.label, placement, accent } as const;
-  if (m.id === "roman") return { ...entry, enabled: true, reason: null, lock: roman, status: roman === "unlocked" ? STATUS_OPEN : STATUS_TOKEN };
-  if (m.availability === "not_deployed") return { ...entry, enabled: false, reason: notDeployedReason(m), lock: null, status: STATUS_NOT_SERVED };
-  if (m.availability === "token" && !m.capabilities.search) {
-    return { ...entry, enabled: false, reason: m.note ?? "needs a MAST token; not processed by AstroBurst", lock: null, status: STATUS_NOT_PROCESSED };
-  }
+  if (m.availability === "not_deployed") return { ...entry, enabled: false, reason: notDeployedReason(m), status: STATUS_NOT_SERVED };
   if (m.availability === "unsupported" || !m.capabilities.search) {
-    return { ...entry, enabled: false, reason: m.note ?? "not supported by AstroBurst yet", lock: null, status: STATUS_UNSUPPORTED };
+    return { ...entry, enabled: false, reason: m.note ?? "not supported by AstroBurst yet", status: STATUS_UNSUPPORTED };
   }
-  if (m.availability === "token") return { ...entry, enabled: false, reason: m.note ?? "needs a MAST token", lock: null, status: STATUS_TOKEN };
+  if (m.availability === "token") return { ...entry, enabled: false, reason: m.note ?? authorizedOnlyText(m.label), status: STATUS_AUTHORIZED_ONLY };
   const reason = placement === "more" ? offerText(m) : null;
-  return { ...entry, enabled: true, reason, lock: null, status: STATUS_OPEN };
+  return { ...entry, enabled: true, reason, status: STATUS_OPEN };
 }
 
-export function missionEntries(missions: readonly MastMission[], roman: RomanLock): MissionEntry[] {
-  return missions.map((m) => entryFor(m, roman));
+export function missionEntries(missions: readonly MastMission[]): MissionEntry[] {
+  return missions.map(entryFor);
 }
 
 export function tabMissions(entries: readonly MissionEntry[], current: MastMissionId): MissionEntry[] {
@@ -113,8 +95,7 @@ export function viewAvailability(m: MastMission): ViewAvailability {
   };
 }
 
-export function resultsGate(m: MastMission, roman: RomanLock): ResultsGate {
-  if (m.id === "roman") return roman === "unlocked" ? "open" : "locked";
+export function resultsGate(m: MastMission): ResultsGate {
   if (m.availability === "not_deployed" || m.availability === "unsupported" || !m.capabilities.search) return "unavailable";
   if (m.availability === "token") return "locked";
   return "open";
@@ -169,8 +150,8 @@ export interface MoreMenuView {
   notServed: MoreEntry[];
 }
 
-export function moreMenuView(missions: readonly MastMission[], roman: RomanLock, probes: MissionProbes, current: MastMissionId, now: number): MoreMenuView {
-  const { enabled, disabled } = moreMenu(missionEntries(missions, roman));
+export function moreMenuView(missions: readonly MastMission[], probes: MissionProbes, current: MastMissionId, now: number): MoreMenuView {
+  const { enabled, disabled } = moreMenu(missionEntries(missions));
   const view = (e: MissionEntry) => moreEntry(e, missions.find((m) => m.id === e.id), probes[e.id], current, now);
   const all = disabled.map(view);
   return { enabled: enabled.map(view), disabled: all.filter((e) => e.check === null), notServed: all.filter((e) => e.check !== null) };

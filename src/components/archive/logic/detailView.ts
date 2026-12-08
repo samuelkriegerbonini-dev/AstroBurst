@@ -34,7 +34,6 @@ export const STRIP_PRIORITY = 6;
 export const REPRESENTATIVE_STEM = "_representative";
 
 const SIZE_EDGE: Record<PreviewSize, number> = { pane: 2048, large: 4096 };
-const TOKEN_MISSIONS: readonly MastMissionId[] = ["roman", "roman_cgi"];
 const BYTE_UNITS: readonly number[] = [1e12, 1e9, 1e6, 1e3];
 const SEP = " · ";
 
@@ -64,7 +63,7 @@ export function entryTitle(entry: MastImageEntry): string {
 }
 
 export function previewsAllowed(row: Pick<MastRow, "access" | "releaseDate">, mission: MastMission): boolean {
-  return mission.capabilities.images && (isPublic(row) || TOKEN_MISSIONS.includes(mission.id));
+  return mission.capabilities.images && isPublic(row);
 }
 
 export function detailHeader(row: MastRow, missionLabel: string): DetailHeader {

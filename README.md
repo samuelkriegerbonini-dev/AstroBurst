@@ -38,7 +38,7 @@
 </p>
 <p align="center"><em>The Pillars of Creation from three JWST NIRCam mosaics (jw02739), F444W to red, F200W to green and F090W to blue, aligned through their WCS, level-matched and stretched in the compose wizard.</em></p>
 
-**Version:** 0.9.0. What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
+**Version:** 0.9.3. What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 
 ## What it is
 

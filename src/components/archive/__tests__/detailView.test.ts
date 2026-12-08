@@ -112,12 +112,13 @@ describe("tabs and access", () => {
     expect(tabLabels({ set: null, products: null, previewsEnabled: false }).previews).toBe("Previews (none)");
   });
 
-  it("allows previews for public data of missions with images, and for exclusive data only with a token mission", () => {
+  it("allows previews only for public data of missions with images, Roman included", () => {
     const pub = row("a");
     const excl = row("b", { access: "PROPRIETARY" });
     expect(previewsAllowed(pub, missionById("jwst"))).toBe(true);
     expect(previewsAllowed(excl, missionById("jwst"))).toBe(false);
-    expect(previewsAllowed(excl, missionById("roman"))).toBe(true);
+    expect(previewsAllowed(pub, missionById("roman"))).toBe(true);
+    expect(previewsAllowed(excl, missionById("roman"))).toBe(false);
     expect(previewsAllowed(pub, missionById("iue"))).toBe(false);
     expect(EXCLUSIVE_PREVIEWS_TEXT).toBe("MAST serves no preview of exclusive-access data to anonymous users.");
   });

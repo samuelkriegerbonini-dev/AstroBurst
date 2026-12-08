@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
@@ -13,24 +13,23 @@ use crate::core::mast::errors::{bad_input, internal};
 use crate::core::mast::types::{
     MastCacheInfo, MastCacheKind, MastCmdError, MastDownloadInput, MastDownloadItem, MastErrorCode, MastFootprintInput, MastFootprintRegions,
     MastFootprintSet, MastImageRef, MastImageSet, MastLevelClass, MastMission, MastMissionId, MastPeek, MastPreset, MastPreviewRef,
-    MastProductList, MastProgressEvent, MastQuery, MastResolved, MastSearchPage, MastTokenStatus, PreviewSize,
+    MastProductList, MastProgressEvent, MastQuery, MastResolved, MastSearchPage, PreviewSize,
 };
 use crate::core::mast::{footprints, presets};
 use crate::infra::image_source::load_plane_header;
 use crate::infra::wcs_source::load_wcs;
-use crate::infra::mast::auth::TokenStore;
 use crate::infra::mast::cache::cache_root;
 use crate::infra::mast::peek::{self, PeekRequest};
-use crate::infra::mast::queue::{DownloadAuth, DownloadQueue, EnqueueRequest, QueueConfig, DOWNLOAD_EVENT};
+use crate::infra::mast::queue::{DownloadQueue, EnqueueRequest, QueueConfig, DOWNLOAD_EVENT};
 use crate::infra::mast::settings::{self, MastSettings};
 use crate::infra::mast::{service, transfer, MastHub};
+use crate::infra::config;
 use crate::infra::net::paths;
 
 pub const PROGRESS_EVENT: &str = "mast:progress";
-pub const RESTORE_REQUEST_ID: &str = "token:restore";
+pub const TOKEN_SERVICE_OF_EARLIER_VERSIONS: &str = "mast";
 const REQUEST_ID: &str = "requestId";
 const REASON_LIMIT: usize = 200;
-const SECRET_REASON: &str = "must be a string";
 
 pub struct Arg<T>(Result<T, String>);
 
@@ -45,26 +44,19 @@ impl<T> Arg<T> {
     pub fn get(self, field: &str) -> Result<T, MastCmdError> {
         self.0.map_err(|reason| bad_input(field, &reason.chars().take(REASON_LIMIT).collect::<String>()))
     }
-
-    pub fn get_secret(self, field: &str) -> Result<T, MastCmdError> {
-        self.0.map_err(|_| bad_input(field, SECRET_REASON))
-    }
 }
 
 pub struct MastState(Result<Arc<MastHub>, MastCmdError>);
 
 impl MastState {
-    pub fn open(settings: MastSettings, local_data: Option<PathBuf>, store: Option<TokenStore>) -> Self {
+    pub fn open(settings: MastSettings, local_data: Option<PathBuf>) -> Self {
         let Some(local_data) = local_data else {
             log::warn!("MAST is unavailable: no local data folder");
             return Self(Err(MastCmdError::new(MastErrorCode::Cache, "the local data folder is not available")));
         };
         let root = cache_root(&local_data, &settings);
         match MastHub::new(settings, root) {
-            Ok(hub) => Self(Ok(Arc::new(match store {
-                Some(store) => hub.with_token_store(store),
-                None => hub,
-            }))),
+            Ok(hub) => Self(Ok(Arc::new(hub))),
             Err(error) => {
                 log::warn!("MAST is unavailable: {error}");
                 Self(Err(MastCmdError::new(MastErrorCode::Network, "the MAST client could not be created")))
@@ -78,25 +70,27 @@ impl MastState {
 }
 
 pub fn install(app: &tauri::App) {
-    let store = match TokenStore::system() {
-        Ok(store) => Some(store),
-        Err(error) => {
-            log::warn!("MAST token storage is unavailable: {error}");
-            None
-        }
-    };
     let settings = settings::settings();
     close_test_config(app, settings);
-    let state = MastState::open(settings.clone(), settings.local_data_dir(app.path().app_local_data_dir().ok()), store);
+    match config::config_dir() {
+        Ok(dir) => delete_token_saved_by_earlier_versions(&dir),
+        Err(error) => log::warn!("the config folder is unavailable: {error}"),
+    }
+    let state = MastState::open(settings.clone(), settings.local_data_dir(app.path().app_local_data_dir().ok()));
     if let Ok(hub) = state.hub() {
         tauri::async_runtime::spawn(warm_up(hub));
     }
-    let hub = state.hub().ok();
     app.manage(state);
-    app.manage(downloads(app, settings, hub));
+    app.manage(downloads(app, settings));
 }
 
-fn downloads(app: &tauri::App, settings: &MastSettings, hub: Option<Arc<MastHub>>) -> DownloadQueue {
+pub fn delete_token_saved_by_earlier_versions(config_dir: &Path) {
+    if let Err(error) = config::delete_api_key_in(config_dir, TOKEN_SERVICE_OF_EARLIER_VERSIONS) {
+        log::warn!("the MAST token saved by an earlier version could not be deleted: {error:#}");
+    }
+}
+
+fn downloads(app: &tauri::App, settings: &MastSettings) -> DownloadQueue {
     let reserved: Vec<PathBuf> = [app.path().app_data_dir(), app.path().app_local_data_dir()].into_iter().filter_map(Result::ok).collect();
     let storage_settings = settings.clone();
     let handle = app.handle().clone();
@@ -109,7 +103,6 @@ fn downloads(app: &tauri::App, settings: &MastSettings, hub: Option<Arc<MastHub>
             let _ = handle.emit(DOWNLOAD_EVENT, item);
         }),
     })
-    .with_credential(Arc::new(move || hub.as_deref().and_then(download_auth)))
 }
 
 fn close_test_config(app: &tauri::App, settings: &MastSettings) {
@@ -121,12 +114,7 @@ fn close_test_config(app: &tauri::App, settings: &MastSettings) {
 }
 
 pub async fn warm_up(hub: Arc<MastHub>) {
-    let evicting = Arc::clone(&hub);
-    let eviction = tokio::task::spawn_blocking(move || service::evict_cache(&evicting));
-    if let Err(error) = service::token_status(&hub, RESTORE_REQUEST_ID, false).await {
-        log::warn!("MAST token was not restored: {error}");
-    }
-    if eviction.await.is_err() {
+    if tokio::task::spawn_blocking(move || service::evict_cache(&hub)).await.is_err() {
         log::warn!("MAST cache eviction did not finish");
     }
 }
@@ -197,22 +185,6 @@ pub async fn products(
 
 pub fn cancel(hub: &MastHub, request_ids: Option<Vec<String>>, prefix: Option<String>) -> Result<usize, MastCmdError> {
     hub.registry().cancel(request_ids.as_deref(), prefix.as_deref())
-}
-
-pub async fn token_status(hub: Arc<MastHub>, request_id: String, check: bool) -> Result<MastTokenStatus, MastCmdError> {
-    if check {
-        return registered(hub, request_id, |hub, id| async move { service::token_status(&hub, &id, true).await }).await;
-    }
-    service::token_status(&hub, &request_id, false).await
-}
-
-pub async fn token_save(hub: Arc<MastHub>, request_id: String, token: String) -> Result<MastTokenStatus, MastCmdError> {
-    registered(hub, request_id, |hub, id| async move { service::token_save(&hub, &id, &token).await }).await
-}
-
-pub fn download_auth(hub: &MastHub) -> Option<DownloadAuth> {
-    let (token, transport) = hub.auth_session().credential()?;
-    Some(DownloadAuth { token, transport })
 }
 
 pub fn presets(state: &MastState) -> Result<Vec<MastPreset>, MastCmdError> {
@@ -352,22 +324,6 @@ pub async fn mast_cancel_cmd(
 }
 
 #[tauri::command]
-pub async fn mast_token_status_cmd(state: State<'_, MastState>, request_id: Arg<String>, check: Arg<bool>) -> Result<MastTokenStatus, MastCmdError> {
-    token_status(state.hub()?, request_id.get(REQUEST_ID)?, check.get("check")?).await
-}
-
-#[tauri::command]
-pub async fn mast_token_save_cmd(state: State<'_, MastState>, request_id: Arg<String>, token: Arg<String>) -> Result<MastTokenStatus, MastCmdError> {
-    token_save(state.hub()?, request_id.get(REQUEST_ID)?, token.get_secret("token")?).await
-}
-
-#[tauri::command]
-pub async fn mast_token_clear_cmd(state: State<'_, MastState>) -> Result<MastTokenStatus, MastCmdError> {
-    let hub = state.hub()?;
-    service::token_clear(&hub).await
-}
-
-#[tauri::command]
 pub async fn mast_cache_info_cmd(state: State<'_, MastState>) -> Result<MastCacheInfo, MastCmdError> {
     cache_info(state.hub()?).await
 }
@@ -390,7 +346,6 @@ pub async fn mast_download_cmd(
         mission: mission.get("mission")?,
         items: items.get("items")?,
         open: open.get("open")?,
-        auth: None,
     };
     state.enqueue(request).await
 }
@@ -456,16 +411,15 @@ mod tests {
     use crate::core::mast::query::PAGE_LIMIT;
     use crate::core::mast::types::{LevelFilter, MastErrorCode, MastFilterValues, MastWhere, ObjectCategory, ObjectType, ProgressStage};
     use crate::infra::mast::cache::dir_info;
-    use crate::infra::mast::settings::{CACHE_DIR, ENV_MAST_AUTH_URL, ENV_MAST_TIMEOUT_MS, ENV_MAST_URL, TEST_CACHE_DIR};
-    use crate::infra::mast::testing::{serve_routes, Route, TestServer, MARKER_TOKEN};
-    use crate::infra::mast::SecretToken;
+    use crate::infra::mast::settings::{CACHE_DIR, ENV_MAST_TIMEOUT_MS, ENV_MAST_URL, TEST_CACHE_DIR};
+    use crate::infra::mast::testing::{serve_routes, Route, TestServer};
     use regex::Regex;
     use serde_json::json;
     use std::path::Path;
     use std::time::{Duration, SystemTime};
     use tempfile::TempDir;
 
-    const MAST_COMMANDS: [&str; 21] = [
+    const MAST_COMMANDS: [&str; 18] = [
         "mast_missions_cmd",
         "mast_probe_mission_cmd",
         "mast_resolve_cmd",
@@ -475,9 +429,6 @@ mod tests {
         "mast_preview_cmd",
         "mast_products_cmd",
         "mast_cancel_cmd",
-        "mast_token_status_cmd",
-        "mast_token_save_cmd",
-        "mast_token_clear_cmd",
         "mast_cache_info_cmd",
         "mast_cache_clear_cmd",
         "mast_download_cmd",
@@ -489,7 +440,7 @@ mod tests {
         "mast_peek_cmd",
     ];
 
-    const CONTRACT_ARGS: [(&str, &[&str]); 21] = [
+    const CONTRACT_ARGS: [(&str, &[&str]); 18] = [
         ("mast_missions_cmd", &[]),
         ("mast_probe_mission_cmd", &["mission"]),
         ("mast_resolve_cmd", &["requestId", "name"]),
@@ -499,9 +450,6 @@ mod tests {
         ("mast_preview_cmd", &["requestId", "mission", "datasetId", "filename", "size"]),
         ("mast_products_cmd", &["requestId", "mission", "datasetIds", "refresh"]),
         ("mast_cancel_cmd", &["requestIds", "prefix"]),
-        ("mast_token_status_cmd", &["requestId", "check"]),
-        ("mast_token_save_cmd", &["requestId", "token"]),
-        ("mast_token_clear_cmd", &[]),
         ("mast_cache_info_cmd", &[]),
         ("mast_cache_clear_cmd", &["kind"]),
         ("mast_download_cmd", &["requestId", "mission", "items", "open"]),
@@ -593,7 +541,6 @@ mod tests {
         mission: Arg<MastMissionId>,
         filename: Arg<Option<String>>,
         request_ids: Arg<Option<Vec<String>>>,
-        token: Arg<String>,
     }
 
     fn sample(value: serde_json::Value) -> Sample {
@@ -606,14 +553,12 @@ mod tests {
             "requestId": "g1:search",
             "mission": "roman_cgi",
             "filename": "a_thumb.jpg",
-            "requestIds": ["g1:a", "g1:b"],
-            "token": MARKER_TOKEN
+            "requestIds": ["g1:a", "g1:b"]
         }));
         assert_eq!(good.request_id.get(REQUEST_ID).unwrap(), "g1:search");
         assert_eq!(good.mission.get("mission").unwrap(), MastMissionId::RomanCgi);
         assert_eq!(good.filename.get("filename").unwrap().as_deref(), Some("a_thumb.jpg"));
         assert_eq!(good.request_ids.get("requestIds").unwrap(), Some(vec!["g1:a".to_owned(), "g1:b".to_owned()]));
-        assert_eq!(good.token.get_secret("token").unwrap(), MARKER_TOKEN);
 
         let absent = sample(json!({"filename": null, "requestIds": null}));
         for error in [absent.request_id.get(REQUEST_ID).unwrap_err(), absent.mission.get("mission").unwrap_err()] {
@@ -622,7 +567,6 @@ mod tests {
         }
         assert_eq!(absent.filename.get("filename").unwrap(), None);
         assert_eq!(absent.request_ids.get("requestIds").unwrap(), None);
-        assert_eq!(absent.token.get_secret("token").unwrap_err().message, "token: must be a string");
         let missing = sample(json!({}));
         assert_eq!(missing.filename.get("filename").unwrap(), None);
         assert!(missing.request_id.get(REQUEST_ID).unwrap_err().message.starts_with("requestId: "));
@@ -631,8 +575,7 @@ mod tests {
             "requestId": 7,
             "mission": "tess2",
             "filename": ["a"],
-            "requestIds": "g1:",
-            "token": 98765432109876543u64
+            "requestIds": "g1:"
         }));
         let error = wrong.mission.get("mission").unwrap_err();
         assert_eq!(error.code, MastErrorCode::BadInput);
@@ -642,17 +585,12 @@ mod tests {
         assert!(wrong.request_id.get(REQUEST_ID).unwrap_err().message.starts_with("requestId: "));
         assert!(wrong.filename.get("filename").unwrap_err().message.starts_with("filename: "));
         assert!(wrong.request_ids.get("requestIds").unwrap_err().message.starts_with("requestIds: "));
-        let secret = wrong.token.get_secret("token").unwrap_err();
-        assert_eq!(secret.code, MastErrorCode::BadInput);
-        assert_eq!(secret.message, "token: must be a string");
-        let nested = sample(json!({"token": {"value": MARKER_TOKEN}}));
-        assert!(!nested.token.get_secret("token").unwrap_err().message.contains(MARKER_TOKEN));
     }
 
     fn settings_for(base: &str) -> MastSettings {
         let base = base.to_owned();
         MastSettings::from_lookup(move |name| match name {
-            ENV_MAST_URL | ENV_MAST_AUTH_URL => Some(base.clone()),
+            ENV_MAST_URL => Some(base.clone()),
             ENV_MAST_TIMEOUT_MS => Some("30000".to_owned()),
             _ => None,
         })
@@ -661,25 +599,15 @@ mod tests {
     struct Rig {
         server: TestServer,
         cache: TempDir,
-        config: TempDir,
         hub: Arc<MastHub>,
     }
 
     async fn rig(routes: Vec<Route>) -> Rig {
         let server = serve_routes(routes).await;
         let cache = tempfile::tempdir().unwrap();
-        let config = tempfile::tempdir().unwrap();
-        let state = MastState::open(settings_for(&server.base), Some(cache.path().to_path_buf()), Some(TokenStore::new(config.path())));
+        let state = MastState::open(settings_for(&server.base), Some(cache.path().to_path_buf()));
         let hub = state.hub().unwrap();
-        Rig { server, cache, config, hub }
-    }
-
-    fn store_marker(config: &Path) {
-        TokenStore::new(config).save(&SecretToken::new(MARKER_TOKEN).unwrap()).unwrap();
-    }
-
-    fn present(authorized: Option<bool>) -> MastTokenStatus {
-        MastTokenStatus { present: true, authorized }
+        Rig { server, cache, hub }
     }
 
     fn fixture(name: &str) -> String {
@@ -790,29 +718,27 @@ mod tests {
     #[test]
     fn presets_come_from_the_core_table_once_mast_is_available() {
         let local = tempfile::tempdir().unwrap();
-        let state = MastState::open(MastSettings::default(), Some(local.path().to_path_buf()), None);
+        let state = MastState::open(MastSettings::default(), Some(local.path().to_path_buf()));
         let listed = presets(&state).unwrap();
         assert_eq!(listed, crate::core::mast::presets::table());
         assert_eq!(listed.len(), 7);
         assert!(listed.iter().all(|preset| preset.mission == MastMissionId::Jwst));
-        let missing = MastState::open(MastSettings::default(), None, None);
+        let missing = MastState::open(MastSettings::default(), None);
         assert_eq!(presets(&missing).unwrap_err().code, MastErrorCode::Cache);
         assert!(std::fs::read_dir(local.path()).unwrap().next().is_none());
     }
 
     #[tokio::test]
     async fn state_follows_the_url_override_and_reports_a_missing_folder() {
-        let missing = MastState::open(MastSettings::default(), None, None).hub().unwrap_err();
+        let missing = MastState::open(MastSettings::default(), None).hub().unwrap_err();
         assert_eq!(missing.code, MastErrorCode::Cache);
         assert!(missing.message.contains("local data folder"), "{}", missing.message);
 
         let local = tempfile::tempdir().unwrap();
-        let real = MastState::open(MastSettings::default(), Some(local.path().to_path_buf()), None).hub().unwrap();
+        let real = MastState::open(MastSettings::default(), Some(local.path().to_path_buf())).hub().unwrap();
         assert_eq!(real.cache_root(), local.path().join(CACHE_DIR));
-        let no_store = token_status(Arc::clone(&real), "token:check".to_owned(), false).await.unwrap_err();
-        assert_eq!(no_store.code, MastErrorCode::Cache);
 
-        let canned = MastState::open(settings_for("http://127.0.0.1:9"), Some(local.path().to_path_buf()), None).hub().unwrap();
+        let canned = MastState::open(settings_for("http://127.0.0.1:9"), Some(local.path().to_path_buf())).hub().unwrap();
         assert_eq!(canned.cache_root(), local.path().join(TEST_CACHE_DIR));
         assert_eq!(canned.settings().base_url, "http://127.0.0.1:9");
         assert!(std::fs::read_dir(local.path()).unwrap().next().is_none(), "opening the state writes nothing");
@@ -821,78 +747,49 @@ mod tests {
     #[tokio::test]
     async fn registered_commands_are_cancelled_by_id_or_prefix() {
         let rig = rig(vec![
-            Route::get("/info").delay(SLOW).json(r#"{"anon":false}"#),
             Route::get("/search/").delay(SLOW).json("{}"),
             Route::post("/search/").delay(SLOW).json("{}"),
             Route::post("/api/v0/invoke").delay(SLOW).json("{}"),
         ])
         .await;
-        store_marker(rig.config.path());
         let hub = &rig.hub;
-        let check = tokio::spawn(token_status(Arc::clone(hub), "token:check".to_owned(), true));
-        wait_until(hub, 1).await;
-        let save = tokio::spawn(token_save(Arc::clone(hub), "token:save".to_owned(), MARKER_TOKEN.to_owned()));
-        let lookup = tokio::spawn(resolve(Arc::clone(hub), "g7:resolve:m16".to_owned(), "M16".to_owned()));
+        let lookup = tokio::spawn(resolve(Arc::clone(hub), "g8:resolve:m16".to_owned(), "M16".to_owned()));
         let page = tokio::spawn(search(Arc::clone(hub), "g7:search".to_owned(), m16(), false));
         let list = tokio::spawn(image_list(Arc::clone(hub), "g7:list:a".to_owned(), MastMissionId::Jwst, L3.to_owned()));
         let thumb = tokio::spawn(thumbnail(Arc::clone(hub), "g7:thumb:a".to_owned(), MastMissionId::Jwst, L3.to_owned(), MastLevelClass::Combined, None));
         let listing = tokio::spawn(products(Arc::clone(hub), "g7:products:a".to_owned(), MastMissionId::Jwst, vec![L3.to_owned()], false));
-        wait_until(hub, 7).await;
-        for id in ["token:check", "token:save", "g7:resolve:m16", "g7:search", "g7:list:a", "g7:thumb:a", "g7:products:a"] {
+        wait_until(hub, 5).await;
+        for id in ["g8:resolve:m16", "g7:search", "g7:list:a", "g7:thumb:a", "g7:products:a"] {
             assert!(hub.registry().contains(id), "{id}");
         }
-        assert_eq!(cancel(hub, Some(vec!["token:save".to_owned(), "token:check".to_owned()]), Some("g7:".to_owned())).unwrap(), 7);
+        assert_eq!(cancel(hub, Some(vec!["g8:resolve:m16".to_owned()]), Some("g7:".to_owned())).unwrap(), 5);
         let codes = [
-            check.await.unwrap().unwrap_err().code,
-            save.await.unwrap().unwrap_err().code,
             lookup.await.unwrap().unwrap_err().code,
             page.await.unwrap().unwrap_err().code,
             list.await.unwrap().unwrap_err().code,
             thumb.await.unwrap().unwrap_err().code,
             listing.await.unwrap().unwrap_err().code,
         ];
-        assert_eq!(codes, [MastErrorCode::Cancelled; 7]);
+        assert_eq!(codes, [MastErrorCode::Cancelled; 5]);
         assert!(hub.registry().is_empty());
         assert_eq!(cancel(hub, None, None).unwrap(), 0);
         assert_eq!(cancel(hub, None, Some("g7".to_owned())).unwrap_err().code, MastErrorCode::BadInput);
-        assert_eq!(std::fs::read_to_string(rig.config.path().join("mast_api_key.txt")).unwrap(), MARKER_TOKEN);
-        assert!(rig.server.requests().iter().all(|r| r.path() != "/search/roman/api/v0.1/auth_check"));
+        assert!(rig.server.requests().iter().all(|r| r.header("authorization").is_none() && r.header("cookie").is_none()));
     }
 
-    #[tokio::test]
-    async fn downloads_take_the_saved_token_and_its_transport() {
-        let server = serve_routes(vec![
-            Route::get("/info").json(r#"{"anon":false}"#),
-            Route::get("/search/roman/api/v0.1/auth_check").json(r#"{"authorized":true}"#),
-        ])
-        .await;
-        let cache = tempfile::tempdir().unwrap();
-        let config = tempfile::tempdir().unwrap();
-        let hub = MastState::open(settings_for(&server.base), Some(cache.path().to_path_buf()), Some(TokenStore::new(config.path()))).hub().unwrap();
-        assert!(download_auth(&hub).is_none());
-        token_save(Arc::clone(&hub), "token:save".to_owned(), MARKER_TOKEN.to_owned()).await.unwrap();
-        let auth = download_auth(&hub).unwrap();
-        assert_eq!((auth.token.expose(), auth.transport), (MARKER_TOKEN, crate::infra::mast::AuthTransport::Header));
-        assert!(!format!("{auth:?}").contains(MARKER_TOKEN));
-    }
-
-    #[tokio::test]
-    async fn stored_status_read_never_aborts_a_running_check() {
-        let rig = rig(vec![
-            Route::get("/info").delay(Duration::from_millis(400)).json(r#"{"anon":false}"#),
-            Route::get("/search/roman/api/v0.1/auth_check").json(r#"{"authorized":true}"#),
-        ])
-        .await;
-        store_marker(rig.config.path());
-        let check = tokio::spawn(token_status(Arc::clone(&rig.hub), "token:check".to_owned(), true));
-        wait_until(&rig.hub, 1).await;
-        let read = token_status(Arc::clone(&rig.hub), "token:check".to_owned(), false).await.unwrap();
-        assert_eq!(check.await.unwrap().unwrap(), present(Some(true)));
-        assert_eq!(read, present(Some(true)));
-        assert!(rig.hub.registry().is_empty());
-        let bad = token_status(Arc::clone(&rig.hub), "bad id".to_owned(), false).await.unwrap_err();
-        assert_eq!(bad.code, MastErrorCode::BadInput);
-        assert_eq!(rig.server.count("/info"), 1);
+    #[test]
+    fn a_token_saved_by_an_earlier_version_is_deleted_and_other_keys_stay() {
+        let config_dir = tempfile::tempdir().unwrap();
+        config::save_api_key_in(config_dir.path(), "AB-OLD-MAST-TOKEN-0123456789", TOKEN_SERVICE_OF_EARLIER_VERSIONS).unwrap();
+        config::save_api_key_in(config_dir.path(), "astrometry-key", "astrometry").unwrap();
+        let saved_token = config_dir.path().join("mast_api_key.txt");
+        assert!(saved_token.is_file());
+        delete_token_saved_by_earlier_versions(config_dir.path());
+        assert!(!saved_token.exists());
+        assert_eq!(config::load_api_key_in(config_dir.path(), "astrometry").unwrap().as_deref(), Some("astrometry-key"));
+        delete_token_saved_by_earlier_versions(config_dir.path());
+        delete_token_saved_by_earlier_versions(&config_dir.path().join("missing"));
+        assert!(!saved_token.exists());
     }
 
     #[tokio::test]
@@ -952,18 +849,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn warm_up_evicts_over_cap_and_restores_the_token_without_a_request() {
+    async fn warm_up_evicts_over_cap_without_a_request() {
         let server = serve_routes(Vec::new()).await;
         let cache = tempfile::tempdir().unwrap();
-        let config = tempfile::tempdir().unwrap();
-        store_marker(config.path());
         let root = cache.path().join(TEST_CACHE_DIR);
-        let hub = Arc::new(
-            MastHub::new(settings_for(&server.base), root.clone())
-                .unwrap()
-                .with_token_store(TokenStore::new(config.path()))
-                .with_disk_caps(1000, 1000),
-        );
+        let hub = Arc::new(MastHub::new(settings_for(&server.base), root.clone()).unwrap().with_disk_caps(1000, 1000));
         let images = root.join("img").join("jwst").join(L3);
         write_aged(&images.join("old_thumb.jpg"), 600, 300);
         write_aged(&images.join("mid_thumb.jpg"), 600, 200);
@@ -978,7 +868,6 @@ mod tests {
         }
         let own = images.join(format!("dl-{}-0.part", std::process::id()));
         write_aged(&own, 100, 0);
-        assert!(!hub.has_token_client());
         warm_up(Arc::clone(&hub)).await;
         assert!(stale.iter().all(|path| !path.exists()), "stale temporary files survived the warm-up");
         assert!(own.is_file(), "a part file of this process was swept");
@@ -987,13 +876,6 @@ mod tests {
         assert!(!images.join("old_thumb.jpg").exists());
         assert!(dir_info(&root.join("lists")).bytes <= 1000);
         assert!(lists.join("b.images.json").is_file());
-        assert!(hub.has_token_client());
-        assert_eq!(hub.auth_session().authorized(), None);
-        assert!(server.requests().is_empty());
-
-        let bare = Arc::new(MastHub::new(settings_for(&server.base), cache.path().join("other")).unwrap());
-        warm_up(Arc::clone(&bare)).await;
-        assert!(!bare.has_token_client());
         assert!(server.requests().is_empty());
     }
 
@@ -1018,7 +900,7 @@ mod tests {
         body.resize(200_000, b' ');
         let server = serve(Resource::new(body).stall_after(10));
         let local = tempfile::tempdir().unwrap();
-        let hub = MastState::open(settings_for(&server.base), Some(local.path().to_path_buf()), None).hub().unwrap();
+        let hub = MastState::open(settings_for(&server.base), Some(local.path().to_path_buf())).hub().unwrap();
         let request = PeekRequest { mission: MastMissionId::Hst, dataset_id: "j9irw3fwq".into(), filename: "j9irw3fwq_flc.fits".into(), uri: None };
         let id = "g5:peek:j9irw3fwq:j9irw3fwq_flc.fits";
         let task = tokio::spawn(peek(Arc::clone(&hub), id.to_owned(), request.clone()));

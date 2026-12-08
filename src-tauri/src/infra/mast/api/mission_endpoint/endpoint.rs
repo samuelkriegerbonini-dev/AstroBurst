@@ -5,7 +5,7 @@ use super::mission::Mission;
 use crate::infra::mast::client::{ChunkSink, ImageDownload, ImageOp, MastClient, QueryPairs};
 use crate::infra::mast::error::MastResult;
 use crate::infra::mast::models::{
-    AuthCheck, DatasetIds, DatasetProducts, ImageListResult, SearchParams, SearchResults,
+    DatasetIds, DatasetProducts, ImageListResult, SearchParams, SearchResults,
 };
 
 pub(crate) fn present<'a, const N: usize>(
@@ -60,10 +60,6 @@ impl MissionEndpoint {
         T: DeserializeOwned + Default,
     {
         self.client.get_json(&self.path(operation), query).await
-    }
-
-    pub async fn auth_check(&self) -> MastResult<AuthCheck> {
-        self.client.get_json(&self.path("auth_check"), &[]).await
     }
 
     pub async fn list_products<P>(
@@ -225,15 +221,6 @@ mod tests {
             request.target,
             "/search/roman/api/v0.1/get_image_thumbnail?fileset_name=r0001"
         );
-    }
-
-    #[tokio::test]
-    async fn auth_check_decodes_the_authorized_flag() {
-        let (base, server) = serve_once("200 OK", "application/json", br#"{"authorized":false}"#.to_vec()).await;
-        let endpoint = MissionEndpoint::new(test_client(&base), Mission::Roman);
-        let check = endpoint.auth_check().await.unwrap();
-        assert!(!check.authorized);
-        assert_eq!(server.await.unwrap().target, "/search/roman/api/v0.1/auth_check");
     }
 
     #[tokio::test]

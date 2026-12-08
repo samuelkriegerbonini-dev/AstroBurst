@@ -126,7 +126,6 @@ MAST variables, read at start-up only by a server built with `mast`. An invalid 
 | Variable | Accepted values | Meaning |
 |---|---|---|
 | `ASTROBURST_MAST_URL` | `https://<host>.stsci.edu` or `http://127.0.0.1:<port>` | MAST API base URL |
-| `ASTROBURST_MAST_AUTH_URL` | same rule | MAST authentication base URL |
 | `ASTROBURST_MAST_TIMEOUT_MS` | positive integer | Request timeout override in milliseconds |
 | `ASTROBURST_MAST_RETRY_MS` | positive integer | Retry back-off in milliseconds |
 | `ASTROBURST_TEST_DATA_DIR` | absolute path | Moves the whole AstroBurst configuration folder (the config file and the stored API keys) to `<path>/config`; honoured only together with an accepted `ASTROBURST_MAST_URL` |

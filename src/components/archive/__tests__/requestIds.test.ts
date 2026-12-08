@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  TOKEN_CHECK_ID,
-  TOKEN_SAVE_ID,
   generationOf,
   generationPrefix,
   isValidRequestId,
@@ -50,11 +48,6 @@ describe("request ids", () => {
     expect(nonThumbPrefixes(3).every((p) => p.endsWith(":") && isValidRequestId(p))).toBe(true);
   });
 
-  it("uses fixed ids for the token commands", () => {
-    expect(TOKEN_SAVE_ID).toBe("token:save");
-    expect(TOKEN_CHECK_ID).toBe("token:check");
-  });
-
   it("cancels a generation by its prefix, which never matches the next one", () => {
     expect(generationPrefix(1)).toBe("g1:");
     expect(searchId(12).startsWith(generationPrefix(1))).toBe(false);
@@ -64,11 +57,11 @@ describe("request ids", () => {
   it("keeps the generation for page ids", () => {
     expect(generationOf(pageId(7, 1800))).toBe(7);
     expect(generationOf(searchId(7))).toBe(7);
-    expect(generationOf(TOKEN_SAVE_ID)).toBeNull();
+    expect(generationOf("download:1")).toBeNull();
   });
 
   it("produces ids Rust accepts", () => {
-    for (const id of [searchId(1), pageId(2, 200), previewId(9, "jw02739001002_02101_00001", "jw02739001002_02101_00001_nrcalong_cal.jpg", "pane", 3), TOKEN_SAVE_ID]) {
+    for (const id of [searchId(1), pageId(2, 200), previewId(9, "jw02739001002_02101_00001", "jw02739001002_02101_00001_nrcalong_cal.jpg", "pane", 3)]) {
       expect(isValidRequestId(id)).toBe(true);
     }
     expect(isValidRequestId("g1:thumb:a b")).toBe(false);

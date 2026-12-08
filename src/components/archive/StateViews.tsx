@@ -1,11 +1,11 @@
 import { Check, CloudOff, Loader2, Lock, RefreshCw, Telescope, X } from "lucide-react";
 import type { MastError } from "../../shared/types/mast";
-import { currentMission, romanLockOf, unavailableInfo, type ArchiveState } from "./state/archiveReducer";
+import { currentMission, unavailableInfo, type ArchiveState } from "./state/archiveReducer";
 import type { ArchiveController } from "./state/archiveController";
 import { emptyView, notResolvedView } from "./logic/resultsView";
 import { errorDetails, errorView } from "./logic/errorCopy";
 import { NO_OBJECT_FILTERS } from "./logic/objectFilters";
-import { ROMAN_SEARCH_DISABLED, STATUS_OPEN, missionEntries, notDeployedView, viewAvailability } from "./logic/missionState";
+import { STATUS_OPEN, authorizedOnlyText, missionEntries, notDeployedView, viewAvailability } from "./logic/missionState";
 import { useNow } from "./state/useNow";
 
 interface ViewProps {
@@ -138,15 +138,15 @@ export function LockedView({ state }: { state: ArchiveState }) {
   return (
     <div className="ab-mast-state">
       <Lock size={22} aria-hidden="true" className="ab-mast-state-icon" />
-      <p className="ab-mast-state-title">{mission?.id === "roman" ? ROMAN_SEARCH_DISABLED : `${mission?.label ?? "This mission"} needs authorization`}</p>
-      <p className="ab-mast-state-text">MAST answers Roman searches only for authorized users. A MAST API token and Roman access granted by STScI are both needed.</p>
+      <p className="ab-mast-state-title">{`${mission?.label ?? "This mission"} needs authorization`}</p>
+      <p className="ab-mast-state-text">{authorizedOnlyText(mission?.label ?? "this mission")}</p>
     </div>
   );
 }
 
 function searchInsteadMissions(state: ArchiveState): { id: ArchiveState["form"]["mission"]; label: string }[] {
-  return missionEntries(state.missions, romanLockOf(state))
-    .filter((e) => e.placement === "tab" && e.enabled && e.lock === null && e.status === STATUS_OPEN && e.id !== state.form.mission)
+  return missionEntries(state.missions)
+    .filter((e) => e.placement === "tab" && e.enabled && e.status === STATUS_OPEN && e.id !== state.form.mission)
     .map((e) => ({ id: e.id, label: e.label }));
 }
 
@@ -179,7 +179,7 @@ export function UnavailableView({ state, ctl }: ViewProps) {
   if (!mission || !info) return null;
   const notDeployed = mission.availability === "not_deployed" || state.unavailable?.mission === mission.id;
   if (!notDeployed) {
-    const entry = missionEntries(state.missions, romanLockOf(state)).find((e) => e.id === mission.id);
+    const entry = missionEntries(state.missions).find((e) => e.id === mission.id);
     return (
       <div data-testid="mast-unavailable" data-mission={mission.id} className="ab-mast-state">
         <CloudOff size={22} aria-hidden="true" className="ab-mast-state-icon" />

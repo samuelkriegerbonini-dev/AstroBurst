@@ -41,7 +41,7 @@ function run(state: ArchiveState, ...actions: ArchiveAction[]): ArchiveState {
 }
 
 function iueTable(rows: MastRow[], selected: string, rowKey: string | null = null): ArchiveState {
-  const start = run(createInitialState(), { type: "missionsLoaded", missions: MISSIONS }, { type: "tokenStatus", status: { present: false, authorized: null } });
+  const start = run(createInitialState(), { type: "missionsLoaded", missions: MISSIONS });
   return run(
     { ...start, form: { ...start.form, mission: "iue", text: "274.688 -13.792" } },
     { type: "searchStarted", generation: 1, text: "274.688 -13.792", kind: "coordinates", name: null, query: QUERY, at: 0 },
@@ -52,7 +52,7 @@ function iueTable(rows: MastRow[], selected: string, rowKey: string | null = nul
 }
 
 function jwstGallery(rows: MastRow[], selected: string, rowKey: string | null = null): ArchiveState {
-  const start = run(createInitialState(), { type: "missionsLoaded", missions: MISSIONS }, { type: "tokenStatus", status: { present: false, authorized: null } });
+  const start = run(createInitialState(), { type: "missionsLoaded", missions: MISSIONS });
   return run(
     { ...start, form: { ...start.form, text: "274.688 -13.792" } },
     { type: "searchStarted", generation: 1, text: "274.688 -13.792", kind: "coordinates", name: null, query: { ...QUERY, mission: "jwst" }, at: 0 },

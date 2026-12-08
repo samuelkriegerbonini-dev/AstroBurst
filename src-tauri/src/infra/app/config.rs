@@ -9,8 +9,6 @@ use crate::types::config::{AppConfig, CustomFilter, CONFIG_VERSION, RETIRED_FIEL
 use crate::types::constants::DEFAULT_ASTROMETRY_API_URL;
 
 pub const FIELD_ASTROMETRY_API_URL: &str = "astrometry_api_url";
-pub const FIELD_MAST_TOKEN_TRANSPORT: &str = "mast_token_transport";
-pub const MAST_TOKEN_TRANSPORTS: [&str; 2] = ["header", "cookie"];
 pub const FIELD_DATA_DIR_OVERRIDE: &str = "data_dir_override";
 pub const FIELD_MAST_QUOTA_GB: &str = "mast_quota_gb";
 pub const FIELD_FILTER_DATASETS: &str = "filter_datasets";
@@ -214,9 +212,6 @@ fn load_config_at(path: &Path) -> Result<AppConfig> {
 fn refuse_managed_field(field: &str) -> Result<()> {
     if field == FIELD_VERSION {
         bail!("{} is managed by the app and cannot be set directly", FIELD_VERSION);
-    }
-    if field == FIELD_MAST_TOKEN_TRANSPORT {
-        bail!("{} is managed by the MAST token commands and cannot be set directly", FIELD_MAST_TOKEN_TRANSPORT);
     }
     Ok(())
 }
@@ -436,33 +431,6 @@ pub fn update_config_field(
     write_config_field_at(&path, field, value)
 }
 
-pub fn set_mast_token_transport(value: Option<&str>) -> Result<AppConfig> {
-    set_mast_token_transport_in(&config_dir()?, value)
-}
-
-pub fn set_mast_token_transport_in(dir: &Path, value: Option<&str>) -> Result<AppConfig> {
-    fs::create_dir_all(dir).context("Failed to create config directory")?;
-    let _guard = lock_config();
-    set_mast_token_transport_at(&dir.join(CONFIG_FILE), value)
-}
-
-pub fn mast_token_transport_in(dir: &Path) -> Result<Option<String>> {
-    let path = dir.join(CONFIG_FILE);
-    if !path.exists() {
-        return Ok(None);
-    }
-    Ok(load_config_from(&path)?.mast_token_transport)
-}
-
-pub(crate) fn set_mast_token_transport_at(path: &Path, value: Option<&str>) -> Result<AppConfig> {
-    let stored = match value {
-        Some(transport) if MAST_TOKEN_TRANSPORTS.contains(&transport) => serde_json::Value::String(transport.to_owned()),
-        Some(transport) => bail!("Unknown MAST token transport {:?}", transport),
-        None => serde_json::Value::Null,
-    };
-    write_config_field_at(path, FIELD_MAST_TOKEN_TRANSPORT, stored)
-}
-
 pub fn save_api_key(key: &str, service: &str) -> Result<()> {
     save_api_key_in(&config_dir()?, key, service)
 }
@@ -529,9 +497,8 @@ pub fn load_api_key_in(dir: &Path, service: &str) -> Result<Option<String>> {
 mod tests {
     use super::{
         config_dir_from, delete_api_key_in, ensure_https_api_url, is_api_key_file, load_api_key_in, load_config_at, save_api_key_in,
-        set_mast_token_transport_at, update_config_field, update_config_field_at, validate_api_key_service,
-        write_config_file, CONFIG_BACKUP_EXTENSION, FIELD_ASTROMETRY_API_URL,
-        FIELD_MAST_TOKEN_TRANSPORT,
+        update_config_field, update_config_field_at, validate_api_key_service, write_config_file, CONFIG_BACKUP_EXTENSION,
+        FIELD_ASTROMETRY_API_URL,
     };
     use super::{load_config_report_at, validated_data_dir, FIELD_DATA_DIR_OVERRIDE};
     use crate::types::config::{AppConfig, CONFIG_VERSION};
@@ -622,6 +589,21 @@ mod tests {
         assert_eq!(loaded.plate_solve_timeout_secs, 300);
         assert_eq!(loaded.astrometry_api_url, AppConfig::default().astrometry_api_url);
         assert!(!path.with_extension(CONFIG_BACKUP_EXTENSION).exists());
+    }
+
+    #[test]
+    fn a_config_that_still_carries_the_mast_token_transport_loads_and_drops_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_file(&dir);
+        std::fs::write(&path, "{\"version\": 1, \"plate_solve_timeout_secs\": 300, \"mast_token_transport\": \"header\"}").unwrap();
+        let (loaded, warnings) = load_config_report_at(&path).unwrap();
+        assert_eq!(loaded.plate_solve_timeout_secs, 300);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!path.with_extension(CONFIG_BACKUP_EXTENSION).exists());
+        let updated = update_config_field_at(&path, "plate_solve_timeout_secs", json!(250)).unwrap();
+        assert_eq!(updated.plate_solve_timeout_secs, 250);
+        let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(stored.get("mast_token_transport").is_none(), "{stored}");
     }
 
     #[test]
@@ -719,31 +701,6 @@ mod tests {
         assert_eq!(written["version"], json!(CONFIG_VERSION));
         assert!(update_config_field_at(&path, "version", json!(7)).is_err());
         assert_eq!(stored_json(&path)["version"], json!(CONFIG_VERSION));
-    }
-
-    #[test]
-    fn update_config_refuses_mast_token_transport() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = config_file(&dir);
-        let err = update_config_field_at(&path, FIELD_MAST_TOKEN_TRANSPORT, json!("cookie")).unwrap_err().to_string();
-        assert!(err.contains(FIELD_MAST_TOKEN_TRANSPORT), "{err}");
-        assert!(!path.exists(), "the refused update touched the config file");
-        set_mast_token_transport_at(&path, Some("header")).unwrap();
-        assert!(update_config_field_at(&path, FIELD_MAST_TOKEN_TRANSPORT, serde_json::Value::Null).is_err());
-        assert_eq!(load_config_at(&path).unwrap().mast_token_transport.as_deref(), Some("header"));
-    }
-
-    #[test]
-    fn mast_token_transport_is_written_only_through_its_setter() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = config_file(&dir);
-        let updated = set_mast_token_transport_at(&path, Some("cookie")).unwrap();
-        assert_eq!(updated.mast_token_transport.as_deref(), Some("cookie"));
-        assert_eq!(load_config_at(&path).unwrap().mast_token_transport.as_deref(), Some("cookie"));
-        assert!(set_mast_token_transport_at(&path, Some("query")).is_err());
-        assert_eq!(load_config_at(&path).unwrap().mast_token_transport.as_deref(), Some("cookie"));
-        set_mast_token_transport_at(&path, None).unwrap();
-        assert_eq!(load_config_at(&path).unwrap().mast_token_transport, None);
     }
 
     #[test]

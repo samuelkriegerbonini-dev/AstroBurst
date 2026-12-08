@@ -8,7 +8,6 @@ import { MoreMenuList } from "../MoreMenu";
 import { archiveReducer, createInitialState, type ArchiveAction, type ArchiveState } from "../state/archiveReducer";
 import type { ArchiveController } from "../state/archiveController";
 import { clockText, moreMenuView } from "../logic/missionState";
-import { TOKEN_EXPIRY_TEXT } from "../logic/errorCopy";
 import { MISSIONS, page, row } from "./fixtures";
 import type { MastQuery } from "../../../shared/types/mast";
 
@@ -36,7 +35,7 @@ function run(state: ArchiveState, ...actions: ArchiveAction[]): ArchiveState {
 }
 
 function base(): ArchiveState {
-  return run(createInitialState(), { type: "missionsLoaded", missions: MISSIONS }, { type: "tokenStatus", status: { present: false, authorized: null } });
+  return run(createInitialState(), { type: "missionsLoaded", missions: MISSIONS });
 }
 
 function on(mission: MastQuery["mission"], state = base()): ArchiveState {
@@ -59,91 +58,26 @@ function region(state: ArchiveState): string {
   return html(ResultsRegion, { state, ctl, around: null });
 }
 
-describe("Roman panel", () => {
-  it("replaces the results with the access panel and an empty token form when no token is stored", () => {
+describe("Roman tab", () => {
+  it("opens the Roman results like JWST and HST, without an access panel", () => {
     const markup = region(on("roman"));
-    expect(tag(markup, "mast-results")).toContain('data-state="locked"');
-    expect(tag(markup, "mast-roman-panel")).toContain('data-state="none"');
-    expect(markup).toContain("Only authorized users can make search API calls");
-    expect(markup).toContain("(HTTP 401, checked 2026-10-16)");
-    expect(markup).toContain("Roman access on that account, granted by STScI. A token alone is not enough.");
-    expect(markup).toContain("Token on this computer: none");
-    expect(tag(markup, "mast-token-open-page")).not.toBe("");
-    expect(markup).toContain("Open the MAST token page");
-    expect(markup).toContain("opens auth.mast.stsci.edu/token in your browser");
-    const input = tag(markup, "mast-token-input");
-    expect(input).toContain('type="password"');
-    expect(input).toContain('autoComplete="off"');
-    expect(input).toContain('spellCheck="false"');
-    expect(input).not.toContain("value=");
-    expect(tag(markup, "mast-token-submit")).not.toBe("");
-    expect(markup).toContain("Check and save");
-    expect(markup).toContain(TOKEN_EXPIRY_TEXT);
-    expect(markup).toContain("The token is stored only on this computer");
+    expect(tag(markup, "mast-results")).toContain('data-state="idle"');
+    expect(markup).not.toContain("mast-roman-panel");
+    expect(markup).not.toMatch(/token/i);
   });
 
-  it("shows the checks and Cancel with Esc while MAST is asked, without the form", () => {
-    const markup = region(run(on("roman"), { type: "tokenCheckStarted", step: "info" }));
-    expect(tag(markup, "mast-roman-panel")).toContain('data-state="checking"');
-    expect(markup).toContain("Checking with MAST");
-    expect(markup).toContain("Token accepted by auth.mast.stsci.edu");
-    expect(markup).toMatch(/Cancel<kbd[^>]*>Esc<\/kbd>/);
-    expect(markup).not.toContain('data-testid="mast-token-input"');
-  });
-
-  it("collapses to one line above the Roman results once access is confirmed", () => {
-    const markup = region(run(on("roman"), { type: "tokenSaved", status: { present: true, authorized: true }, at: Date.now() }));
-    expect(tag(markup, "mast-results")).not.toContain('data-state="locked"');
-    expect(tag(markup, "mast-roman-panel")).toContain('data-state="authorized"');
-    expect(markup).toContain("Roman access confirmed.");
-    expect(markup).toContain("Manage token");
-    expect(markup).not.toContain('data-testid="mast-token-input"');
-  });
-
-  it("explains a token without Roman access and offers Check again, Replace and Remove", () => {
-    const markup = region(run(on("roman"), { type: "tokenSaved", status: { present: true, authorized: false }, at: Date.now() }));
-    expect(tag(markup, "mast-roman-panel")).toContain('data-state="not-authorized"');
-    expect(markup).toContain("does not have Roman access");
-    expect(markup).toContain("Check again");
-    expect(markup).toContain("Replace token");
-    expect(markup).toContain("Remove token");
-    expect(markup).not.toContain('data-testid="mast-token-input"');
-  });
-
-  it("keeps the form after a rejected token, marks the field invalid and says nothing was saved", () => {
-    const markup = region(
-      run(on("roman"), { type: "tokenCheckStarted", step: "info" }, { type: "tokenSaveFailed", error: { code: "mast_token_rejected", message: "", context: {} }, status: { present: false, authorized: null } }),
-    );
-    expect(tag(markup, "mast-roman-panel")).toContain('data-state="rejected"');
-    expect(markup).toContain("Nothing was saved");
-    const input = tag(markup, "mast-token-input");
-    expect(input).toContain('aria-invalid="true"');
-    expect(input).toMatch(/aria-describedby="[^"]*mast-token-outcome/);
-  });
-
-  it("says an expired token is no longer accepted, with its lifetime", () => {
-    const markup = region(
-      run(on("roman", run(base(), { type: "tokenStatus", status: { present: true, authorized: true } })), { type: "tokenCheckFailed", error: { code: "mast_token_rejected", message: "", context: {} } }),
-    );
-    expect(tag(markup, "mast-roman-panel")).toContain('data-state="expired"');
-    expect(markup).toContain("no longer accepted by MAST");
-    expect(markup).toContain("10 days");
-    expect(markup).toContain("60 days");
-  });
-
-  it("says a check could not reach MAST and keeps the saved token", () => {
-    const markup = region(
-      run(on("roman"), { type: "tokenCheckStarted", step: "info" }, { type: "tokenSaveFailed", error: { code: "mast_network", message: "refused", context: {} }, status: { present: true, authorized: null } }),
-    );
-    expect(tag(markup, "mast-roman-panel")).toContain('data-state="unreachable"');
-    expect(markup).toContain("Token saved. MAST could not be reached to check Roman access.");
-    expect(markup).toContain("Check again");
-  });
-
-  it("shows the Roman status in the query bar and the reason Search is off", () => {
-    const markup = html(QueryBar, { state: on("roman"), ctl });
-    expect(markup).toContain("Search disabled: Roman needs an authorized MAST token");
-    expect(tag(markup, "mast-search")).toContain("disabled");
+  it("shows Roman as an open tab without a lock and enables Search once there is a query", () => {
+    const s = on("roman");
+    const markup = html(QueryBar, { state: { ...s, form: { ...s.form, text: "M16" } }, ctl });
+    const tab = attrTag(markup, 'data-mission="roman"');
+    expect(tab).toContain('aria-disabled="false"');
+    expect(tab).toContain('aria-label="Roman, open"');
+    expect(tab).toContain('data-accent="violet"');
+    expect(tab).not.toContain("data-lock");
+    expect(tag(markup, "mast-search")).toContain('aria-disabled="false"');
+    expect(tag(markup, "mast-search")).not.toMatch(/\sdisabled=""/);
+    expect(markup).not.toContain("mast-search-hint");
+    expect(markup).not.toMatch(/token/i);
   });
 });
 
@@ -157,16 +91,15 @@ describe("More menu", () => {
   });
 
   it("lists IUE, CLASSY and ULLYSES enabled with a status, Roman CGI disabled, and folds the missions MAST does not serve into one line", () => {
-    const cgi = MISSIONS.map((m) => (m.id === "roman_cgi" ? { ...m, note: "needs Roman authorization; coronagraphy is not processed by the app" } : m));
-    const markup = html(MoreMenuList, { view: moreMenuView(cgi, "locked", {}, "jwst", Date.now()), onPick: vi.fn(), onCheck: vi.fn() });
+    const markup = html(MoreMenuList, { view: moreMenuView(MISSIONS, {}, "jwst", Date.now()), onPick: vi.fn(), onCheck: vi.fn() });
     expect(tag(markup, "mast-more-menu")).not.toBe("");
     for (const id of ["iue", "classy", "ullyses"]) expect(attrTag(markup, `data-mission="${id}"`)).toContain('aria-disabled="false"');
     expect(attrTag(markup, 'data-mission="roman_cgi"')).toContain('aria-disabled="true"');
     for (const id of ["roman_spectra", "tess", "multi_mission"]) expect(attrTag(markup, `data-mission="${id}"`)).toBe("");
     expect(markup).toContain("search and metadata; no preview images at MAST");
-    expect(markup).toContain("needs Roman authorization; coronagraphy is not processed by the app");
+    expect(markup).toContain("coronagraphy is not processed by the app");
     expect(markup).toContain('data-status="open"');
-    expect(markup).toContain('data-status="token, not processed"');
+    expect(markup).toContain('data-status="not in AstroBurst"');
     expect(tag(markup, "mast-more-not-served")).not.toBe("");
     expect(markup).toContain("Not served by MAST today (3)");
     expect(markup).toContain("Roman Spectra, TESS, All missions");
@@ -177,7 +110,7 @@ describe("More menu", () => {
 
   it("shows a check in flight on the one Check again of the missions MAST does not serve", () => {
     const at = Date.now();
-    const view = moreMenuView(MISSIONS, "locked", { tess: { stage: "checking", at, error: null }, multi_mission: { stage: "done", at, error: null } }, "jwst", at);
+    const view = moreMenuView(MISSIONS, { tess: { stage: "checking", at, error: null }, multi_mission: { stage: "done", at, error: null } }, "jwst", at);
     const markup = html(MoreMenuList, { view, onPick: vi.fn(), onCheck: vi.fn() });
     expect(attrTag(markup, 'data-check-missions="roman_spectra tess multi_mission"')).toContain('aria-disabled="true"');
     expect(markup).toContain("Checking");
@@ -202,7 +135,7 @@ describe("missions that are not deployed or have no images", () => {
     const markup = region({ ...s, form: { ...s.form, text: "M16" } });
     expect(markup).toContain(">Search JWST instead<");
     expect(markup).toContain(">Search HST instead<");
-    expect(markup).not.toContain("Search Roman instead");
+    expect(markup).toContain(">Search Roman instead<");
     expect(markup).not.toContain("Back to JWST");
   });
 

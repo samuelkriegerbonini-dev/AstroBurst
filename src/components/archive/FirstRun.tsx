@@ -4,7 +4,7 @@ import { SUGGESTIONS, FIRST_RUN_HINTS } from "./logic/suggestions";
 import { aroundLabel, type AroundTarget } from "./logic/aroundQuery";
 
 interface FirstRunProps {
-  ctl: Pick<ArchiveController, "runSuggestion" | "searchAround" | "openRomanAccess">;
+  ctl: Pick<ArchiveController, "runSuggestion" | "searchAround">;
   around: AroundTarget | null;
   onSwitchToWorkspace?: () => void;
 }
@@ -44,10 +44,7 @@ export default function FirstRun({ ctl, around, onSwitchToWorkspace }: FirstRunP
         </div>
       ) : null}
       <p className="ab-mast-hero-note">
-        JWST, HST, IUE, CLASSY and ULLYSES need no account. Roman needs a MAST token and access granted by STScI.{" "}
-        <button type="button" className="ab-mast-link-btn" onClick={() => ctl.openRomanAccess()}>
-          About Roman access
-        </button>
+        JWST, HST, Roman, IUE, CLASSY and ULLYSES need no account.
       </p>
       <p className="ab-mast-hero-note">A query MAST has not seen recently can take a minute; repeats take 1 to 3 s.</p>
       <div className="ab-mast-hints">

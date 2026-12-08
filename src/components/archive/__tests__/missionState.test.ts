@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  ROMAN_SEARCH_DISABLED,
+  authorizedOnlyText,
   checkedText,
   clockText,
   missionEntries,
@@ -8,30 +8,14 @@ import {
   moreMenuView,
   notDeployedView,
   resultsGate,
-  romanLock,
   tabMissions,
   viewAvailability,
 } from "../logic/missionState";
 import { MISSIONS, missionById } from "./fixtures";
 import type { MastError, MastMission } from "../../../shared/types/mast";
 
-describe("romanLock", () => {
-  it("is locked without a token, or with a token MAST has not confirmed", () => {
-    expect(romanLock({ status: null, checking: false, expired: false })).toBe("locked");
-    expect(romanLock({ status: { present: false, authorized: null }, checking: false, expired: false })).toBe("locked");
-    expect(romanLock({ status: { present: true, authorized: false }, checking: false, expired: false })).toBe("locked");
-    expect(romanLock({ status: { present: true, authorized: null }, checking: false, expired: false })).toBe("locked");
-  });
-
-  it("is checking while a check runs, unlocked once authorized, expired after a rejected recheck", () => {
-    expect(romanLock({ status: { present: true, authorized: null }, checking: true, expired: false })).toBe("checking");
-    expect(romanLock({ status: { present: true, authorized: true }, checking: false, expired: false })).toBe("unlocked");
-    expect(romanLock({ status: { present: true, authorized: true }, checking: false, expired: true })).toBe("expired");
-  });
-});
-
 describe("missionEntries", () => {
-  const entries = missionEntries(MISSIONS, "locked");
+  const entries = missionEntries(MISSIONS);
   const byId = Object.fromEntries(entries.map((e) => [e.id, e]));
 
   it("opens JWST and HST as tabs", () => {
@@ -39,61 +23,60 @@ describe("missionEntries", () => {
     expect(byId.hst).toMatchObject({ placement: "tab", enabled: true, reason: null, accent: "sky" });
   });
 
-  it("keeps Roman selectable but locked, with a violet accent", () => {
-    expect(byId.roman).toMatchObject({ placement: "tab", enabled: true, lock: "locked", accent: "violet" });
-    expect(missionEntries(MISSIONS, "unlocked").find((e) => e.id === "roman")?.lock).toBe("unlocked");
-    expect(missionEntries(MISSIONS, "checking").find((e) => e.id === "roman")?.lock).toBe("checking");
-    expect(missionEntries(MISSIONS, "expired").find((e) => e.id === "roman")?.lock).toBe("expired");
+  it("opens Roman as an ordinary tab with a violet accent when the backend reports it open", () => {
+    expect(byId.roman).toEqual({ id: "roman", label: "Roman", placement: "tab", enabled: true, reason: null, accent: "violet", status: "open" });
+    expect(resultsGate(missionById("roman"))).toBe("open");
+  });
+
+  it("disables a mission whose probe reports an authorized-only answer, without asking for a token", () => {
+    const authorizedOnly = missionEntries(MISSIONS.map((m) => (m.id === "roman" ? { ...m, availability: "token" as const } : m))).find((e) => e.id === "roman");
+    expect(authorizedOnly).toMatchObject({ enabled: false, status: "authorized users only", reason: authorizedOnlyText("Roman") });
+    expect(authorizedOnly?.reason).toBe("MAST answers Roman searches only for authorized users.");
   });
 
   it("puts IUE, CLASSY and ULLYSES in More, enabled, with what their capabilities offer", () => {
     for (const id of ["iue", "classy", "ullyses"]) expect(byId[id]).toMatchObject({ placement: "more", enabled: true, reason: "search and metadata; no preview images at MAST", status: "open" });
     const listed = missionEntries(
       MISSIONS.map((m) => (m.id === "iue" ? { ...m, capabilities: { ...m.capabilities, products: true } } : m)),
-      "locked",
     ).find((e) => e.id === "iue");
     expect(listed?.reason).toBe("search, metadata and downloads; no preview images at MAST");
     const listOnly = missionEntries(
       MISSIONS.map((m) => (m.id === "iue" ? { ...m, capabilities: { ...m.capabilities, products: true, downloads: false } as MastMission["capabilities"] } : m)),
-      "locked",
     ).find((e) => e.id === "iue");
     expect(listOnly?.reason).toBe("search, metadata and product lists; no preview images at MAST");
   });
 
   it("disables Roman CGI, Roman Spectra, TESS and All missions with the reason and a status word", () => {
-    expect(byId.roman_cgi).toMatchObject({ placement: "more", enabled: false, status: "token, not processed" });
-    const noted = missionEntries(MISSIONS.map((m) => (m.id === "roman_cgi" ? { ...m, note: "needs Roman authorization; coronagraphy is not processed by the app" } : m)), "locked");
-    expect(noted.find((e) => e.id === "roman_cgi")?.reason).toBe("needs Roman authorization; coronagraphy is not processed by the app");
+    expect(byId.roman_cgi).toMatchObject({ placement: "more", enabled: false, status: "not in AstroBurst", reason: "coronagraphy is not processed by the app" });
     for (const id of ["roman_spectra", "tess", "multi_mission"]) {
       expect(byId[id]).toMatchObject({ placement: "more", enabled: false, reason: "not deployed by MAST (HTTP 404, checked 2026-10-16)", status: "not served by MAST" });
     }
-    expect([byId.jwst.status, byId.hst.status, byId.roman.status]).toEqual(["open", "open", "token"]);
-    expect(missionEntries(MISSIONS, "unlocked").find((e) => e.id === "roman")?.status).toBe("open");
+    expect([byId.jwst.status, byId.hst.status, byId.roman.status]).toEqual(["open", "open", "open"]);
   });
 
   it("enables an undeployed mission once a probe finds it open", () => {
     const probed: MastMission[] = MISSIONS.map((m) => (m.id === "tess" ? { ...m, availability: "open", capabilities: { search: true, images: false, products: false } } : m));
-    expect(missionEntries(probed, "locked").find((e) => e.id === "tess")).toMatchObject({ enabled: true, reason: "search and metadata; no preview images at MAST", status: "open" });
+    expect(missionEntries(probed).find((e) => e.id === "tess")).toMatchObject({ enabled: true, reason: "search and metadata; no preview images at MAST", status: "open" });
   });
 
   it("says what the engine says about a mission MAST does not publish, instead of an HTTP status", () => {
     const note = "MAST does not publish this mission today (checked 2026-11-25)";
     const published = MISSIONS.map((m) => (m.availability === "not_deployed" ? { ...m, note, checkedOn: "2026-11-25" } : m));
-    const entries = missionEntries(published, "locked");
+    const entries = missionEntries(published);
     for (const id of ["roman_spectra", "tess", "multi_mission"]) {
       expect(entries.find((e) => e.id === id)).toMatchObject({ enabled: false, reason: note, status: "not served by MAST" });
     }
-    expect(moreMenuView(published, "locked", {}, "jwst", Date.now()).notServed.map((e) => e.reason)).toEqual([note, note, note]);
+    expect(moreMenuView(published, {}, "jwst", Date.now()).notServed.map((e) => e.reason)).toEqual([note, note, note]);
   });
 
   it("uses the probe date in the reason", () => {
     const probed = MISSIONS.map((m) => (m.id === "tess" ? { ...m, checkedOn: "2026-11-02" } : m));
-    expect(missionEntries(probed, "locked").find((e) => e.id === "tess")?.reason).toBe("not deployed by MAST (HTTP 404, checked 2026-11-02)");
+    expect(missionEntries(probed).find((e) => e.id === "tess")?.reason).toBe("not deployed by MAST (HTTP 404, checked 2026-11-02)");
   });
 });
 
 describe("tabMissions and moreMenu", () => {
-  const entries = missionEntries(MISSIONS, "locked");
+  const entries = missionEntries(MISSIONS);
 
   it("shows JWST, HST and Roman, plus the current More mission as a fourth tab", () => {
     expect(tabMissions(entries, "jwst").map((e) => e.id)).toEqual(["jwst", "hst", "roman"]);
@@ -132,18 +115,16 @@ describe("viewAvailability", () => {
 });
 
 describe("resultsGate", () => {
-  it("locks Roman until access is confirmed, with the Search hint", () => {
-    expect(resultsGate(missionById("roman"), "locked")).toBe("locked");
-    expect(resultsGate(missionById("roman"), "checking")).toBe("locked");
-    expect(resultsGate(missionById("roman"), "expired")).toBe("locked");
-    expect(resultsGate(missionById("roman"), "unlocked")).toBe("open");
-    expect(ROMAN_SEARCH_DISABLED).toBe("Roman needs an authorized MAST token");
+  it("opens Roman like any open mission and leaves Roman CGI unavailable", () => {
+    expect(resultsGate(missionById("roman"))).toBe("open");
+    expect(resultsGate(missionById("roman_cgi"))).toBe("unavailable");
+    expect(resultsGate({ ...missionById("hst"), availability: "token" })).toBe("locked");
   });
 
   it("marks undeployed missions unavailable and image-less missions as table missions", () => {
-    expect(resultsGate(missionById("tess"), "locked")).toBe("unavailable");
-    expect(resultsGate(missionById("iue"), "locked")).toBe("open");
-    expect(resultsGate(missionById("jwst"), "locked")).toBe("open");
+    expect(resultsGate(missionById("tess"))).toBe("unavailable");
+    expect(resultsGate(missionById("iue"))).toBe("open");
+    expect(resultsGate(missionById("jwst"))).toBe("open");
   });
 });
 
@@ -163,7 +144,7 @@ describe("moreMenuView", () => {
   const byId = (view: ReturnType<typeof moreMenuView>) => Object.fromEntries([...view.enabled, ...view.disabled, ...view.notServed].map((e) => [e.id, e]));
 
   it("lists the offers first and the disabled missions with their reasons, and offers Check again only where MAST may deploy later", () => {
-    const view = moreMenuView(MISSIONS, "locked", {}, "jwst", now);
+    const view = moreMenuView(MISSIONS, {}, "jwst", now);
     expect(view.enabled.map((e) => [e.id, e.reason, e.check])).toEqual([
       ["iue", "search and metadata; no preview images at MAST", null],
       ["classy", "search and metadata; no preview images at MAST", null],
@@ -180,7 +161,7 @@ describe("moreMenuView", () => {
   });
 
   it("marks the current mission", () => {
-    const view = moreMenuView(MISSIONS, "locked", {}, "classy", now);
+    const view = moreMenuView(MISSIONS, {}, "classy", now);
     expect(byId(view).classy.current).toBe(true);
     expect(byId(view).iue.current).toBe(false);
   });
@@ -189,7 +170,6 @@ describe("moreMenuView", () => {
     const network: MastError = { code: "mast_network", message: "connection refused", context: {} };
     const view = moreMenuView(
       MISSIONS,
-      "locked",
       { tess: { stage: "checking", at, error: null }, multi_mission: { stage: "done", at, error: null }, roman_spectra: { stage: "failed", at, error: network } },
       "jwst",
       now,
@@ -202,7 +182,7 @@ describe("moreMenuView", () => {
 
   it("moves a mission MAST serves again to the offers", () => {
     const probed: MastMission[] = MISSIONS.map((m) => (m.id === "tess" ? { ...m, availability: "open", capabilities: { search: true, images: false, products: false } } : m));
-    const view = moreMenuView(probed, "locked", { tess: { stage: "done", at, error: null } }, "jwst", now);
+    const view = moreMenuView(probed, { tess: { stage: "done", at, error: null } }, "jwst", now);
     expect(view.enabled.map((e) => e.id)).toEqual(["iue", "classy", "ullyses", "tess"]);
     expect(byId(view).tess.check).toBeNull();
   });

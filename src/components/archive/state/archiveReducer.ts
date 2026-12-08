@@ -12,20 +12,17 @@ import type {
   MastResolved,
   MastRow,
   MastSearchPage,
-  MastTokenStatus,
 } from "../../../shared/types/mast";
 import { DEFAULT_FORM, type ArchiveForm, type SortKey } from "../logic/buildQuery";
 import type { QueryKind } from "../logic/interpretQuery";
 import { mergePage, type ResultSet } from "../logic/paging";
 import {
   NOT_DEPLOYED_STATUS,
+  authorizedOnlyText,
   clockText,
   resultsGate,
-  romanLock,
   viewAvailability,
   type MissionProbes,
-  type RomanLock,
-  type TokenView,
 } from "../logic/missionState";
 import {
   createThumbQueue,
@@ -45,20 +42,15 @@ import {
 import {
   CACHE_TROUBLE_TEXT,
   MISSING_FILE,
-  ROMAN_CONFIRMED_TEXT,
-  ROMAN_NO_ACCESS_TEXT,
   THUMBS_GAVE_UP_TEXT,
-  TOKEN_CHECK_UNREACHABLE_TEXT,
   errorView,
   rateLimitText,
   slotError,
-  tokenSaveFailureText,
   type BannerKind,
 } from "../logic/errorCopy";
 import { isLevelSearch, rowKeyMap, type TableSort } from "../logic/resultsView";
 import { DETAIL_WIDTH_DEFAULT, clampDetailWidth } from "../logic/detailLayout";
 import type { ProductMode } from "../logic/productView";
-import { TOKEN_REMOVED_TEXT, type RomanPanelState } from "../logic/romanPanel";
 import { missionLabelOf as staticMissionLabel } from "../logic/missionLabels";
 
 export type ResultsState =
@@ -73,11 +65,9 @@ export type ResultsState =
   | "unavailable"
   | "no-images";
 
-export type { RomanPanelState };
 export type ResultsView = "gallery" | "table";
 export type DetailTab = "previews" | "metadata" | "products";
 export type BannerRetry = "search" | "page" | "thumbs" | "resume" | null;
-export type TokenStep = "info" | "auth";
 export type PreviewStage = "download" | "decode" | "ready" | "failed";
 export type ProductsStage = "loading" | "ready" | "failed" | "cancelled";
 export type DetailMode = "pane" | "drawer";
@@ -111,22 +101,6 @@ export interface SearchRun {
   resolved: MastResolved | null;
   startedAt: number;
   searchStartedAt: number;
-}
-
-export type TokenFocusTarget = "field" | "outcome" | "panel";
-
-export interface TokenState {
-  status: MastTokenStatus | null;
-  checking: boolean;
-  step: TokenStep | null;
-  expired: boolean;
-  outcome: "rejected" | "unreachable" | null;
-  message: string | null;
-  checkedAt: number | null;
-  replacing: boolean;
-  expanded: boolean;
-  focus: { target: TokenFocusTarget; seq: number } | null;
-  focusSeq: number;
 }
 
 export interface DetailState {
@@ -220,7 +194,6 @@ export interface ArchiveState {
   live: { text: string; seq: number };
   toast: { text: string; seq: number } | null;
   toastSeq: number;
-  token: TokenState;
   detail: DetailState;
   large: LargeState;
   imageSets: Record<string, MastImageSet>;
@@ -295,17 +268,6 @@ export type ArchiveAction =
   | { type: "productModeSet"; mode: ProductMode }
   | { type: "productHiddenToggled" }
   | { type: "focusRequested"; datasetId: string }
-  | { type: "tokenStatus"; status: MastTokenStatus }
-  | { type: "tokenCheckStarted"; step: TokenStep }
-  | { type: "tokenStep"; step: TokenStep }
-  | { type: "tokenSaved"; status: MastTokenStatus; at: number }
-  | { type: "tokenChecked"; status: MastTokenStatus; at: number }
-  | { type: "tokenSaveFailed"; error: MastError; status: MastTokenStatus; saved?: boolean }
-  | { type: "tokenCheckFailed"; error: MastError }
-  | { type: "tokenCleared" }
-  | { type: "tokenReplace"; open: boolean }
-  | { type: "tokenPanel"; open: boolean }
-  | { type: "tokenFocusDone"; seq: number }
   | { type: "bannerRaised"; banner: Banner }
   | { type: "bannerDismissed"; kind: BannerKind }
   | { type: "thumbDemand"; selected: string[]; visible: string[]; ahead: string[] }
@@ -330,19 +292,6 @@ const THUMB_FAILURE_BANNERS: Partial<Record<MastErrorCode, BannerKind>> = { mast
 
 const LOCAL_ORDER: TableSort = { keys: [], by: "local" };
 const CLOSED_LARGE: LargeState = { open: false, datasetId: null, imageKey: null, group: null, filter: null };
-const EMPTY_TOKEN: TokenState = {
-  status: null,
-  checking: false,
-  step: null,
-  expired: false,
-  outcome: null,
-  message: null,
-  checkedAt: null,
-  replacing: false,
-  expanded: false,
-  focus: null,
-  focusSeq: 0,
-};
 
 export function createInitialState(form: Partial<ArchiveForm> = {}): ArchiveState {
   return {
@@ -366,7 +315,6 @@ export function createInitialState(form: Partial<ArchiveForm> = {}): ArchiveStat
     live: { text: "", seq: 0 },
     toast: null,
     toastSeq: 0,
-    token: EMPTY_TOKEN,
     detail: { imageKey: null, group: null, tab: "previews", hidden: false, drawerOpen: false, width: DETAIL_WIDTH_DEFAULT, narrow: false },
     large: CLOSED_LARGE,
     imageSets: {},
@@ -400,16 +348,8 @@ function missionLabel(s: ArchiveState): string {
   return missionLabelOf(s, s.form.mission);
 }
 
-function tokenView(s: ArchiveState): TokenView {
-  return { status: s.token.status, checking: s.token.checking, expired: s.token.expired };
-}
-
 export function currentMission(s: ArchiveState): MastMission | undefined {
   return missionOf(s);
-}
-
-export function romanLockOf(s: ArchiveState): RomanLock {
-  return romanLock(tokenView(s));
 }
 
 export function imageSetKey(mission: string, datasetId: string): string {
@@ -515,7 +455,7 @@ export function effectiveView(s: ArchiveState): ResultsView {
 export function resultsState(s: ArchiveState): ResultsState {
   const m = missionOf(s);
   if (m) {
-    const gate = resultsGate(m, romanLock(tokenView(s)));
+    const gate = resultsGate(m);
     if (gate === "locked") return "locked";
     if (gate === "unavailable") return "unavailable";
   }
@@ -538,17 +478,6 @@ export function unavailableInfo(s: ArchiveState): UnavailableInfo | null {
   const fromSearch = u && u.mission === m.id ? { at: u.at, status: u.status, operation: u.operation } : null;
   const latest = fromProbe && fromSearch ? (fromProbe.at >= fromSearch.at ? fromProbe : fromSearch) : (fromProbe ?? fromSearch ?? { at: null, status: null, operation: undefined });
   return { mission: m.id, label: m.label, checkedOn: m.checkedOn, ...latest };
-}
-
-export function romanPanelState(s: ArchiveState): RomanPanelState {
-  const t = s.token;
-  if (t.checking) return "checking";
-  if (t.outcome) return t.outcome;
-  if (t.expired) return "expired";
-  if (!t.status || !t.status.present) return "none";
-  if (t.status.authorized === true) return "authorized";
-  if (t.status.authorized === false) return "not-authorized";
-  return "unreachable";
 }
 
 function bannerError(error: MastError): BannerKind | null {
@@ -720,9 +649,6 @@ function onSearchFailed(s: ArchiveState, a: Extract<ArchiveAction, { type: "sear
       const unavailable: Unavailable = { mission: s.form.mission, text: view.text, at: a.at, status: a.error.context.status ?? null, operation: a.error.context.operation };
       return announce({ ...base, unavailable }, view.text);
     }
-    case "roman":
-      if (!tokenMission(s, a.error)) return unauthorizedBanner(base, a.error, "search", previous);
-      return onRomanFailure(base, a.error);
     default: {
       const kind = view.bannerKind ?? "server";
       const rateLimited = a.error.code === "mast_rate_limited";
@@ -740,45 +666,15 @@ function onPageFailed(s: ArchiveState, a: Extract<ArchiveAction, { type: "pageFa
   const base: ArchiveState = { ...s, loadingMore: null };
   const view = errorView(a.error, { surface: "search", hasResults: true, missionLabel: missionLabel(s), now: new Date(a.at) });
   if (view.placement === "silent") return base;
-  if (view.placement === "roman") return tokenMission(s, a.error) ? onRomanFailure(base, a.error) : unauthorizedBanner(base, a.error, "page");
   const kind = view.bannerKind ?? "server";
   const until = a.error.code === "mast_rate_limited" ? a.at + (a.error.context.retryAfterSec ?? 10) * 1000 : null;
   return announce(raise(base, { kind, text: view.text, retry: "page" }, until, a.error.context.status ?? null), view.text);
-}
-
-function tokenMission(s: ArchiveState, error: MastError): boolean {
-  const id = error.context.mission ?? s.form.mission;
-  if (error.code === "mast_token_rejected") return true;
-  return s.missions.find((m) => m.id === id)?.availability === "token" || id === "roman" || id === "roman_cgi";
-}
-
-export function unauthorizedText(label: string, status: number | null): string {
-  return `MAST refused the ${label} request (HTTP ${status ?? 401}): this data needs authorization AstroBurst does not have.`;
-}
-
-function unauthorizedBanner(s: ArchiveState, error: MastError, retry: BannerRetry, previous?: string): ArchiveState {
-  const label = missionLabelOf(s, error.context.mission ?? s.form.mission);
-  const text = unauthorizedText(label, error.context.status ?? null);
-  const banner: Banner = previous ? { kind: "server", text, retry, previous } : { kind: "server", text, retry };
-  return announce(raise(previous ? { ...s, resultsStale: true } : s, banner, null, error.context.status ?? null), withPrevious(text, previous));
-}
-
-function onRomanFailure(s: ArchiveState, error: MastError): ArchiveState {
-  if (error.code === "mast_token_rejected") {
-    return announce({ ...s, token: { ...s.token, checking: false, step: null, expired: true, outcome: null, message: null } }, "MAST no longer accepts the saved token.");
-  }
-  const status = s.token.status;
-  if (status?.present) {
-    return announce({ ...s, token: { ...s.token, status: { present: true, authorized: false }, outcome: null, message: ROMAN_NO_ACCESS_TEXT } }, ROMAN_NO_ACCESS_TEXT);
-  }
-  return s;
 }
 
 function onMissionSwitched(s: ArchiveState, a: Extract<ArchiveAction, { type: "missionSwitched" }>): ArchiveState {
   return {
     ...s,
     ...resetForResults(s),
-    token: { ...s.token, replacing: false, expanded: false, focus: null },
     form: a.form,
     generation: a.generation,
     run: null,
@@ -864,18 +760,13 @@ function withProducts(s: ArchiveState, key: string, requestId: string, patch: Pa
   return { ...s, products: { ...s.products, [key]: { ...prev, ...patch } } };
 }
 
-function focusOn(token: TokenState, target: TokenFocusTarget): TokenState {
-  const seq = token.focusSeq + 1;
-  return { ...token, focus: { target, seq }, focusSeq: seq };
-}
-
 function missionLabelOf(s: ArchiveState, id: MastMissionId): string {
   return missionOf(s, id)?.label ?? staticMissionLabel(id);
 }
 
 function probeAnnouncement(m: MastMission, at: number): string {
   if (m.availability === "not_deployed") return `MAST does not serve the ${m.label} Mission Search API right now (checked ${clockText(at)}).`;
-  if (m.availability === "token") return `${m.label} needs a MAST token.`;
+  if (m.availability === "token") return authorizedOnlyText(m.label);
   if (m.availability === "open" && m.capabilities.search) return `${m.label} answers at MAST now.`;
   return "";
 }
@@ -893,36 +784,6 @@ function onMissionProbeFailed(s: ArchiveState, a: Extract<ArchiveAction, { type:
   const label = missionLabelOf(s, a.mission);
   const text = errorView(a.error, { surface: "search", hasResults: true, missionLabel: label, now: new Date(a.at) }).text;
   return announce({ ...s, probes }, `Could not check ${label} again: ${text}`);
-}
-
-function tokenMessage(status: MastTokenStatus): string | null {
-  if (status.authorized === true) return ROMAN_CONFIRMED_TEXT;
-  if (status.authorized === false) return ROMAN_NO_ACCESS_TEXT;
-  return null;
-}
-
-function onTokenSettled(s: ArchiveState, a: Extract<ArchiveAction, { type: "tokenSaved" | "tokenChecked" }>): ArchiveState {
-  const message = tokenMessage(a.status);
-  const settled: TokenState = { ...s.token, status: a.status, checking: false, step: null, expired: false, outcome: null, message, checkedAt: a.at, replacing: false };
-  const token = focusOn(settled, "outcome");
-  return message ? announce({ ...s, token }, message) : { ...s, token };
-}
-
-function onTokenSaveFailed(s: ArchiveState, a: Extract<ArchiveAction, { type: "tokenSaveFailed" }>): ArchiveState {
-  const token: TokenState = { ...s.token, checking: false, step: null, status: a.status, expired: false, replacing: false };
-  if (a.error.code === "mast_cancelled") return { ...s, token: focusOn({ ...token, outcome: null, message: null }, a.status.present ? "outcome" : "field") };
-  const saved = a.saved ?? a.status.present;
-  const view = errorView(a.error, { surface: "token-save", tokenSaved: saved });
-  const outcome = a.error.code === "mast_token_rejected" || a.error.code === "mast_bad_input" ? "rejected" : "unreachable";
-  const message = outcome === "unreachable" ? tokenSaveFailureText(saved) : view.text;
-  return announce({ ...s, token: focusOn({ ...token, outcome, message }, outcome === "rejected" ? "field" : "outcome") }, message);
-}
-
-function onTokenCheckFailed(s: ArchiveState, a: Extract<ArchiveAction, { type: "tokenCheckFailed" }>): ArchiveState {
-  const token: TokenState = focusOn({ ...s.token, checking: false, step: null }, "outcome");
-  if (a.error.code === "mast_cancelled") return { ...s, token };
-  if (a.error.code === "mast_token_rejected" || a.error.code === "mast_unauthorized") return onRomanFailure({ ...s, token }, a.error);
-  return announce({ ...s, token: { ...token, outcome: "unreachable", message: TOKEN_CHECK_UNREACHABLE_TEXT } }, TOKEN_CHECK_UNREACHABLE_TEXT);
 }
 
 export function archiveReducer(s: ArchiveState, a: ArchiveAction): ArchiveState {
@@ -1083,31 +944,6 @@ export function archiveReducer(s: ArchiveState, a: ArchiveAction): ArchiveState 
       return { ...s, productHidden: !s.productHidden };
     case "focusRequested":
       return { ...s, focusRequest: { datasetId: a.datasetId, seq: (s.focusRequest?.seq ?? 0) + 1 } };
-    case "tokenStatus": {
-      const keepExpired = s.token.expired && a.status.present && a.status.authorized !== true;
-      return { ...s, token: { ...s.token, status: a.status, expired: keepExpired, outcome: null, message: keepExpired ? s.token.message : tokenMessage(a.status) } };
-    }
-    case "tokenCheckStarted":
-      return { ...s, token: { ...s.token, checking: true, step: a.step, outcome: null, message: null } };
-    case "tokenStep":
-      return s.token.checking ? { ...s, token: { ...s.token, step: a.step } } : s;
-    case "tokenSaved":
-    case "tokenChecked":
-      return onTokenSettled(s, a);
-    case "tokenSaveFailed":
-      return onTokenSaveFailed(s, a);
-    case "tokenCheckFailed":
-      return onTokenCheckFailed(s, a);
-    case "tokenCleared": {
-      const cleared: TokenState = { ...EMPTY_TOKEN, status: { present: false, authorized: null }, focusSeq: s.token.focusSeq };
-      return announce({ ...s, token: focusOn(cleared, "field") }, TOKEN_REMOVED_TEXT);
-    }
-    case "tokenReplace":
-      return { ...s, token: focusOn({ ...s.token, replacing: a.open }, a.open ? "field" : "panel") };
-    case "tokenPanel":
-      return { ...s, token: focusOn({ ...s.token, expanded: a.open, replacing: a.open ? s.token.replacing : false }, a.open ? "panel" : "outcome") };
-    case "tokenFocusDone":
-      return s.token.focus?.seq === a.seq ? { ...s, token: { ...s.token, focus: null } } : s;
     case "bannerRaised":
       return raise(s, a.banner);
     case "bannerDismissed": {

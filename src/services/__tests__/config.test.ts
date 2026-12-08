@@ -12,7 +12,6 @@ describe("AppConfig", () => {
       | "astrometry_api_url"
       | "plate_solve_timeout_secs"
       | "output_max_size_mb"
-      | "mast_token_transport"
       | "data_dir_override"
       | "mast_quota_gb"
     >();

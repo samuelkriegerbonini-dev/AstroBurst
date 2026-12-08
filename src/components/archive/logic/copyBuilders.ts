@@ -2,8 +2,6 @@ import type { MastColumn, MastMissionId, MastRow } from "../../../shared/types/m
 
 export const MAST_PUBLIC_BASE = "https://mast.stsci.edu";
 
-const TOKEN_MISSIONS: readonly MastMissionId[] = ["roman", "roman_cgi"];
-
 export function requestJson(body: unknown): string {
   return JSON.stringify(body ?? null, null, 2);
 }
@@ -13,10 +11,7 @@ function shellQuote(text: string): string {
 }
 
 export function curlCommand(mission: MastMissionId, body: unknown): string {
-  const parts = [`curl -X POST ${MAST_PUBLIC_BASE}/search/${mission}/api/v0.1/search`, `-H "Content-Type: application/json"`];
-  if (TOKEN_MISSIONS.includes(mission)) parts.push(`-H "Authorization: token $MAST_API_TOKEN"`);
-  parts.push(`-d ${shellQuote(JSON.stringify(body ?? null))}`);
-  return parts.join(" ");
+  return [`curl -X POST ${MAST_PUBLIC_BASE}/search/${mission}/api/v0.1/search`, `-H "Content-Type: application/json"`, `-d ${shellQuote(JSON.stringify(body ?? null))}`].join(" ");
 }
 
 function flat(text: string): string {

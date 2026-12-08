@@ -17,7 +17,6 @@ import type {
   MastQuery,
   MastResolved,
   MastSearchPage,
-  MastTokenStatus,
 } from "../../../shared/types/mast";
 import {
   mastCacheClear,
@@ -33,9 +32,6 @@ import {
   mastResolve,
   mastSearch,
   mastThumbnail,
-  mastTokenClear,
-  mastTokenSave,
-  mastTokenStatus,
   onMastProgress,
   type MastCacheKind,
 } from "../../../services/mast";
@@ -56,17 +52,15 @@ import {
 import { interpretQuery, type QueryKind } from "../logic/interpretQuery";
 import { nextOffset, nextSort, sortMode, SORT_BLOCKED_HINT } from "../logic/paging";
 import { failedCount, nextStarts } from "../logic/thumbQueue";
-import { generationOf, generationPrefix, nonThumbPrefixes, pageId, resolveId, searchId, thumbId, TOKEN_CHECK_ID, TOKEN_SAVE_ID } from "../logic/requestIds";
+import { generationOf, generationPrefix, nonThumbPrefixes, pageId, resolveId, searchId, thumbId } from "../logic/requestIds";
 import { errorView, slotError, type BannerKind } from "../logic/errorCopy";
-import { missionEntries, resultsGate, romanLock } from "../logic/missionState";
+import { missionEntries, resultsGate } from "../logic/missionState";
 import { aroundQueryText, type AroundTarget } from "../logic/aroundQuery";
 import { formatBytes, type ProductMode } from "../logic/productView";
 import { displayRows, type BaseChipId, type ChipId } from "../logic/resultsView";
 import { NO_OBJECT_FILTERS, objectChangeText, parseObjectChip, withoutOption, type ObjectFilters } from "../logic/objectFilters";
 import type { Suggestion } from "../logic/suggestions";
 import { parseStripKey, previewsAllowed, stepEntry, STRIP_PRIORITY } from "../logic/detailView";
-import { MAST_TOKEN_PAGE_URL, checkTokenFormat } from "../logic/tokenFormat";
-import { OPEN_PAGE_FAILED_TEXT, tokenWasSaved } from "../logic/romanPanel";
 import { detailEntry, imageSetKey, largeEntry, resultsState, visibleBanner, type ArchiveState, type DetailTab, type ResultsView } from "./archiveReducer";
 import { archiveStore, type ArchiveStore } from "./archiveStore";
 import { archiveInflight, type InflightCounter, type InflightKind } from "./inflight";
@@ -83,16 +77,12 @@ export interface ArchiveServices {
   preview(requestId: string, mission: MastMissionId, datasetId: string, filename: string, size: "pane" | "large"): Promise<MastPreviewRef>;
   products(requestId: string, mission: MastMissionId, datasetIds: string[], refresh: boolean): Promise<MastProductList>;
   cancel(target: { requestIds?: string[]; prefix?: string }): Promise<number>;
-  tokenStatus(requestId: string, check: boolean): Promise<MastTokenStatus>;
-  tokenSave(requestId: string, token: string): Promise<MastTokenStatus>;
-  tokenClear(): Promise<MastTokenStatus>;
   cacheInfo(): Promise<MastCacheInfo>;
   cacheClear(kind: MastCacheKind): Promise<MastCacheInfo>;
   onProgress(cb: (event: MastProgressEvent) => void): Promise<() => void>;
   previewUrl(path: string): Promise<string>;
   wcsInfo(path: string): Promise<WcsInfo>;
   copyText(text: string): Promise<void>;
-  openUrl(url: string): Promise<void>;
 }
 
 export interface ArchiveClock {
@@ -130,15 +120,6 @@ export interface ArchiveController {
   switchMission(id: MastMissionId): void;
   tryMission(id: MastMissionId): Promise<void>;
   checkMission(id: MastMissionId): Promise<void>;
-  openRomanAccess(): void;
-  saveToken(raw: string): Promise<boolean>;
-  checkToken(): Promise<void>;
-  cancelTokenCheck(): void;
-  clearToken(): Promise<void>;
-  openTokenPage(): Promise<void>;
-  replaceToken(open: boolean): void;
-  setRomanPanel(open: boolean): void;
-  tokenFocusDone(seq: number): void;
   search(opts?: { refresh?: boolean; sort?: SortKey[] }): Promise<void>;
   refresh(): Promise<void>;
   cancelSearch(): void;
@@ -222,8 +203,6 @@ export function createArchiveController(deps: ArchiveControllerDeps): ArchiveCon
   let stripDemand: string[] = [];
   let progressAsked = false;
   let progressOff: (() => void) | null = null;
-  let tokenRequest: string | null = null;
-  let autoChecked = false;
   let failedPage: { generation: number; offset: number } | null = null;
   let failureBurst: { count: number; byCode: Map<MastErrorCode, { count: number; error: MastError }>; handle: unknown } | null = null;
   let objectSearch: { handle: unknown } | null = null;
@@ -296,13 +275,9 @@ export function createArchiveController(deps: ArchiveControllerDeps): ArchiveCon
     objectSearch = null;
   }
 
-  function lockOf(s: ArchiveState) {
-    return romanLock({ status: s.token.status, checking: s.token.checking, expired: s.token.expired });
-  }
-
   function gateOpen(s: ArchiveState): boolean {
     const m = missionOf(s);
-    return !!m && resultsGate(m, lockOf(s)) === "open";
+    return !!m && resultsGate(m) === "open";
   }
 
   function hasSearched(s: ArchiveState): boolean {
@@ -310,7 +285,7 @@ export function createArchiveController(deps: ArchiveControllerDeps): ArchiveCon
   }
 
   function enabled(s: ArchiveState, id: MastMissionId): boolean {
-    return !!missionEntries(s.missions, lockOf(s)).find((e) => e.id === id)?.enabled;
+    return !!missionEntries(s.missions).find((e) => e.id === id)?.enabled;
   }
 
   function isCurrent(generation: number): boolean {
@@ -370,7 +345,7 @@ export function createArchiveController(deps: ArchiveControllerDeps): ArchiveCon
       const form = get().form;
       const level = loadLevel(storage);
       if (form.mission === "jwst" && form.filters.level !== level) dispatch({ type: "formChanged", patch: { filters: { ...form.filters, level } } });
-      const [missions, token, presets] = await Promise.allSettled([services.missions(), services.tokenStatus(TOKEN_CHECK_ID, false), services.presets()]);
+      const [missions, presets] = await Promise.allSettled([services.missions(), services.presets()]);
       if (presets.status === "fulfilled") dispatch({ type: "presetsLoaded", presets: presets.value });
       if (missions.status === "fulfilled") {
         dispatch({ type: "missionsLoaded", missions: missions.value });
@@ -379,97 +354,8 @@ export function createArchiveController(deps: ArchiveControllerDeps): ArchiveCon
         const view = errorView(mastErrorOf(missions.reason), { surface: "search", hasResults: true });
         dispatch({ type: "bannerRaised", banner: { kind: view.bannerKind ?? "decode", text: view.text, retry: null } });
       }
-      if (token.status === "fulfilled") dispatch({ type: "tokenStatus", status: token.value });
-      maybeAutoCheck();
     })();
     return initRun;
-  }
-
-  function afterAuthorized(status: MastTokenStatus): void {
-    const s = get();
-    if (status.authorized === true && s.form.mission === "roman" && s.form.text.trim() && !s.run) void search();
-  }
-
-  async function storedStatus(fallback: MastTokenStatus | null): Promise<MastTokenStatus> {
-    try {
-      return await services.tokenStatus(TOKEN_CHECK_ID, false);
-    } catch {
-      return fallback ?? { present: false, authorized: null };
-    }
-  }
-
-  async function saveToken(raw: string): Promise<boolean> {
-    const s = get();
-    if (s.token.checking) return false;
-    const before = s.token.status;
-    const format = checkTokenFormat(raw);
-    if (!format.ok) {
-      dispatch({ type: "tokenSaveFailed", error: { code: "mast_bad_input", message: format.reason, context: {} }, status: before ?? { present: false, authorized: null } });
-      return false;
-    }
-    dispatch({ type: "tokenCheckStarted", step: "info" });
-    tokenRequest = TOKEN_SAVE_ID;
-    try {
-      const status = await call("other", () => services.tokenSave(TOKEN_SAVE_ID, format.token));
-      tokenRequest = null;
-      dispatch({ type: "tokenSaved", status, at: clock.now() });
-      afterAuthorized(status);
-      return true;
-    } catch (err) {
-      const error = mastErrorOf(err);
-      const status = await storedStatus(before);
-      tokenRequest = null;
-      const saved = tokenWasSaved(error, before, status);
-      dispatch({ type: "tokenSaveFailed", error, status, saved });
-      return false;
-    }
-  }
-
-  async function checkToken(): Promise<void> {
-    if (get().token.checking) return;
-    dispatch({ type: "tokenCheckStarted", step: "info" });
-    tokenRequest = TOKEN_CHECK_ID;
-    try {
-      const status = await call("other", () => services.tokenStatus(TOKEN_CHECK_ID, true));
-      tokenRequest = null;
-      dispatch({ type: "tokenChecked", status, at: clock.now() });
-      afterAuthorized(status);
-    } catch (err) {
-      tokenRequest = null;
-      dispatch({ type: "tokenCheckFailed", error: mastErrorOf(err) });
-    }
-  }
-
-  function maybeAutoCheck(): void {
-    const s = get();
-    const status = s.token.status;
-    if (autoChecked || s.form.mission !== "roman" || s.token.checking || s.token.expired || s.token.outcome) return;
-    if (!status?.present || status.authorized !== null) return;
-    autoChecked = true;
-    void checkToken();
-  }
-
-  function cancelTokenCheck(): void {
-    if (!get().token.checking || !tokenRequest) return;
-    services.cancel({ requestIds: [tokenRequest] }).catch(() => 0);
-  }
-
-  async function clearToken(): Promise<void> {
-    cancelTokenCheck();
-    try {
-      await call("other", () => services.tokenClear());
-      dispatch({ type: "tokenCleared" });
-    } catch (err) {
-      dispatch({ type: "toast", text: `Could not remove the token: ${mastErrorOf(err).message}` });
-    }
-  }
-
-  async function openTokenPage(): Promise<void> {
-    try {
-      await services.openUrl(MAST_TOKEN_PAGE_URL);
-    } catch {
-      dispatch({ type: "toast", text: OPEN_PAGE_FAILED_TEXT });
-    }
   }
 
   async function resolveStep(
@@ -606,7 +492,6 @@ export function createArchiveController(deps: ArchiveControllerDeps): ArchiveCon
     const rerun = hasSearched(s) && s.form.text.trim() !== "";
     moveTo(formFor(s, id));
     if (rerun) void search();
-    if (id === "roman") maybeAutoCheck();
   }
 
   async function checkMission(id: MastMissionId): Promise<void> {
@@ -630,17 +515,6 @@ export function createArchiveController(deps: ArchiveControllerDeps): ArchiveCon
       moveTo(formFor(s, id));
     }
     await search();
-  }
-
-  function openRomanAccess(): void {
-    const go = () => {
-      if (get().form.mission !== "roman") switchMission("roman");
-      if (get().form.mission !== "roman") return;
-      dispatch({ type: "tokenPanel", open: true });
-      maybeAutoCheck();
-    };
-    if (get().missions.length) go();
-    else void init().then(go);
   }
 
   function setFilters(patch: Partial<MastFilterValues>, opts: { rerun?: boolean } = {}): void {
@@ -913,15 +787,6 @@ export function createArchiveController(deps: ArchiveControllerDeps): ArchiveCon
     switchMission,
     tryMission,
     checkMission,
-    openRomanAccess,
-    saveToken,
-    checkToken,
-    cancelTokenCheck,
-    clearToken,
-    openTokenPage,
-    replaceToken: (open) => dispatch({ type: "tokenReplace", open }),
-    setRomanPanel: (open) => dispatch({ type: "tokenPanel", open }),
-    tokenFocusDone: (seq) => dispatch({ type: "tokenFocusDone", seq }),
     search,
     refresh,
     cancelSearch,
@@ -1028,19 +893,12 @@ export function defaultArchiveServices(): ArchiveServices {
     preview: mastPreview,
     products: mastProducts,
     cancel: mastCancel,
-    tokenStatus: mastTokenStatus,
-    tokenSave: mastTokenSave,
-    tokenClear: mastTokenClear,
     cacheInfo: mastCacheInfo,
     cacheClear: mastCacheClear,
     onProgress: onMastProgress,
     previewUrl: getPreviewUrl,
     wcsInfo: getWcsInfo,
     copyText: (text) => navigator.clipboard.writeText(text),
-    openUrl: async (url) => {
-      const { openUrl } = await import("@tauri-apps/plugin-opener");
-      await openUrl(url);
-    },
   };
 }
 

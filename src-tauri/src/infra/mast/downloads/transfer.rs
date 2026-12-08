@@ -94,12 +94,6 @@ fn same_archive(named: MastMissionId, requested: MastMissionId) -> bool {
     named == requested || (named == MastMissionId::Roman && requested == MastMissionId::RomanCgi)
 }
 
-pub fn is_mast_origin(url: &Url, base: &str) -> bool {
-    Url::parse(base).is_ok_and(|base| {
-        base.scheme() == url.scheme() && base.host_str() == url.host_str() && base.port_or_known_default() == url.port_or_known_default()
-    })
-}
-
 fn plain_file(name: &str) -> Result<(), MastCmdError> {
     validate_filename(name).map_err(|_| bad_input("uri", "the file name is not a plain file name"))
 }

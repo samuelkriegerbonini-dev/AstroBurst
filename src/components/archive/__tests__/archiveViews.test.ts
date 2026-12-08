@@ -43,7 +43,7 @@ function run(state: ArchiveState, ...actions: ArchiveAction[]): ArchiveState {
 }
 
 function base(): ArchiveState {
-  return run(createInitialState(), { type: "missionsLoaded", missions: MISSIONS }, { type: "tokenStatus", status: { present: false, authorized: null } });
+  return run(createInitialState(), { type: "missionsLoaded", missions: MISSIONS });
 }
 
 function searched(state = base(), rows = ROWS): ArchiveState {
@@ -115,22 +115,27 @@ describe("query bar", () => {
     expect(tag(markup, "mast-query")).not.toContain('aria-invalid="true"');
   });
 
-  it("disables Search for Roman without a token and says why", () => {
+  it("enables Search for Roman like any open mission", () => {
     const s = run({ ...base(), form: { ...base().form, text: "M16" } }, { type: "missionSwitched", form: { ...base().form, mission: "roman", text: "M16", filters: {} }, generation: 1 });
-    expect(tag(html(QueryBar, { state: s, ctl }), "mast-search")).toContain('title="Roman needs an authorized MAST token"');
+    const search = tag(html(QueryBar, { state: s, ctl }), "mast-search");
+    expect(search).toContain('title="Search (Enter)"');
+    expect(search).toContain('aria-disabled="false"');
+    expect(search).not.toMatch(/\sdisabled=""/);
   });
 });
 
 describe("mission tabs", () => {
-  it("lists JWST, HST and a locked Roman as tabs with the current one selected", () => {
+  it("lists JWST, HST and an open Roman as tabs with the current one selected", () => {
     const markup = html(MissionTabs, { state: base(), ctl });
     expect(markup).toContain('role="tablist"');
     expect(count(markup, "mast-mission-tab")).toBe(3);
     expect(tag(markup, "mast-mission-tab", ' data-mission="jwst"')).toContain('aria-selected="true"');
     expect(tag(markup, "mast-mission-tab", ' data-mission="hst"')).toContain('aria-selected="false"');
     const roman = tag(markup, "mast-mission-tab", ' data-mission="roman"');
-    expect(roman).toContain('data-lock="locked"');
-    expect(markup).toContain("Roman, locked");
+    expect(roman).toContain('aria-disabled="false"');
+    expect(roman).not.toContain("data-lock");
+    expect(markup).toContain("Roman, open");
+    expect(markup).not.toContain("<svg");
   });
 
   it("adds the current More mission as a fourth tab", () => {
@@ -497,7 +502,7 @@ describe("results region", () => {
     });
   });
 
-  it("shows a lock tile instead of a thumbnail for an exclusive row of a mission that takes no token", () => {
+  it("shows a lock tile instead of a thumbnail for an exclusive row", () => {
     const markup = html(ResultsRegion, { state: searched(), ctl, around: null });
     const locked = tag(markup, "mast-card", ' data-dataset="jw02739-o002_t001_miri"');
     expect(locked).toContain('data-thumb="locked"');
@@ -699,18 +704,17 @@ describe("banner, toast, live region and footer", () => {
     expect(live).toContain("Search finished: 2 datasets");
   });
 
-  it("shows the MAST activity pill, the Roman key status and the processing pill", () => {
-    const busy = html(FooterStatusView, { total: 6, thumbs: 4, queued: 9, romanUnlocked: false, processing: { done: 2, total: 4 }, onRoman: vi.fn() });
+  it("shows the MAST activity pill and the processing pill, with no Roman access chip", () => {
+    const busy = html(FooterStatusView, { total: 6, thumbs: 4, queued: 9, processing: { done: 2, total: 4 } });
     const pill = tag(busy, "mast-inflight");
     expect(pill).toContain('data-inflight="6"');
     expect(pill).toContain('data-inflight-thumbs="4"');
     expect(busy).toContain("MAST 6 in flight (4 thumbnails, 9 queued)");
-    expect(tag(busy, "mast-roman-status")).toContain('data-state="locked"');
-    expect(busy).toContain("Roman locked");
+    expect(busy).not.toContain("mast-roman-status");
+    expect(busy).not.toContain("Roman");
     expect(busy).toContain("Processing 2/4");
-    const idle = html(FooterStatusView, { total: 0, thumbs: 0, queued: 0, romanUnlocked: true, processing: null, onRoman: vi.fn() });
+    const idle = html(FooterStatusView, { total: 0, thumbs: 0, queued: 0, processing: null });
     expect(idle).toContain("MAST idle");
-    expect(tag(idle, "mast-roman-status")).toContain('data-state="unlocked"');
     expect(idle).not.toContain("Processing");
   });
 });

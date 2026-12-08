@@ -7,6 +7,7 @@ use crate::core::mast::types::{
 };
 
 pub const CHECKED_ON: &str = "2026-11-25";
+pub const ROMAN_OPENED_ON: &str = "2026-12-08";
 pub const PROG_OBS_COLUMN: &str = "_prog_obs";
 pub const SEP_COLUMN: &str = "_sep_arcmin";
 pub const CATEGORY_COLUMN: &str = "_category";
@@ -330,6 +331,8 @@ fn quick_filters(mission: MastMissionId) -> Vec<MastQuickFilter> {
     }
 }
 
+const UNSUPPORTED_CGI_NOTE: &str = "coronagraphy is not processed by the app";
+
 fn not_deployed_note(checked_on: &str) -> String {
     format!("MAST does not publish this mission today (checked {checked_on})")
 }
@@ -338,10 +341,10 @@ fn static_entry(id: MastMissionId) -> (MastAvailability, (bool, bool, bool), Opt
     match id {
         MastMissionId::Jwst | MastMissionId::Hst => (MastAvailability::Open, (true, true, true), None),
         MastMissionId::Roman => (
-            MastAvailability::Token,
+            MastAvailability::Open,
             (true, true, true),
             Some(format!(
-                "needs a MAST token and STScI authorization; anonymous calls answer 401 (checked {CHECKED_ON}); downloads follow the documented mast:ROMAN/product/ URI form and were not verified live"
+                "open to everyone (checked {ROMAN_OPENED_ON}); downloads follow the documented mast:ROMAN/product/ URI form and were not verified live"
             )),
         ),
         MastMissionId::Iue => (
@@ -359,11 +362,7 @@ fn static_entry(id: MastMissionId) -> (MastAvailability, (bool, bool, bool), Opt
             (true, false, CLASSY_PRODUCTS_OK),
             Some(format!("rows are targets; products are HLSP spectra; no image endpoints at MAST (checked {CHECKED_ON})")),
         ),
-        MastMissionId::RomanCgi => (
-            MastAvailability::Token,
-            (false, false, false),
-            Some("needs Roman authorization; coronagraphy is not processed by the app".to_owned()),
-        ),
+        MastMissionId::RomanCgi => (MastAvailability::Unsupported, (false, false, false), Some(UNSUPPORTED_CGI_NOTE.to_owned())),
         MastMissionId::RomanSpectra | MastMissionId::Tess | MastMissionId::MultiMission => {
             (MastAvailability::NotDeployed, (false, false, false), Some(not_deployed_note(CHECKED_ON)))
         }
@@ -372,7 +371,7 @@ fn static_entry(id: MastMissionId) -> (MastAvailability, (bool, bool, bool), Opt
 
 fn downloads_note(id: MastMissionId) -> Option<String> {
     (id == MastMissionId::Roman).then(|| {
-        format!("need the saved MAST token, which goes to MAST only; MAST may hand the file over from the Roman storage bucket; not verified live (checked {CHECKED_ON})")
+        format!("MAST may hand the file over from the Roman storage bucket; not verified live (checked {ROMAN_OPENED_ON})")
     })
 }
 
@@ -398,6 +397,9 @@ pub fn missions() -> Vec<MastMission> {
 }
 
 pub fn merge_probe(base: MastMission, availability: MastAvailability, checked_on: &str) -> MastMission {
+    if base.availability == MastAvailability::Unsupported {
+        return base;
+    }
     let mut merged = base;
     let was_not_deployed = merged.availability == MastAvailability::NotDeployed;
     merged.availability = availability;
@@ -456,11 +458,11 @@ mod tests {
         let expected = [
             (MastMissionId::Jwst, "JWST", MastAvailability::Open, (true, true, true)),
             (MastMissionId::Hst, "HST", MastAvailability::Open, (true, true, true)),
-            (MastMissionId::Roman, "Roman", MastAvailability::Token, (true, true, true)),
+            (MastMissionId::Roman, "Roman", MastAvailability::Open, (true, true, true)),
             (MastMissionId::Iue, "IUE", MastAvailability::Open, (true, false, IUE_PRODUCTS_OK)),
             (MastMissionId::Classy, "CLASSY", MastAvailability::Open, (true, false, CLASSY_PRODUCTS_OK)),
             (MastMissionId::Ullyses, "ULLYSES", MastAvailability::Open, (true, false, ULLYSES_PRODUCTS_OK)),
-            (MastMissionId::RomanCgi, "Roman CGI", MastAvailability::Token, (false, false, false)),
+            (MastMissionId::RomanCgi, "Roman CGI", MastAvailability::Unsupported, (false, false, false)),
             (MastMissionId::RomanSpectra, "Roman Spectra", MastAvailability::NotDeployed, (false, false, false)),
             (MastMissionId::Tess, "TESS", MastAvailability::NotDeployed, (false, false, false)),
             (MastMissionId::MultiMission, "All missions", MastAvailability::NotDeployed, (false, false, false)),
@@ -552,7 +554,7 @@ mod tests {
         for m in &all[4..] {
             assert!(m.default_columns.iter().all(|c| c.name != CATEGORY_COLUMN), "{}", m.label);
         }
-        assert!(all[6].note.as_deref().unwrap().contains("coronagraphy"));
+        assert_eq!(all[6].note.as_deref(), Some("coronagraphy is not processed by the app"));
         for m in &all[7..] {
             assert_eq!(m.note.as_deref(), Some("MAST does not publish this mission today (checked 2026-11-25)"));
         }
@@ -607,10 +609,10 @@ mod tests {
         assert_eq!(caps(&jwst), (false, false, false));
         assert!(!jwst.views.gallery && !jwst.views.table);
         assert_eq!(jwst.note.as_deref(), Some("MAST does not publish this mission today (checked 2026-11-02)"));
-        let cgi = merge_probe(mission(MastMissionId::RomanCgi), MastAvailability::Token, "2026-11-02");
-        assert_eq!(cgi.availability, MastAvailability::Token);
-        assert_eq!(caps(&cgi), (false, false, false));
-        assert_eq!(cgi.note, mission(MastMissionId::RomanCgi).note);
+        for answered in [MastAvailability::Open, MastAvailability::Token, MastAvailability::NotDeployed] {
+            let cgi = merge_probe(mission(MastMissionId::RomanCgi), answered, "2026-12-08");
+            assert_eq!(cgi, mission(MastMissionId::RomanCgi), "{answered:?}");
+        }
     }
 
     #[test]
@@ -634,6 +636,32 @@ mod tests {
     }
 
     #[test]
+    fn roman_is_open_without_a_token_and_roman_cgi_is_unsupported() {
+        let roman = mission(MastMissionId::Roman);
+        assert_eq!(roman.availability, MastAvailability::Open);
+        assert_eq!(
+            (roman.capabilities.search, roman.capabilities.images, roman.capabilities.products, roman.capabilities.downloads),
+            (true, true, true, true)
+        );
+        let cgi = mission(MastMissionId::RomanCgi);
+        assert_eq!(cgi.availability, MastAvailability::Unsupported);
+        assert_eq!(
+            (cgi.capabilities.search, cgi.capabilities.images, cgi.capabilities.products, cgi.capabilities.downloads),
+            (false, false, false, false)
+        );
+        assert!(!cgi.views.gallery && !cgi.views.table);
+        assert_eq!(cgi.note.as_deref(), Some("coronagraphy is not processed by the app"));
+        assert_eq!(serde_json::to_value(&cgi).unwrap()["availability"], serde_json::json!("unsupported"));
+        for entry in [&roman, &cgi] {
+            let texts = [entry.note.as_deref().unwrap_or_default(), entry.downloads_note.as_deref().unwrap_or_default()];
+            for text in texts {
+                assert!(!text.to_ascii_lowercase().contains("token"), "{text}");
+                assert!(!text.to_ascii_lowercase().contains("authoriz"), "{text}");
+            }
+        }
+    }
+
+    #[test]
     fn every_mission_whose_products_are_listed_offers_their_download_on_the_wire() {
         for entry in missions() {
             assert_eq!(entry.capabilities.downloads, entry.capabilities.products, "{:?}", entry.id);
@@ -641,7 +669,7 @@ mod tests {
         assert!(mission(MastMissionId::Roman).capabilities.downloads);
         assert!(!mission(MastMissionId::RomanCgi).capabilities.downloads);
         let roman_note = mission(MastMissionId::Roman).downloads_note.unwrap_or_default();
-        assert!(roman_note.contains("token") && roman_note.contains("not verified live"), "{roman_note}");
+        assert!(roman_note.contains("not verified live") && !roman_note.contains("token"), "{roman_note}");
         let gone = merge_probe(mission(MastMissionId::Jwst), MastAvailability::NotDeployed, "2026-12-01");
         assert!(!gone.capabilities.downloads);
         let wire = serde_json::to_value(mission(MastMissionId::Roman)).unwrap();

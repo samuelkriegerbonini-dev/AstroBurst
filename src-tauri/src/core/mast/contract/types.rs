@@ -508,13 +508,6 @@ pub struct MastProductList {
     pub cached_until: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MastTokenStatus {
-    pub present: bool,
-    pub authorized: Option<bool>,
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MastCacheInfo {
@@ -576,8 +569,6 @@ pub enum MastErrorCode {
     NotImage,
     #[serde(rename = "mast_bad_input")]
     BadInput,
-    #[serde(rename = "mast_token_rejected")]
-    TokenRejected,
     #[serde(rename = "mast_cache")]
     Cache,
     #[serde(rename = "mast_size_mismatch")]
@@ -595,7 +586,7 @@ pub enum MastErrorCode {
 }
 
 impl MastErrorCode {
-    pub const ALL: [MastErrorCode; 21] = [
+    pub const ALL: [MastErrorCode; 20] = [
         MastErrorCode::Network,
         MastErrorCode::Timeout,
         MastErrorCode::Cancelled,
@@ -609,7 +600,6 @@ impl MastErrorCode {
         MastErrorCode::TooLarge,
         MastErrorCode::NotImage,
         MastErrorCode::BadInput,
-        MastErrorCode::TokenRejected,
         MastErrorCode::Cache,
         MastErrorCode::SizeMismatch,
         MastErrorCode::Busy,
@@ -634,7 +624,6 @@ impl MastErrorCode {
             MastErrorCode::TooLarge => "mast_too_large",
             MastErrorCode::NotImage => "mast_not_image",
             MastErrorCode::BadInput => "mast_bad_input",
-            MastErrorCode::TokenRejected => "mast_token_rejected",
             MastErrorCode::Cache => "mast_cache",
             MastErrorCode::SizeMismatch => "mast_size_mismatch",
             MastErrorCode::Busy => "mast_busy",
@@ -1066,7 +1055,6 @@ mod tests {
                 "mast_too_large",
                 "mast_not_image",
                 "mast_bad_input",
-                "mast_token_rejected",
                 "mast_cache",
                 "mast_size_mismatch",
                 "mast_busy",

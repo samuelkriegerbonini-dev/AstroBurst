@@ -684,7 +684,7 @@ mod tests {
         let hub = MastHub::new(MastSettings::default(), dir.path().to_path_buf()).unwrap();
         let mut dead = Vec::new();
         for (mission, column, value) in live_cases() {
-            let endpoint = hub.endpoint(mission, OpKind::Search).unwrap();
+            let endpoint = hub.endpoint(mission, OpKind::Search);
             let params = SearchParams::new().count_only().condition(column, value.as_str());
             let total = endpoint.search::<FieldMap>(&params).await.unwrap().total_results;
             eprintln!("{mission:?} {column} {value:?}: {total}");

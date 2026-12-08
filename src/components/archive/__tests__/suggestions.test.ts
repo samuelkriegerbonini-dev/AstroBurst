@@ -17,7 +17,7 @@ describe("first-run suggestions", () => {
   });
 
   it("marks the science chips with their preset", () => {
-    const html = renderToStaticMarkup(createElement(FirstRun, { ctl: { runSuggestion: vi.fn(), searchAround: vi.fn(), openRomanAccess: vi.fn() }, around: null }));
+    const html = renderToStaticMarkup(createElement(FirstRun, { ctl: { runSuggestion: vi.fn(), searchAround: vi.fn() }, around: null }));
     expect(html.match(/data-testid="mast-suggestion"/g)).toHaveLength(6);
     expect(html).toContain('data-preset="tso"');
     expect(html).toContain('data-preset="spectra_1d"');

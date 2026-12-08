@@ -393,7 +393,7 @@ describe("ambient declarations for the archive", () => {
   it("declare openUrl, which opens a link through the opener plugin", async () => {
     const invoke = vi.fn(async () => undefined);
     vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
-    await openUrl("https://auth.mast.stsci.edu/token");
-    expect(invoke).toHaveBeenCalledWith("plugin:opener|open_url", { url: "https://auth.mast.stsci.edu/token", with: undefined }, undefined);
+    await openUrl("https://mast.stsci.edu/search/ui");
+    expect(invoke).toHaveBeenCalledWith("plugin:opener|open_url", { url: "https://mast.stsci.edu/search/ui", with: undefined }, undefined);
   });
 });

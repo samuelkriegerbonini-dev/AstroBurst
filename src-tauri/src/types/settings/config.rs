@@ -4,12 +4,13 @@ use serde::{Deserialize, Serialize};
 
 pub const CONFIG_VERSION: u32 = 1;
 
-pub const RETIRED_FIELDS: [&str; 5] = [
+pub const RETIRED_FIELDS: [&str; 6] = [
     "default_output_dir",
     "plate_solve_max_stars",
     "auto_stretch_target_bg",
     "auto_stretch_shadow_k",
     "astrometry_api_key",
+    "mast_token_transport",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -20,8 +21,6 @@ pub struct AppConfig {
     pub plate_solve_timeout_secs: u64,
     #[serde(default)]
     pub output_max_size_mb: Option<u64>,
-    #[serde(default)]
-    pub mast_token_transport: Option<String>,
     #[serde(default)]
     pub data_dir_override: Option<String>,
     #[serde(default)]
@@ -51,7 +50,6 @@ impl Default for AppConfig {
             astrometry_api_url: "https://nova.astrometry.net".into(),
             plate_solve_timeout_secs: 120,
             output_max_size_mb: None,
-            mast_token_transport: None,
             data_dir_override: None,
             mast_quota_gb: None,
             external_catalogs: BTreeMap::new(),
@@ -74,18 +72,16 @@ mod tests {
     }
 
     #[test]
-    fn app_config_round_trips_mast_token_transport() {
+    fn a_stored_config_with_the_retired_mast_token_transport_still_loads() {
         let stored = serde_json::json!({
-            "astrometry_api_key": null,
             "astrometry_api_url": "https://nova.astrometry.net",
             "plate_solve_timeout_secs": 120,
-            "mast_token_transport": "cookie"
+            "mast_token_transport": "header"
         });
         let config: AppConfig = serde_json::from_value(stored).unwrap();
+        assert_eq!(config.plate_solve_timeout_secs, 120);
         let written = serde_json::to_value(&config).unwrap();
-        assert_eq!(written["mast_token_transport"], serde_json::json!("cookie"));
-        let defaults = serde_json::to_value(AppConfig::default()).unwrap();
-        assert_eq!(defaults["mast_token_transport"], serde_json::Value::Null);
+        assert!(written.get("mast_token_transport").is_none());
     }
 
     #[test]

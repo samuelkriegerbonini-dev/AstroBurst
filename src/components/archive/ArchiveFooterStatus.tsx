@@ -1,8 +1,6 @@
-import { Download, KeyRound, LockOpen } from "lucide-react";
+import { Download } from "lucide-react";
 import { useArchiveState } from "./state/archiveStore";
 import { useInflight } from "./state/inflight";
-import { archiveController } from "./state/archiveController";
-import { romanLockOf } from "./state/archiveReducer";
 import { footerMastText, queuedThumbs } from "./logic/resultsView";
 import { downloadCountsOf, downloadsPillText, type DownloadCounts } from "./logic/downloadView";
 import { useDownloads } from "./state/downloadsStore";
@@ -13,35 +11,19 @@ interface FooterStatusViewProps {
   total: number;
   thumbs: number;
   queued: number;
-  romanUnlocked: boolean;
   processing: { done: number; total: number } | null;
-  onRoman: () => void;
   downloads?: DownloadCounts;
   drawerOpen?: boolean;
   onDownloads?: () => void;
 }
 
-export function FooterStatusView({ total, thumbs, queued, romanUnlocked, processing, onRoman, downloads, drawerOpen = false, onDownloads }: FooterStatusViewProps) {
+export function FooterStatusView({ total, thumbs, queued, processing, downloads, drawerOpen = false, onDownloads }: FooterStatusViewProps) {
   const transferring = downloads ? downloads.downloading + downloads.queued : 0;
   return (
     <div className="ab-mast-footer">
       <span data-testid="mast-inflight" data-inflight={total} data-inflight-thumbs={thumbs} data-busy={total > 0 ? "true" : "false"} className="ab-mast-footer-pill">
         {footerMastText(total, thumbs, queued)}
       </span>
-      <span className="ab-mast-footer-sep" aria-hidden="true">
-        ·
-      </span>
-      <button
-        type="button"
-        data-testid="mast-roman-status"
-        data-state={romanUnlocked ? "unlocked" : "locked"}
-        className="ab-mast-footer-btn"
-        title={romanUnlocked ? "Roman access confirmed" : "Roman needs an authorized MAST token"}
-        onClick={onRoman}
-      >
-        {romanUnlocked ? <LockOpen size={10} aria-hidden="true" /> : <KeyRound size={10} aria-hidden="true" />}
-        {romanUnlocked ? "Roman unlocked" : "Roman locked"}
-      </button>
       {downloads && onDownloads ? (
         <>
           <span className="ab-mast-footer-sep" aria-hidden="true">
@@ -81,9 +63,7 @@ export default function ArchiveFooterStatus({ processing }: { processing: { done
       total={inflight.total}
       thumbs={inflight.thumbs}
       queued={queuedThumbs(state.thumbs)}
-      romanUnlocked={romanLockOf(state) === "unlocked"}
       processing={processing}
-      onRoman={() => archiveController.openRomanAccess()}
       downloads={downloadCountsOf(downloads.items)}
       drawerOpen={downloads.drawerOpen}
       onDownloads={() => setDrawerOpen(!downloads.drawerOpen)}

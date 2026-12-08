@@ -17,8 +17,6 @@ pub enum OpKind {
     Thumbnail,
     Preview,
     Products,
-    AuthCheck,
-    Info,
     Download,
 }
 
@@ -42,10 +40,6 @@ impl Operation {
 
     pub fn is_image(&self) -> bool {
         matches!(self.kind, OpKind::ImageList | OpKind::Thumbnail | OpKind::Preview)
-    }
-
-    pub fn needs_token(&self) -> bool {
-        matches!(self.mission, Some(MastMissionId::Roman | MastMissionId::RomanCgi))
     }
 }
 
@@ -268,23 +262,9 @@ struct StatusInput<'a> {
 
 fn status_error(op: &Operation, consecutive: u32, input: StatusInput<'_>) -> MastCmdError {
     let StatusInput { status, body, detail, content_type, retry_after } = input;
-    let auth_host = op.kind == OpKind::Info;
-    let detail = if auth_host {
-        None
-    } else {
-        detail.map(str::to_owned).or_else(|| json_detail(body)).map(|d| truncate(&d, DETAIL_LIMIT))
-    };
+    let detail = detail.map(str::to_owned).or_else(|| json_detail(body)).map(|d| truncate(&d, DETAIL_LIMIT));
     let mut context = base_context(op);
     context.status = Some(status);
-    if auth_host {
-        return if (400..500).contains(&status) {
-            token_rejected()
-        } else if status >= 500 {
-            MastCmdError::new(MastErrorCode::Server, format!("HTTP {status}")).with_context(context)
-        } else {
-            MastCmdError::new(MastErrorCode::Decode, format!("unexpected HTTP {status}")).with_context(context)
-        };
-    }
     if status == 429 || (status == 503 && retry_after.is_some()) {
         context.retry_after_sec = Some(retry_after_secs(retry_after, consecutive));
         context.consecutive = Some(consecutive);
@@ -303,10 +283,6 @@ fn status_error(op: &Operation, consecutive: u32, input: StatusInput<'_>) -> Mas
     if status == 404 && (is_nginx_404(body, content_type) || is_fastapi_route_404(body)) {
         context.mission = op.mission;
         return MastCmdError::new(MastErrorCode::NotDeployed, "not deployed (HTTP 404)").with_context(context);
-    }
-    if status == 401 && op.needs_token() {
-        context.mission = op.mission;
-        return MastCmdError::new(MastErrorCode::Unauthorized, "authorization required").with_context(context);
     }
     if op.is_image() && (400..500).contains(&status) {
         let message = detail.clone().unwrap_or_else(|| format!("no image (HTTP {status})"));
@@ -362,9 +338,6 @@ pub fn classify(error: &MastError, op: &Operation, consecutive: u32) -> MastCmdE
             },
         ),
         MastError::Validation { summary, .. } => {
-            if op.kind == OpKind::Info {
-                return token_rejected();
-            }
             let mut context = base_context(op);
             context.status = Some(422);
             let detail = truncate(summary, DETAIL_LIMIT);
@@ -377,10 +350,6 @@ pub fn classify(error: &MastError, op: &Operation, consecutive: u32) -> MastCmdE
     }
 }
 
-pub fn token_rejected() -> MastCmdError {
-    MastCmdError::new(MastErrorCode::TokenRejected, "token not accepted")
-}
-
 pub fn unexpected_format(op: &Operation) -> MastCmdError {
     MastCmdError::new(MastErrorCode::Decode, "unexpected response format").with_context(base_context(op))
 }
@@ -391,13 +360,6 @@ pub fn cancelled() -> MastCmdError {
 
 pub fn bad_input(field: &str, reason: &str) -> MastCmdError {
     MastCmdError::new(MastErrorCode::BadInput, format!("{field}: {reason}"))
-}
-
-pub fn unauthorized_without_token(mission: MastMissionId) -> MastCmdError {
-    MastCmdError::new(MastErrorCode::Unauthorized, "a MAST token is required").with_context(MastErrorContext {
-        mission: Some(mission),
-        ..Default::default()
-    })
 }
 
 pub fn internal() -> MastCmdError {
@@ -563,16 +525,6 @@ mod tests {
         assert_eq!(bad.code, MastErrorCode::BadInput);
         assert_eq!(bad.message, "name: must not be empty");
 
-        let info = Operation::new(None, OpKind::Info, "info");
-        for code in [400, 401, 403] {
-            let rejected = classify(&status(code, r#"{"detail":"user alice"}"#, "application/json", None), &info, 0);
-            assert_eq!(rejected.code, MastErrorCode::TokenRejected, "{code}");
-            assert_eq!(rejected.context, MastErrorContext::default());
-        }
-        let info_down = classify(&status(500, r#"{"detail":"user alice"}"#, "application/json", None), &info, 0);
-        assert_eq!(info_down.code, MastErrorCode::Server);
-        assert_eq!(info_down.context.detail, None);
-
         let io = classify(&MastError::Io(std::io::Error::other("disk full")), &thumb, 0);
         assert_eq!(io.code, MastErrorCode::Cache);
         assert!(io.message.contains("disk full"));
@@ -670,13 +622,6 @@ mod tests {
         assert_eq!(rejected.code, MastErrorCode::Rejected);
         assert_eq!(rejected.context.detail.as_ref().map(String::len), Some(DETAIL_LIMIT));
         assert_eq!(rejected.message.chars().count(), DETAIL_LIMIT);
-        let info = classify(&error, &Operation::new(None, OpKind::Info, "info"), 0);
-        assert_eq!(info.code, MastErrorCode::TokenRejected);
-        assert_eq!(info.context, MastErrorContext::default());
-        let local = unauthorized_without_token(MastMissionId::Roman);
-        assert_eq!(local.code, MastErrorCode::Unauthorized);
-        assert_eq!(local.context, MastErrorContext { mission: Some(MastMissionId::Roman), ..Default::default() });
-        assert_eq!(local.message, "a MAST token is required");
         let internal = internal();
         assert_eq!(internal.code, MastErrorCode::Decode);
         assert_eq!(internal.message, "internal error");

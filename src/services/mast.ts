@@ -23,7 +23,6 @@ import type {
   MastQuery,
   MastResolved,
   MastSearchPage,
-  MastTokenStatus,
 } from "../shared/types/mast";
 
 export const MAST_COMMANDS = [
@@ -36,9 +35,6 @@ export const MAST_COMMANDS = [
   "mast_preview_cmd",
   "mast_products_cmd",
   "mast_cancel_cmd",
-  "mast_token_status_cmd",
-  "mast_token_save_cmd",
-  "mast_token_clear_cmd",
   "mast_cache_info_cmd",
   "mast_cache_clear_cmd",
   "mast_download_cmd",
@@ -109,18 +105,6 @@ export function mastCancel(target: { requestIds?: string[]; prefix?: string }): 
   });
 }
 
-export function mastTokenStatus(requestId: string, check: boolean): Promise<MastTokenStatus> {
-  return typedInvoke<MastTokenStatus>("mast_token_status_cmd", { requestId, check });
-}
-
-export function mastTokenSave(requestId: string, token: string): Promise<MastTokenStatus> {
-  return typedInvoke<MastTokenStatus>("mast_token_save_cmd", { requestId, token });
-}
-
-export function mastTokenClear(): Promise<MastTokenStatus> {
-  return typedInvoke<MastTokenStatus>("mast_token_clear_cmd", {});
-}
-
 export function mastCacheInfo(): Promise<MastCacheInfo> {
   return typedInvoke<MastCacheInfo>("mast_cache_info_cmd", {});
 }
@@ -181,7 +165,6 @@ export const MAST_ERROR_CODES: readonly MastErrorCode[] = [
   "mast_too_large",
   "mast_not_image",
   "mast_bad_input",
-  "mast_token_rejected",
   "mast_cache",
   "mast_size_mismatch",
   "mast_busy",

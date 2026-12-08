@@ -29,7 +29,6 @@ function iconOf(view: SlotErrorView): LucideIcon {
     case "mast_cache":
       return HardDrive;
     case "mast_unauthorized":
-    case "mast_token_rejected":
       return Lock;
     case "mast_no_image":
       return view.badge === "EXCL" ? Lock : ImageOff;

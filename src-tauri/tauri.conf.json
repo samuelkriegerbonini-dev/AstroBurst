@@ -1,6 +1,6 @@
 {
   "productName": "AstroBurst",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "identifier": "com.astroburst.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -18,7 +18,7 @@
     },
     "windows": [
       {
-        "title": "AstroBurst — FITS & ASDF Astronomy Workbench",
+        "title": "AstroBurst: FITS & ASDF Astronomy Workbench",
         "label": "main",
         "width": 1280,
         "height": 800,

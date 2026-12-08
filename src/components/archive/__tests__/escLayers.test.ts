@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { innermostLayer } from "../logic/escLayers";
 
-const none = { menuOpen: false, largeOpen: false, drawerOpen: false, tokenChecking: false, searching: false };
+const none = { menuOpen: false, largeOpen: false, drawerOpen: false, searching: false };
 
 describe("innermostLayer", () => {
   it("closes the menu first", () => {
-    expect(innermostLayer({ menuOpen: true, largeOpen: true, drawerOpen: true, tokenChecking: true, searching: true })).toBe("menu");
+    expect(innermostLayer({ menuOpen: true, largeOpen: true, drawerOpen: true, searching: true })).toBe("menu");
   });
 
   it("then the Large view, then the drawer", () => {
@@ -13,8 +13,8 @@ describe("innermostLayer", () => {
     expect(innermostLayer({ ...none, drawerOpen: true, searching: true })).toBe("drawer");
   });
 
-  it("then a token check, then a running search", () => {
-    expect(innermostLayer({ ...none, tokenChecking: true, searching: true })).toBe("token");
+  it("then the downloads drawer, then a running search", () => {
+    expect(innermostLayer({ ...none, downloadsOpen: true, searching: true })).toBe("downloads");
     expect(innermostLayer({ ...none, searching: true })).toBe("search");
   });
 

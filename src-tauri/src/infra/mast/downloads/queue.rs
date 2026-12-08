@@ -6,15 +6,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
 
 use crate::infra::mast::cache::dir_info;
-use crate::infra::mast::client::{auth_header, AuthTransport};
-use crate::infra::mast::secret::SecretToken;
 use super::download::ProgressThrottle;
 use super::transfer::{self, Storage, Target, MAX_PRODUCT_BYTES, QUOTA_FOLDERS};
 use crate::core::mast::errors::{bad_input, internal, io_cause};
@@ -46,7 +43,6 @@ const ITEM_RECORD_VERSION: u32 = 1;
 pub type Emit = Arc<dyn Fn(&MastDownloadItem) + Send + Sync>;
 pub type StorageSource = Arc<dyn Fn() -> Result<Storage, MastCmdError> + Send + Sync>;
 pub type FreeSpace = fn(&Path) -> io::Result<u64>;
-pub type CredentialSource = Arc<dyn Fn() -> Option<DownloadAuth> + Send + Sync>;
 
 pub struct QueueConfig {
     pub client: reqwest::Result<Client>,
@@ -62,13 +58,6 @@ pub struct EnqueueRequest {
     pub mission: MastMissionId,
     pub items: Vec<MastDownloadInput>,
     pub open: bool,
-    pub auth: Option<DownloadAuth>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DownloadAuth {
-    pub token: SecretToken,
-    pub transport: AuthTransport,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -80,7 +69,6 @@ pub struct Space {
 struct Entry {
     item: MastDownloadItem,
     url: Url,
-    auth: Option<DownloadAuth>,
     dest: PathBuf,
     replace: bool,
     on_disk: u64,
@@ -101,7 +89,6 @@ struct Inner {
 #[derive(Clone)]
 pub struct DownloadQueue {
     inner: Arc<Inner>,
-    credential: Option<CredentialSource>,
 }
 
 struct Planned {
@@ -355,7 +342,6 @@ fn interrupted(root: &Path, part: &Path, base_url: &str) -> Option<Entry> {
     Some(Entry {
         item,
         url,
-        auth: None,
         dest,
         replace: input.replace,
         on_disk: kept,
@@ -581,7 +567,6 @@ impl Inner {
             };
             entries.push(Entry {
                 item,
-                auth: request.auth.clone(),
                 url: planned.url,
                 dest,
                 replace: planned.input.replace,
@@ -597,16 +582,6 @@ impl Inner {
             started,
             merged,
         })
-    }
-
-    fn auth_headers(&self, entry: &Entry) -> Vec<(HeaderName, HeaderValue)> {
-        entry
-            .auth
-            .as_ref()
-            .filter(|_| transfer::is_mast_origin(&entry.url, &self.base_url))
-            .and_then(|auth| auth_header(&auth.token, auth.transport))
-            .into_iter()
-            .collect()
     }
 
     fn attach(&self, id: &str, task: AbortHandle) {
@@ -631,7 +606,7 @@ impl Inner {
                     expected_size: Some(entry.item.size_bytes).filter(|size| *size > 0),
                     expected_sha256: None,
                     expected_etag: None,
-                    headers: self.auth_headers(entry),
+                    headers: Vec::new(),
                     max_bytes: MAX_PRODUCT_BYTES,
                     overwrite: entry.replace,
                 },
@@ -824,23 +799,14 @@ impl DownloadQueue {
                 permits: Arc::new(Semaphore::new(DOWNLOAD_PERMITS)),
                 entries: Mutex::new(restored),
             }),
-            credential: None,
         }
-    }
-
-    pub fn with_credential(mut self, source: CredentialSource) -> Self {
-        self.credential = Some(source);
-        self
     }
 
     pub async fn enqueue(
         &self,
-        mut request: EnqueueRequest,
+        request: EnqueueRequest,
     ) -> Result<Vec<MastDownloadItem>, MastCmdError> {
         validate_request_id(&request.request_id)?;
-        if request.auth.is_none() {
-            request.auth = self.credential.as_ref().and_then(|source| source());
-        }
         if request.items.is_empty() || request.items.len() > MAX_ITEMS_PER_REQUEST {
             return Err(bad_input("items", "send 1 to 500 files"));
         }
@@ -945,7 +911,6 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use crate::core::mast::types::{MastDownloadAction, MastDownloadState, MastErrorCode, OpensAs};
-    use crate::infra::mast::testing::MARKER_TOKEN;
     use crate::infra::mast::transfer::HLSP_FOLDER;
     use crate::infra::net::http::{build_client, HttpProfile, RedirectRule};
     use crate::infra::net::test_server::{serve, Resource, TestServer};
@@ -1048,7 +1013,6 @@ mod tests {
             mission: MastMissionId::Jwst,
             items,
             open: false,
-            auth: None,
         }
     }
 
@@ -1110,42 +1074,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_saved_token_goes_to_mast_and_never_follows_a_redirect_to_another_host() {
+    async fn a_roman_download_goes_out_without_credentials_and_follows_the_redirect_to_storage() {
         let payload = body(4 * KIB, 30);
         let storage = serve(Resource::new(payload.clone()));
-        let published = [
-            "api/v0.1/Download/file?uri=mast%3AJWST%2Fproduct%2Fa_cal.fits",
-            "api/v0.1/Download/file?uri=mast%3AJWST%2Fproduct%2Fb_cal.fits",
-        ];
+        let published = ["api/v0.1/Download/file?uri=mast%3AROMAN%2Fproduct%2Fr0001_cal.asdf"];
         let mast = serve(Resource::redirect_to(&storage.base, &published));
         let dir = tempfile::tempdir().unwrap();
-        let saved = || DownloadAuth { token: SecretToken::new(MARKER_TOKEN).unwrap(), transport: AuthTransport::Cookie };
-        let queue = redirecting_queue(&mast, dir.path().join("mast-test")).with_credential(Arc::new(move || Some(saved())));
-        for (id, name, explicit) in [("t1", "a_cal.fits", Some(AuthTransport::Header)), ("t2", "b_cal.fits", None)] {
-            let auth = explicit.map(|transport| DownloadAuth { token: SecretToken::new(MARKER_TOKEN).unwrap(), transport });
-            queue
-                .enqueue(EnqueueRequest { auth, ..request(id, vec![item(name, 4 * KIB)]) })
-                .await
-                .unwrap();
-            let done = settle(&queue, &format!("{id}:0")).await;
-            assert_eq!(done.state, MastDownloadState::Done, "{done:?}");
-        }
+        let queue = redirecting_queue(&mast, dir.path().join("mast-test"));
+        let roman = MastDownloadInput { uri: Some("mast:ROMAN/product/r0001_cal.asdf".to_owned()), ..item("r0001_cal.asdf", 4 * KIB) };
+        queue
+            .enqueue(EnqueueRequest { mission: MastMissionId::Roman, ..request("t1", vec![roman]) })
+            .await
+            .unwrap();
+        let done = settle(&queue, "t1:0").await;
+        assert_eq!(done.state, MastDownloadState::Done, "{done:?}");
         let asked = mast.requests();
-        assert_eq!(asked.len(), 2, "{asked:?}");
-        assert_eq!(asked[0].header("authorization"), Some(format!("token {MARKER_TOKEN}").as_str()));
-        assert_eq!(asked[1].header("cookie"), Some(format!("mast_token={MARKER_TOKEN}").as_str()));
         let served = storage.requests();
-        assert_eq!(served.len(), 2, "{served:?}");
-        for request in &served {
+        assert_eq!((asked.len(), served.len()), (1, 1), "{asked:?} {served:?}");
+        for request in asked.iter().chain(&served) {
             assert_eq!(request.header("authorization"), None, "{request:?}");
             assert_eq!(request.header("cookie"), None, "{request:?}");
         }
-
-        let anonymous = serve(Resource::new(payload));
-        let plain = redirecting_queue(&anonymous, dir.path().join("plain"));
-        plain.enqueue(request("t3", vec![item("c_cal.fits", 4 * KIB)])).await.unwrap();
-        assert_eq!(settle(&plain, "t3:0").await.state, MastDownloadState::Done);
-        assert!(anonymous.requests().iter().all(|r| r.header("authorization").is_none() && r.header("cookie").is_none()));
     }
 
     #[tokio::test]

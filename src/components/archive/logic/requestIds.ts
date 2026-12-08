@@ -1,6 +1,3 @@
-export const TOKEN_SAVE_ID = "token:save";
-export const TOKEN_CHECK_ID = "token:check";
-
 const REQUEST_ID = /^[A-Za-z0-9:._+-]{1,512}$/;
 
 export function generationPrefix(generation: number): string {

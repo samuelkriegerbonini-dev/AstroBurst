@@ -78,7 +78,7 @@ describe("downloads drawer", () => {
   it("is a keyboard region of the archive and closes with Escape", () => {
     const html = renderToStaticMarkup(createElement(DownloadQueueView, { items: [], ...handlers() }));
     expect(html).toContain('data-mast-region="downloads"');
-    const none = { menuOpen: false, largeOpen: false, drawerOpen: false, tokenChecking: false, searching: false };
+    const none = { menuOpen: false, largeOpen: false, drawerOpen: false, searching: false };
     expect(innermostLayer({ ...none, downloadsOpen: true, searching: true })).toBe("downloads");
     expect(innermostLayer({ ...none, drawerOpen: true, downloadsOpen: true })).toBe("drawer");
   });

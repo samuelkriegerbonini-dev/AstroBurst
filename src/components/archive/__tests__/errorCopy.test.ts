@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CACHE_TROUBLE_TEXT, MISSING_FILE, errorDetails, errorView, pausedSlot, rateLimitText, slotError, tokenSaveFailureText } from "../logic/errorCopy";
+import { CACHE_TROUBLE_TEXT, MISSING_FILE, errorDetails, errorView, pausedSlot, rateLimitText, slotError, unauthorizedText } from "../logic/errorCopy";
 import type { MastError, MastMissionId } from "../../../shared/types/mast";
 
 const err = (code: MastError["code"], message = "", context: MastError["context"] = {}): MastError => ({ code, message, context });
@@ -78,9 +78,11 @@ describe("errorView: search surface", () => {
     });
   });
 
-  it("routes Roman authorization errors to the Roman panel and stays silent on cancel", () => {
-    expect(errorView(err("mast_unauthorized", "x", { mission: "roman", status: 401 }), { surface: "search" }).placement).toBe("roman");
-    expect(errorView(err("mast_token_rejected", "x"), { surface: "search" }).placement).toBe("roman");
+  it("words a refused search as exclusive access for every mission, never asking for a token, and stays silent on cancel", () => {
+    const text = "MAST refused the Roman request (HTTP 401). The data may still be in its exclusive access period.";
+    expect(errorView(err("mast_unauthorized", "x", { mission: "roman", status: 401 }), { surface: "search" })).toEqual({ placement: "banner", bannerKind: "server", text, short: "exclusive access" });
+    expect(errorView(err("mast_unauthorized", "x", { mission: "jwst", status: 403 }), { surface: "search", missionLabel: "JWST" }).text).toBe(unauthorizedText("JWST", 403));
+    expect(unauthorizedText("HST", null)).toBe("MAST refused the HST request (HTTP 401). The data may still be in its exclusive access period.");
     expect(errorView(err("mast_cancelled", "aborted"), { surface: "search" }).placement).toBe("silent");
   });
 
@@ -113,6 +115,12 @@ describe("errorView: per-item surfaces", () => {
     expect(errorView(err("mast_network", "reset"), { surface: "thumb" })).toMatchObject({ placement: "item", short: "network" });
     expect(errorView(err("mast_no_image", "401", { status: 401, detail: "UNAUTHORIZED USER: anonymous" }), { surface: "thumb", rowPublic: false }).short).toBe("exclusive access");
     expect(errorView(err("mast_unauthorized", "401"), { surface: "thumb", rowPublic: false }).short).toBe("exclusive access");
+    for (const mission of ["roman", "roman_cgi", "hst"] as const) {
+      const view = errorView(err("mast_unauthorized", "401", { mission, status: 401 }), { surface: "preview" });
+      expect(view.placement).toBe("item");
+      expect(view.text).toMatch(/exclusive access period\.$/);
+      expect(view.text).not.toMatch(/token/i);
+    }
   });
 
   it("words a missing preview with MAST's detail, or exclusive access for non-public rows", () => {
@@ -285,19 +293,6 @@ describe("image timeouts and server errors name the request and quote MAST", () 
   });
 });
 
-describe("token copy", () => {
-  it("says nothing was saved when MAST rejects the token", () => {
-    expect(errorView(err("mast_token_rejected", "anon"), { surface: "token-save" })).toMatchObject({
-      placement: "roman",
-      text: "MAST did not accept this token (mistyped, expired or revoked). Nothing was saved.",
-    });
-  });
-
-  it("tells a failed /info from a failed Roman check by whether the token was kept", () => {
-    expect(tokenSaveFailureText(false)).toBe("Could not reach MAST to check the token. Nothing was saved.");
-    expect(tokenSaveFailureText(true)).toBe("Token saved. MAST could not be reached to check Roman access.");
-  });
-});
 
 describe("rateLimitText", () => {
   it("counts down for thumbnails and for a search", () => {

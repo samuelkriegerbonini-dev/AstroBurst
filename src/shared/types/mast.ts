@@ -258,11 +258,6 @@ export interface MastProductList {
   cachedUntil: string | null;
 }
 
-export interface MastTokenStatus {
-  present: boolean;
-  authorized: boolean | null;
-}
-
 export interface MastCacheInfo {
   bytes: number;
   files: number;
@@ -279,7 +274,7 @@ export type MastErrorCode =
   | "mast_network" | "mast_timeout" | "mast_cancelled" | "mast_rate_limited"
   | "mast_server" | "mast_rejected" | "mast_unauthorized" | "mast_no_image"
   | "mast_not_deployed" | "mast_decode" | "mast_too_large" | "mast_not_image"
-  | "mast_bad_input" | "mast_token_rejected" | "mast_cache"
+  | "mast_bad_input" | "mast_cache"
   | "mast_size_mismatch" | "mast_busy" | "mast_stale" | "mast_quota" | "mast_uri_refused"
   | "mast_peek_incomplete";
 

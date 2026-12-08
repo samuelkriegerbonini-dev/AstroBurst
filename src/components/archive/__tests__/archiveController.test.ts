@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createArchiveController, type ArchiveClock, type ArchiveServices } from "../state/archiveController";
 import { createArchiveStore } from "../state/archiveStore";
 import { createInflight } from "../state/inflight";
-import { createInitialState, detailEntry, resultsState, romanPanelState, visibleBanner } from "../state/archiveReducer";
+import { createInitialState, detailEntry, resultsState, visibleBanner } from "../state/archiveReducer";
 import { thumbStatus } from "../logic/thumbQueue";
 import { SUGGESTIONS } from "../logic/suggestions";
 import { EMPTY_QUERY_HINT, LEVEL_STORAGE_KEY } from "../logic/buildQuery";
@@ -94,9 +94,6 @@ function services(over: Partial<ArchiveServices> = {}): ArchiveServices {
       throw mastErr("mast_not_deployed");
     }),
     cancel: vi.fn(async () => 0),
-    tokenStatus: vi.fn(async () => ({ present: false, authorized: null })),
-    tokenSave: vi.fn(async () => ({ present: false, authorized: null })),
-    tokenClear: vi.fn(async () => ({ present: false, authorized: null })),
     cacheInfo: vi.fn(async () => ({ bytes: 0, files: 0 })),
     cacheClear: vi.fn(async () => ({ bytes: 2_500_000, files: 40 })),
     onProgress: vi.fn(async () => () => {}),
@@ -105,7 +102,6 @@ function services(over: Partial<ArchiveServices> = {}): ArchiveServices {
       throw new Error("no wcs");
     }),
     copyText: vi.fn(async () => {}),
-    openUrl: vi.fn(async () => {}),
     ...over,
   };
 }
@@ -145,15 +141,24 @@ function attemptOf(id: string) {
 }
 
 describe("init", () => {
-  it("loads the missions, the stored level and the token status without a network check", async () => {
+  it("loads the missions, the presets and the stored level", async () => {
     const t = await ready({}, memoryStorage({ [LEVEL_STORAGE_KEY]: "all" }));
     const s = t.store.getState();
     expect(s.missions).toHaveLength(10);
     expect(s.form.filters.level).toBe("all");
-    expect(s.token.status).toEqual({ present: false, authorized: null });
-    expect(t.svc.tokenStatus).toHaveBeenCalledWith("token:check", false);
     await t.ctl.init();
     expect(t.svc.missions).toHaveBeenCalledTimes(1);
+  });
+
+  it("no longer asks for a token status on start-up", async () => {
+    const t = await ready();
+    const called = Object.entries(t.svc)
+      .filter(([, fn]) => vi.isMockFunction(fn) && fn.mock.calls.length > 0)
+      .map(([name]) => name)
+      .sort();
+    expect(called).toEqual(["missions", "onProgress", "presets"]);
+    expect(Object.keys(t.svc).some((name) => /token/i.test(name))).toBe(false);
+    expect("token" in t.store.getState()).toBe(false);
   });
 
   it("raises a decode banner when the missions cannot be loaded", async () => {
@@ -357,14 +362,16 @@ describe("search flow", () => {
     expect(t.store.getState().form.text).toBe("M1");
   });
 
-  it("never sends a Roman request without an authorized token", async () => {
-    const t = await ready();
-    t.ctl.setText("M16");
+  it("searches Roman like any open mission, without a token", async () => {
+    const search = vi.fn(async () => page([row("r0001", { levelClass: "unknown", level: null, instrument: "WFI" })], { mission: "roman" }));
+    const t = await ready({ search });
+    t.ctl.setText("10.68 41.27");
     t.ctl.switchMission("roman");
-    expect(resultsState(t.store.getState())).toBe("locked");
+    expect(t.store.getState().form.mission).toBe("roman");
+    expect(resultsState(t.store.getState())).toBe("idle");
     await t.ctl.search();
-    expect(t.svc.resolve).not.toHaveBeenCalled();
-    expect(t.svc.search).not.toHaveBeenCalled();
+    expect(search).toHaveBeenCalledWith(expect.stringMatching(/^g\d+:search$/), expect.objectContaining({ mission: "roman" }), false);
+    expect(resultsState(t.store.getState())).toBe("ready");
   });
 });
 
@@ -916,11 +923,6 @@ describe("table sort, view, copy and cache", () => {
     expect(t.store.getState().tableThumbs).toBe(true);
   });
 
-  it("opens Roman access from anywhere by switching to the Roman tab", async () => {
-    const t = await ready();
-    t.ctl.openRomanAccess();
-    expect(t.store.getState().form.mission).toBe("roman");
-  });
 });
 
 describe("detail pane", () => {
@@ -1265,171 +1267,6 @@ describe("detail pane", () => {
   });
 });
 
-describe("Roman token", () => {
-  const MARKER = "AB-TEST-TOKEN-0123456789abcdef";
-  const romanPage = () => page([row("r0001", { levelClass: "unknown", level: null, instrument: "WFI" })], { mission: "roman" });
-  const savedAfterFirst = () =>
-    vi.fn<ArchiveServices["tokenStatus"]>().mockResolvedValueOnce({ present: false, authorized: null }).mockResolvedValue({ present: true, authorized: null });
-
-  it("checks the format before any request and says why the token was refused", async () => {
-    const t = await ready();
-    t.ctl.switchMission("roman");
-    expect(await t.ctl.saveToken("  short  ")).toBe(false);
-    expect(t.svc.tokenSave).not.toHaveBeenCalled();
-    const s = t.store.getState();
-    expect(romanPanelState(s)).toBe("rejected");
-    expect(s.token.message).toBe("This is too short for a MAST token (at least 16 characters).");
-  });
-
-  it("saves a trimmed token under token:save, unlocks Roman and runs the typed query", async () => {
-    const tokenSave = vi.fn(async () => ({ present: true, authorized: true }));
-    const search = vi.fn(async () => romanPage());
-    const t = await ready({ tokenSave, search });
-    t.ctl.setText("274.688 -13.792");
-    t.ctl.switchMission("roman");
-    expect(await t.ctl.saveToken(`  ${MARKER}\n`)).toBe(true);
-    expect(tokenSave).toHaveBeenCalledWith("token:save", MARKER);
-    await flush();
-    const s = t.store.getState();
-    expect(romanPanelState(s)).toBe("authorized");
-    expect(s.live.text === "Roman access confirmed." || s.live.text.startsWith("Search finished")).toBe(true);
-    expect(search).toHaveBeenCalledWith(expect.stringMatching(/^g\d+:search$/), expect.objectContaining({ mission: "roman" }), false);
-    expect(JSON.stringify(s)).not.toContain(MARKER);
-  });
-
-  it("keeps Roman locked and runs nothing when MAST accepts the token without Roman access", async () => {
-    const t = await ready({ tokenSave: vi.fn(async () => ({ present: true, authorized: false })) });
-    t.ctl.setText("M16");
-    t.ctl.switchMission("roman");
-    await t.ctl.saveToken(MARKER);
-    await flush();
-    expect(romanPanelState(t.store.getState())).toBe("not-authorized");
-    expect(t.svc.search).not.toHaveBeenCalled();
-    expect(t.svc.resolve).not.toHaveBeenCalled();
-  });
-
-  it("asks for the stored status again after a failed save and shows what is on disk", async () => {
-    const tokenSave = vi.fn(async () => Promise.reject(mastErr("mast_token_rejected", {}, "anon")));
-    const tokenStatus = vi.fn(async () => ({ present: false, authorized: null }));
-    const t = await ready({ tokenSave, tokenStatus });
-    t.ctl.switchMission("roman");
-    expect(await t.ctl.saveToken(MARKER)).toBe(false);
-    expect(tokenStatus).toHaveBeenLastCalledWith("token:check", false);
-    const s = t.store.getState();
-    expect(romanPanelState(s)).toBe("rejected");
-    expect(s.token.message).toBe("MAST did not accept this token (mistyped, expired or revoked). Nothing was saved.");
-  });
-
-  it("tells a network failure at /info from one at the Roman check", async () => {
-    const atInfo = await ready({ tokenSave: vi.fn(async () => Promise.reject(mastErr("mast_network", { operation: "info" }, "connection refused"))) });
-    atInfo.ctl.switchMission("roman");
-    await atInfo.ctl.saveToken(MARKER);
-    expect(atInfo.store.getState().token.message).toBe("Could not reach MAST to check the token. Nothing was saved.");
-    const atCheck = await ready({
-      tokenSave: vi.fn(async () => Promise.reject(mastErr("mast_network", { operation: "search/roman/api/v0.1/auth_check" }, "connection refused"))),
-      tokenStatus: savedAfterFirst(),
-    });
-    atCheck.ctl.switchMission("roman");
-    await atCheck.ctl.saveToken(MARKER);
-    expect(atCheck.store.getState().token.message).toBe("Token saved. MAST could not be reached to check Roman access.");
-    expect(romanPanelState(atCheck.store.getState())).toBe("unreachable");
-  });
-
-  it("cancels a running check by its exact id and reads back whether the token was kept", async () => {
-    const pending = deferred<{ present: boolean; authorized: boolean | null }>();
-    const tokenSave = vi.fn(() => pending.promise);
-    const t = await ready({ tokenSave, tokenStatus: savedAfterFirst() });
-    t.ctl.switchMission("roman");
-    const saving = t.ctl.saveToken(MARKER);
-    expect(romanPanelState(t.store.getState())).toBe("checking");
-    t.ctl.cancelTokenCheck();
-    expect(t.svc.cancel).toHaveBeenLastCalledWith({ requestIds: ["token:save"] });
-    pending.reject(mastErr("mast_cancelled"));
-    await saving;
-    const s = t.store.getState();
-    expect(s.token.checking).toBe(false);
-    expect(s.token.status).toEqual({ present: true, authorized: null });
-    expect(romanPanelState(s)).toBe("unreachable");
-    expect(s.token.message).toBeNull();
-  });
-
-  it("checks a stored token with token:check and shows an expired one", async () => {
-    const tokenStatus = vi.fn(async (_id: string, check: boolean) => (check ? Promise.reject(mastErr("mast_token_rejected")) : { present: true, authorized: false }));
-    const t = await ready({ tokenStatus });
-    t.ctl.switchMission("roman");
-    await t.ctl.checkToken();
-    expect(tokenStatus).toHaveBeenLastCalledWith("token:check", true);
-    expect(romanPanelState(t.store.getState())).toBe("expired");
-  });
-
-  it("checks an unchecked stored token once when Roman is opened, and never without a token", async () => {
-    const tokenStatus = vi.fn(async (_id: string, check: boolean) => (check ? { present: true, authorized: true } : { present: true, authorized: null }));
-    const t = await ready({ tokenStatus });
-    t.ctl.switchMission("roman");
-    await flush();
-    expect(tokenStatus).toHaveBeenCalledWith("token:check", true);
-    expect(romanPanelState(t.store.getState())).toBe("authorized");
-    t.ctl.switchMission("jwst");
-    t.ctl.switchMission("roman");
-    await flush();
-    expect(tokenStatus.mock.calls.filter((c) => c[1] === true)).toHaveLength(1);
-
-    const none = await ready();
-    none.ctl.switchMission("roman");
-    none.ctl.openRomanAccess();
-    await flush();
-    expect(none.svc.tokenStatus).toHaveBeenCalledTimes(1);
-    expect(none.svc.tokenStatus).toHaveBeenCalledWith("token:check", false);
-  });
-
-  it("removes the token and returns to the empty form", async () => {
-    const t = await ready({ tokenStatus: vi.fn(async () => ({ present: true, authorized: false })) });
-    t.ctl.switchMission("roman");
-    await t.ctl.clearToken();
-    expect(t.svc.tokenClear).toHaveBeenCalledTimes(1);
-    const s = t.store.getState();
-    expect(romanPanelState(s)).toBe("none");
-    expect(s.live.text).toBe("Token removed from this computer.");
-  });
-
-  it("opens the MAST token page in the browser, and says so when it cannot", async () => {
-    const openUrl = vi.fn(async () => {});
-    const t = await ready({ openUrl });
-    await t.ctl.openTokenPage();
-    expect(openUrl).toHaveBeenCalledWith("https://auth.mast.stsci.edu/token?suggested_name=AstroBurst&suggested_scope=mast:exclusive_access");
-    const broken = await ready({ openUrl: vi.fn(async () => Promise.reject(new Error("no browser"))) });
-    await broken.ctl.openTokenPage();
-    expect(broken.store.getState().toast?.text).toBe("Could not open the browser. The token page is auth.mast.stsci.edu/token.");
-  });
-
-  it("opens the token management view from the footer or the palette when Roman is unlocked", async () => {
-    const t = await ready({ tokenStatus: vi.fn(async () => ({ present: true, authorized: true })) });
-    t.ctl.openRomanAccess();
-    await flush();
-    const s = t.store.getState();
-    expect(s.form.mission).toBe("roman");
-    expect(s.token.expanded).toBe(true);
-    expect(s.token.focus?.target).toBe("panel");
-    t.ctl.replaceToken(true);
-    expect(t.store.getState().token.replacing).toBe(true);
-    t.ctl.setRomanPanel(false);
-    expect(t.store.getState().token.expanded).toBe(false);
-  });
-
-  it("ignores a second save while a check runs", async () => {
-    const pending = deferred<{ present: boolean; authorized: boolean | null }>();
-    const tokenSave = vi.fn(() => pending.promise);
-    const t = await ready({ tokenSave });
-    t.ctl.switchMission("roman");
-    const first = t.ctl.saveToken(MARKER);
-    await t.ctl.saveToken(MARKER);
-    await t.ctl.checkToken();
-    expect(tokenSave).toHaveBeenCalledTimes(1);
-    pending.resolve({ present: true, authorized: false });
-    await first;
-  });
-});
-
 describe("mission probes", () => {
   const at = 1_000_000;
 
@@ -1530,7 +1367,7 @@ describe("cache clearing, missing files and exclusive rows", () => {
     expect(t.store.getState().thumbs.done[NIRCAM]).toBe("ready");
   });
 
-  it("starts no thumbnail for exclusive rows of a mission that takes no token", async () => {
+  it("starts no thumbnail for exclusive rows", async () => {
     const open = row(NIRCAM);
     const locked = row("jw09999-o001_t001_nircam", { access: "EXCLUSIVE", releaseDate: "2999-01-01T00:00:00" });
     const t = await ready({ search: vi.fn(async () => page([open, locked])) });
