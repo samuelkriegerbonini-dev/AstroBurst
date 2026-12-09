@@ -14,7 +14,7 @@ export default function FirstRun({ ctl, around, onSwitchToWorkspace }: FirstRunP
   return (
     <div className="ab-mast-hero">
       <Telescope size={28} aria-hidden="true" className="ab-mast-hero-icon" />
-      <h2 className="ab-mast-hero-title">Explore the sky through Webb and Hubble</h2>
+      <h2 className="ab-mast-hero-title">Explore the sky through Webb, Hubble and Roman</h2>
       <p className="ab-mast-hero-text">
         Search MAST by target, coordinates, programme or dataset id. Previews are quicklook images made by MAST; no science files are downloaded.
       </p>

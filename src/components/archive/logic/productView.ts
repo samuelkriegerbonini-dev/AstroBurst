@@ -77,6 +77,7 @@ export const SUFFIX_MEANINGS: Readonly<Record<string, string>> = {
   calints: "calibrated exposure per integration",
   crf: "calibrated exposure with outliers flagged",
   i2d: "resampled and combined image",
+  coadd: "combined sky-cell mosaic",
   s2d: "rectified 2-D spectrum",
   s3d: "spectral cube",
   x1d: "extracted 1-D spectrum",

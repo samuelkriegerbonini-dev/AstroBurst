@@ -7,7 +7,7 @@ use crate::infra::mast::transfer;
 
 pub type ListedProduct = (DatasetProduct, Option<MastCalibration>);
 
-const IMAGE_SUFFIXES: [&str; 10] = ["cal", "calints", "rate", "rateints", "crf", "i2d", "flt", "flc", "drz", "drc"];
+const IMAGE_SUFFIXES: [&str; 11] = ["cal", "calints", "rate", "rateints", "crf", "i2d", "coadd", "flt", "flc", "drz", "drc"];
 const CATALOGUES: [(&str, &str); 4] = [("cat", ".ecsv"), ("segm", ".fits"), ("point-cat", ".ecsv"), ("segment-cat", ".ecsv")];
 const WHITE_LIGHT_TABLE: &str = "_whtlt.ecsv";
 const PREVIEW_EXTENSIONS: [&str; 3] = [".jpg", ".jpeg", ".png"];
@@ -357,6 +357,11 @@ mod tests {
             ("2a", "science", "rateints", "jw1_rateints.fits", Image),
             ("2b", "science", "crf", "jw1_crf.fits", Image),
             ("3", "science", "i2d", "r1_i2d.asdf", Image),
+            ("3", "mosaic", "coadd", "r01006_p_v01001001001001_082m68x57y29_f213_coadd.asdf", Image),
+            ("4", "level_four_product", "segm", "r01006_p_v01001001001001_082m68x57y29_f213_segm.asdf", Other),
+            ("4", "level_four_product", "cat", "r01006_p_v01001001001001_082m68x57y29_f213_cat.parquet", Other),
+            ("3", "preview", "preview", "r01006_p_v01001001001001_082m68x57y29_f213_preview.png", Preview),
+            ("3", "asn", "asn", "r01006_p_v01001001001001_082m68x57y29_f213_asn.json", Association),
             ("3", "science", "s3d", "jw1_s3d.fits", Cube),
             ("3", "science", "x1d", "jw1_x1d.fits", Spectrum),
             ("2b", "science", "x1dints", "jw1_x1dints.fits", Spectrum),

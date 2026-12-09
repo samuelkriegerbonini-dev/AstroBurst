@@ -441,6 +441,17 @@ describe("mission switch and filters", () => {
     expect(t.svc.search).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ mission: "hst", filters: { instrument: "WFC3", filter: "F502N" } }), false);
   });
 
+  it("runs the Roman suggestion on the Roman tab with its instrument and filter", async () => {
+    const t = await ready();
+    const roman = SUGGESTIONS.find((s) => s.mission === "roman");
+    expect(roman).toBeDefined();
+    await t.ctl.runSuggestion(roman!);
+    const form = t.store.getState().form;
+    expect(form).toMatchObject({ mission: "roman", text: "LMC", preset: null });
+    expect(form.filters).toMatchObject({ instrument: "WFI", filter: "F213" });
+    expect(t.svc.search).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ mission: "roman", filters: { instrument: "WFI", filter: "F213" } }), false);
+  });
+
   it("applies the preset of a science suggestion", async () => {
     const t = await ready();
     const tso = SUGGESTIONS.find((s) => s.id === "p1366-tso")!;

@@ -360,7 +360,7 @@ describe("results region", () => {
     expect(count(markup, "mast-suggestion")).toBeGreaterThanOrEqual(3);
     expect(markup).toContain('data-query="M16"');
     expect(markup).not.toContain('data-testid="mast-around"');
-    expect(markup).toContain("Explore the sky through Webb and Hubble");
+    expect(markup).toContain("Explore the sky through Webb, Hubble and Roman");
   });
 
   it("adds Around <file> with its centre and radius when the selected file has a WCS", () => {

@@ -1143,6 +1143,38 @@ mod tests {
 
     #[test]
     #[ignore]
+    fn real_roman_coadd_mosaic_from_mast_opens_with_a_sky_solution() {
+        let Some(sample) = std::env::var_os("ASTROBURST_ROMAN_COADD_SAMPLE") else {
+            eprintln!("SKIPPED: ASTROBURST_ROMAN_COADD_SAMPLE unset, r01006_p_v01001001001001_082m68x57y29_f213_coadd.asdf was not opened");
+            return;
+        };
+        let path = std::path::PathBuf::from(sample);
+        let planes = list_asdf_arrays(&path).unwrap();
+        for plane in &planes {
+            println!("roman coadd plane: {:?} {}x{} bitpix {}", plane.extname, plane.naxis1, plane.naxis2, plane.bitpix);
+        }
+        let opened = extract_image_from_asdf(&path).unwrap();
+        let (rows, cols) = opened.image.dim();
+        let finite = opened.image.iter().filter(|value| value.is_finite()).count();
+        let wcs = WcsTransform::from_header(&opened.header).unwrap();
+        let centre = wcs.pixel_to_world(cols as f64 / 2.0, rows as f64 / 2.0);
+        let off_deg = angular_separation(centre.ra, centre.dec, 81.0129502129052, -69.81192891251656);
+        println!(
+            "roman coadd: selected {:?} {cols}x{rows}, finite {finite} of {}, CTYPE1 {:?}, centre {:.6} {:.6}, {:.3} arcsec from the MAST row",
+            opened.selected_extension,
+            rows * cols,
+            opened.header.get("CTYPE1"),
+            centre.ra,
+            centre.dec,
+            off_deg * 3600.0
+        );
+        assert!(rows >= 1000 && cols >= 1000);
+        assert!(finite > 0 && finite < rows * cols);
+        assert!(off_deg * 3600.0 < 30.0, "{off_deg} deg");
+    }
+
+    #[test]
+    #[ignore]
     fn gwcs_real_roman_float16_err_and_variance_planes_load() {
         let path = real_data_dir().join("r9999901001001001001_0001_wfi01_f129_cal.asdf");
         if skip_if_absent(&path) {

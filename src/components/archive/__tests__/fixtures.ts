@@ -92,7 +92,12 @@ export const MISSIONS: MastMission[] = [
     { id: "filter", label: "Filter", column: "sci_spec_1234", options: null },
     { id: "date", label: "Date", column: "sci_start_time", options: null },
   ], HST_GROUPS),
-  mission("roman", "Roman", "open", { search: true, images: true, products: true }),
+  mission("roman", "Roman", "open", { search: true, images: true, products: true }, [
+    { id: "instrument", label: "Instrument", column: "instrument_name", options: null },
+    { id: "filter", label: "Filter", column: "optical_element", options: null },
+    { id: "date", label: "Date", column: "exposure_start_time", options: null },
+    { id: "public", label: "Public only", column: "access", options: null },
+  ]),
   mission("iue", "IUE", "open", { search: true, images: false, products: false }, [], IUE_GROUPS),
   mission("classy", "CLASSY", "open", { search: true, images: false, products: false }),
   mission("ullyses", "ULLYSES", "open", { search: true, images: false, products: false }),

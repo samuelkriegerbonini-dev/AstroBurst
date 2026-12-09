@@ -8,6 +8,7 @@ use crate::core::mast::types::{
 
 pub const CHECKED_ON: &str = "2026-11-25";
 pub const ROMAN_OPENED_ON: &str = "2026-12-08";
+pub const ROMAN_VERIFIED_ON: &str = "2026-12-09";
 pub const PROG_OBS_COLUMN: &str = "_prog_obs";
 pub const SEP_COLUMN: &str = "_sep_arcmin";
 pub const CATEGORY_COLUMN: &str = "_category";
@@ -344,7 +345,7 @@ fn static_entry(id: MastMissionId) -> (MastAvailability, (bool, bool, bool), Opt
             MastAvailability::Open,
             (true, true, true),
             Some(format!(
-                "open to everyone (checked {ROMAN_OPENED_ON}); downloads follow the documented mast:ROMAN/product/ URI form and were not verified live"
+                "open to everyone since {ROMAN_OPENED_ON}; search, previews, product lists and downloads verified live on {ROMAN_VERIFIED_ON}"
             )),
         ),
         MastMissionId::Iue => (
@@ -369,9 +370,13 @@ fn static_entry(id: MastMissionId) -> (MastAvailability, (bool, bool, bool), Opt
     }
 }
 
+pub fn thumbnail_needs_filename(id: MastMissionId) -> bool {
+    matches!(id, MastMissionId::Roman | MastMissionId::RomanCgi)
+}
+
 fn downloads_note(id: MastMissionId) -> Option<String> {
     (id == MastMissionId::Roman).then(|| {
-        format!("MAST may hand the file over from the Roman storage bucket; not verified live (checked {ROMAN_OPENED_ON})")
+        format!("MAST hands the file over from the Roman storage bucket (verified live on {ROMAN_VERIFIED_ON})")
     })
 }
 
@@ -632,7 +637,7 @@ mod tests {
             assert_eq!(caps(&entry), (true, false, true), "{id:?}");
             assert!(entry.note.as_deref().unwrap().contains("(checked 2026-11-25)"), "{id:?}");
         }
-        assert!(mission(MastMissionId::Roman).note.as_deref().unwrap().contains("not verified live"));
+        assert!(mission(MastMissionId::Roman).note.as_deref().unwrap().contains("downloads verified live on 2026-12-09"));
     }
 
     #[test]
@@ -662,6 +667,12 @@ mod tests {
     }
 
     #[test]
+    fn only_roman_thumbnails_are_asked_by_filename() {
+        let named: Vec<MastMissionId> = MISSION_ORDER.iter().copied().filter(|id| thumbnail_needs_filename(*id)).collect();
+        assert_eq!(named, vec![MastMissionId::Roman, MastMissionId::RomanCgi]);
+    }
+
+    #[test]
     fn every_mission_whose_products_are_listed_offers_their_download_on_the_wire() {
         for entry in missions() {
             assert_eq!(entry.capabilities.downloads, entry.capabilities.products, "{:?}", entry.id);
@@ -669,7 +680,7 @@ mod tests {
         assert!(mission(MastMissionId::Roman).capabilities.downloads);
         assert!(!mission(MastMissionId::RomanCgi).capabilities.downloads);
         let roman_note = mission(MastMissionId::Roman).downloads_note.unwrap_or_default();
-        assert!(roman_note.contains("not verified live") && !roman_note.contains("token"), "{roman_note}");
+        assert_eq!(roman_note, "MAST hands the file over from the Roman storage bucket (verified live on 2026-12-09)");
         let gone = merge_probe(mission(MastMissionId::Jwst), MastAvailability::NotDeployed, "2026-12-01");
         assert!(!gone.capabilities.downloads);
         let wire = serde_json::to_value(mission(MastMissionId::Roman)).unwrap();

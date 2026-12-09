@@ -6,6 +6,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-09
+
+### Added
+- Archive: a Roman search among the first-run suggestions, "LMC, Roman WFI F213".
+
+### Fixed
+- Archive: a Roman mosaic (`_coadd.asdf`) is listed as an image and can be downloaded and opened.
+- Archive: Roman thumbnails are asked by file name, without a first request MAST always answers with 404.
+
+### Changed
+- Roman was checked against MAST without a token on 2026-12-09: search, thumbnail, preview, product list, download and opening a real mosaic.
+
+### Limitations
+- MAST's Roman service is slow at times: a search took 25 to 104 s and a thumbnail request timed out at 30 s.
+
 ## [0.9.3] - 2026-12-08
 
 ### Changed

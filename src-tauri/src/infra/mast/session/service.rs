@@ -28,7 +28,7 @@ use crate::core::mast::ids::validate_request_id;
 use crate::core::mast::images::{merge_lists, needs_list_after_redirect, prefer_filter, product_stem, representative_entry};
 use crate::core::mast::jpeg::{dimensions, quick_wcs, scale_wcs};
 use crate::core::mast::local_level;
-use crate::core::mast::missions::{merge_probe, mission, missions as static_missions, utc_date, utc_datetime};
+use crate::core::mast::missions::{merge_probe, mission, missions as static_missions, thumbnail_needs_filename, utc_date, utc_datetime};
 use crate::core::mast::normalize::{dropped_conditions, normalize_page, PageRequest};
 use crate::core::mast::object_filters::is_object_column;
 use crate::core::mast::preview::{plan, prepared_name, resize_jpeg, PreviewPlan};
@@ -629,7 +629,7 @@ impl ImageCall<'_> {
         let known = cached.as_ref().map(|set| set.entries.len());
         let mut first_error = None;
         let mut stand_in = None;
-        if level_class != MastLevelClass::Exposure && !self.hub.fileset_failed(self.id, level_class) {
+        if level_class != MastLevelClass::Exposure && !thumbnail_needs_filename(self.id) && !self.hub.fileset_failed(self.id, level_class) {
             let (sent, calm) = self.sent_thumbnail(endpoint, None, op).await;
             match sent {
                 Ok(fetched) => match served_name(&fetched.download.final_url) {
@@ -1744,11 +1744,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_roman_thumbnail_follows_an_allowlisted_redirect_with_no_credentials() {
+    async fn a_roman_thumbnail_is_asked_by_name_and_follows_an_allowlisted_redirect_with_no_credentials() {
         let storage = serve_routes(vec![Route::get("/s3/").header("Content-Type", "image/jpeg").bytes(synthetic_jpeg(32, 24, false, None))]).await;
-        let server = serve_routes(vec![Route::get("/search/roman/api/v0.1/get_image_thumbnail")
-            .status(302)
-            .header("Location", &format!("{}/s3/roman/r0001_cal_thumb.jpg", storage.base))])
+        let listing = json!([
+            {"url": "/get_image_thumbnail?fileset_name=r0001&filename=r0001_cal_thumb.jpg", "filename": "r0001_cal_thumb.jpg", "category": "THUMBNAIL", "productLevel": "3"},
+            {"url": "/get_image_preview?fileset_name=r0001&filename=r0001_cal_preview.jpg", "filename": "r0001_cal_preview.jpg", "category": "PREVIEW", "productLevel": "3"}
+        ]);
+        let server = serve_routes(vec![
+            list_route("roman", "r0001", listing.to_string()),
+            Route::get("/search/roman/api/v0.1/get_image_thumbnail")
+                .status(302)
+                .header("Location", &format!("{}/s3/roman/r0001_cal_thumb.jpg", storage.base)),
+        ])
         .await;
         let base = server.base.clone();
         let settings = MastSettings {
@@ -1763,7 +1770,10 @@ mod tests {
         let hub = MastHub::new(settings, dir.path().to_path_buf()).unwrap();
         let shown = thumbnail(&hub, "g1:thumb:r0001", MastMissionId::Roman, "r0001", MastLevelClass::Unknown, None).await.unwrap();
         assert_eq!(shown.filename, "r0001_cal_thumb.jpg");
-        assert_eq!(server.count("/search/roman/api/v0.1/get_image_thumbnail"), 1);
+        assert_eq!(server.count("/search/roman/api/v0.1/get_image_list"), 1);
+        let asked: Vec<String> = server.requests().into_iter().map(|r| r.target).filter(|target| target.contains("get_image_thumbnail")).collect();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked[0].contains("filename=r0001_cal_thumb.jpg"), "{asked:?}");
         assert!(server.requests().iter().all(carries_no_credentials));
         let served = storage.requests();
         assert_eq!(served.len(), 1);
@@ -3724,5 +3734,68 @@ mod tests {
     #[ignore = "live MAST request"]
     async fn live_ullyses_products_mapping() {
         live_products_mapping(MastMissionId::Ullyses).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "live MAST request"]
+    async fn live_roman_search_images_products_and_download_without_a_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = live_hub(dir.path());
+        let mut lmc = m16(MastMissionId::Roman);
+        let resolved = resolve(&hub, "LMC").await.unwrap().expect("MAST resolves LMC");
+        eprintln!("live_roman name: {} at {} {} by {}", resolved.canonical_name, resolved.ra_deg, resolved.dec_deg, resolved.resolver);
+        lmc.where_ = MastWhere::Position { ra_deg: resolved.ra_deg, dec_deg: resolved.dec_deg, radius_arcmin: 3.0, label: Some(resolved.canonical_name.clone()) };
+        lmc.filters.instrument = Some("WFI".into());
+        lmc.filters.filter = Some("F213".into());
+        let page = search(&hub, "live:roman:search", &lmc, false).await.unwrap();
+        eprintln!(
+            "live_roman search: rows {} total {:?} dropped {:?} messages {:?} ({} ms)",
+            page.rows.len(),
+            page.total_reported,
+            page.dropped_conditions,
+            page.messages,
+            page.elapsed_ms
+        );
+        let row = page.rows.first().expect("Roman rows around the LMC");
+        eprintln!(
+            "live_roman first row: {} level {:?} {:?} {:?} programme {:?} date {:?} access {:?} sep {:?}",
+            row.dataset_id, row.level, row.instrument, row.filter, row.program, row.date_obs, row.access, row.sep_arcmin
+        );
+        assert!(validate_dataset_id(&row.dataset_id).is_ok());
+        assert_eq!(row.instrument.as_deref(), Some("WFI"));
+        assert!(page.rows.iter().all(|row| row.filter.as_deref() == Some("F213")));
+        assert!(row.program.is_some() && row.date_obs.is_some());
+        assert_eq!(row.access.as_deref(), Some("PUBLIC"));
+        let dataset = row.dataset_id.clone();
+        let thumb = thumbnail(&hub, "live:roman:thumb", MastMissionId::Roman, &dataset, row.level_class, None).await.unwrap();
+        eprintln!("live_roman thumbnail: {} {}x{} {} bytes ({} ms)", thumb.filename, thumb.width, thumb.height, thumb.bytes, thumb.elapsed_ms);
+        assert!(thumb.width > 0 && thumb.height > 0 && thumb.bytes > 0);
+        let set = image_list(&hub, MastMissionId::Roman, &dataset).await.unwrap();
+        let shown = set.entries.iter().find_map(|entry| entry.preview_filename.clone()).expect("a Roman preview in the image list");
+        let pane = preview(&hub, "live:roman:preview", MastMissionId::Roman, &dataset, &shown, PreviewSize::Pane, &quiet).await.unwrap();
+        eprintln!(
+            "live_roman preview: {shown} {}x{} {} bytes {:?} ({} ms)",
+            pane.image.width, pane.image.height, pane.image.bytes, pane.source, pane.image.elapsed_ms
+        );
+        assert!(pane.image.width > 0 && pane.image.height > 0);
+        let list = products(&hub, "live:roman:products", MastMissionId::Roman, std::slice::from_ref(&dataset), false).await.unwrap();
+        for product in &list.products {
+            eprintln!(
+                "live_roman product: {} {} bytes {:?} opens {:?} {} calibration {:?}",
+                product.filename, product.size_bytes, product.cls, product.opens_as, product.mast_uri, product.calibration
+            );
+        }
+        assert!(list.products.iter().all(|product| product.mast_uri == format!("mast:ROMAN/product/{}", product.filename)));
+        let mosaic = list.products.iter().find(|product| product.filename.ends_with("_coadd.asdf")).expect("a Roman mosaic in the product list");
+        assert_eq!((mosaic.cls, mosaic.opens_as), (MastProductClass::Image, Some(OpensAs::Image)));
+        let small = list.products.iter().filter(|product| product.size_bytes > 0).min_by_key(|product| product.size_bytes).unwrap();
+        let started = Instant::now();
+        let bytes = hub
+            .anon_client(OpKind::Thumbnail)
+            .get_bytes(crate::infra::mast::transfer::DOWNLOAD_FILE_PATH, &[("uri", small.mast_uri.as_str())])
+            .await
+            .unwrap();
+        eprintln!("live_roman download: {} {} bytes of {} listed ({} ms)", small.filename, bytes.len(), small.size_bytes, elapsed_ms(started));
+        assert_eq!(bytes.len() as u64, small.size_bytes);
     }
 }
