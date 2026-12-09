@@ -7,4 +7,4 @@ export const FILE_STATUS = {
   TABLE: "table",
 } as const;
 
-export const APP_VERSION = "v0.9.4";
+export const APP_VERSION = "v0.9.5";

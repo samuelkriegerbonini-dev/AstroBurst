@@ -5,6 +5,8 @@ use crate::infra::mast::models::ImageListResult;
 
 const IMAGE_EXTENSIONS: [&str; 3] = [".jpg", ".jpeg", ".png"];
 const THUMB_SUFFIX: &str = "_thumb";
+const PREVIEW_SUFFIX: &str = "_preview";
+const ROMAN_MOSAIC_SUFFIX: &str = "coadd";
 const THUMBNAIL_CATEGORY: &str = "THUMBNAIL";
 const PREVIEW_CATEGORY: &str = "PREVIEW";
 const COLOUR_SUFFIX: &str = "_color";
@@ -95,6 +97,26 @@ fn collect(items: &[ImageListResult]) -> Vec<Draft> {
             *slot = Some(filename);
         }
     }
+    join_previews_named_apart(drafts)
+}
+
+fn join_previews_named_apart(mut drafts: Vec<Draft>) -> Vec<Draft> {
+    let mut index = 0;
+    while index < drafts.len() {
+        let base = drafts[index]
+            .stem
+            .strip_suffix(PREVIEW_SUFFIX)
+            .filter(|_| drafts[index].thumbnail.is_none() && drafts[index].preview.is_some())
+            .and_then(|base| drafts.iter().position(|draft| draft.stem == base && draft.preview.is_none()));
+        match base {
+            Some(target) => {
+                let preview = drafts.remove(index).preview;
+                let target = if target > index { target - 1 } else { target };
+                drafts[target].preview = preview;
+            }
+            None => index += 1,
+        }
+    }
     drafts
 }
 
@@ -157,6 +179,27 @@ fn parse_generic(stem: &str, dataset: &str, level: Option<&str>) -> Parsed {
     };
     let label = filter.clone().or_else(|| detector.clone()).unwrap_or_else(|| stem.to_owned());
     Parsed { label, group: suffix.clone(), suffix, detector, filter, colour: false }
+}
+
+fn roman_filter(token: &str) -> Option<String> {
+    let bytes = token.as_bytes();
+    (bytes.len() == 4 && bytes[0].eq_ignore_ascii_case(&b'f') && bytes[1..].iter().all(u8::is_ascii_digit)).then(|| token.to_ascii_uppercase())
+}
+
+fn is_roman_sky_cell(mission: MastMissionId, stem: &str, dataset: &str) -> bool {
+    matches!(mission, MastMissionId::Roman | MastMissionId::RomanCgi) && stem.eq_ignore_ascii_case(dataset)
+}
+
+fn parse_roman_sky_cell(stem: &str) -> Parsed {
+    let filter = roman_filter(&last_token(stem));
+    Parsed {
+        label: filter.clone().unwrap_or_else(|| stem.to_owned()),
+        group: ROMAN_MOSAIC_SUFFIX.to_owned(),
+        suffix: ROMAN_MOSAIC_SUFFIX.to_owned(),
+        detector: None,
+        filter,
+        colour: false,
+    }
 }
 
 fn hst_filter(tokens: &[String]) -> Option<String> {
@@ -254,16 +297,19 @@ pub fn merge_lists(mission: MastMissionId, dataset: &str, items: &[ImageListResu
     let mut entries: Vec<MastImageEntry> = collect(items)
         .into_iter()
         .map(|draft| {
+            let sky_cell = is_roman_sky_cell(mission, &draft.stem, dataset);
             let parsed = match mission {
                 MastMissionId::Hst => parse_hst(&draft.stem, draft.science_group.as_deref()),
+                _ if sky_cell => parse_roman_sky_cell(&draft.stem),
                 _ => parse_generic(&draft.stem, dataset, draft.level.as_deref()),
             };
-            let product_filename = draft
-                .viz_uri
-                .as_deref()
-                .and_then(last_segment)
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("{}.fits", draft.stem));
+            let product_filename = draft.viz_uri.as_deref().and_then(last_segment).map(str::to_owned).unwrap_or_else(|| {
+                if sky_cell {
+                    format!("{}_{ROMAN_MOSAIC_SUFFIX}.asdf", draft.stem)
+                } else {
+                    format!("{}.fits", draft.stem)
+                }
+            });
             MastImageEntry {
                 mast_uri: mast_uri(mission, draft.viz_uri.as_deref(), &product_filename),
                 key: draft.stem,
@@ -521,6 +567,40 @@ mod tests {
             item.category = String::new();
         }
         assert_eq!(merge_lists(MastMissionId::Hst, "IDNM20010", &blank).entries, before.entries);
+    }
+
+    #[test]
+    fn a_roman_sky_cell_lists_one_image_with_its_thumbnail_its_preview_and_its_mosaic() {
+        const CELL: &str = "r01006_p_v01001001001001_082m68x57y29_f213";
+        let listed: Vec<ImageListResult> = serde_json::from_value(serde_json::json!([
+            {"url": format!("/get_image_thumbnail?fileset_name={CELL}&filename={CELL}_thumb.png"), "filename": format!("{CELL}_thumb.png"), "category": "THUMBNAIL", "productLevel": "3"},
+            {"url": format!("/get_image_preview?fileset_name={CELL}&filename={CELL}_preview.png"), "filename": format!("{CELL}_preview.png"), "category": "PREVIEW", "productLevel": "3"}
+        ]))
+        .unwrap();
+        let set = merge_lists(MastMissionId::Roman, CELL, &listed);
+        assert_eq!(set.entries.len(), 1);
+        let entry = &set.entries[0];
+        assert_eq!(entry.thumbnail_filename.as_deref(), Some(format!("{CELL}_thumb.png").as_str()));
+        assert_eq!(entry.preview_filename.as_deref(), Some(format!("{CELL}_preview.png").as_str()));
+        assert_eq!(entry.product_filename, format!("{CELL}_coadd.asdf"));
+        assert_eq!(entry.mast_uri, format!("mast:ROMAN/product/{CELL}_coadd.asdf"));
+        assert_eq!((entry.label.as_str(), entry.suffix.as_str(), entry.filter.as_deref()), ("F213", "coadd", Some("F213")));
+        assert_eq!(set.groups, vec![group("coadd", "coadd", 1)]);
+        assert_eq!((set.default_group.as_str(), set.representative), ("coadd", Some(0)));
+    }
+
+    #[test]
+    fn a_preview_named_after_its_own_product_stays_apart_from_other_images() {
+        let listed: Vec<ImageListResult> = serde_json::from_value(serde_json::json!([
+            {"filename": "jw1_nrca1_cal_thumb.jpg", "category": "THUMBNAIL", "productLevel": "2b"},
+            {"filename": "jw1_nrca1_cal.jpg", "category": "PREVIEW", "productLevel": "2b"},
+            {"filename": "jw1_nrca1_x1d_preview.jpg", "category": "PREVIEW", "productLevel": "2b"}
+        ]))
+        .unwrap();
+        let set = merge_lists(MastMissionId::Jwst, "jw1", &listed);
+        let keys: Vec<&str> = set.entries.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(keys, ["jw1_nrca1_cal", "jw1_nrca1_x1d_preview"]);
+        assert_eq!(set.entries[0].preview_filename.as_deref(), Some("jw1_nrca1_cal.jpg"));
     }
 
     #[test]

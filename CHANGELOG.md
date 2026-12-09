@@ -6,6 +6,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-09
+
+### Fixed
+- Archive: a Roman sky cell shows one image in the Previews tab, with its thumbnail, its preview and its mosaic (`_coadd.asdf`) as the product. It showed two images, one with no preview and one with no thumbnail, and a product name ending in `.fits`.
+
+### Limitations
+- Image lists are kept for 24 hours, so a Roman dataset opened with 0.9.4 shows the two images until its list expires.
+
 ## [0.9.4] - 2026-12-09
 
 ### Added

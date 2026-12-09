@@ -3771,7 +3771,12 @@ mod tests {
         eprintln!("live_roman thumbnail: {} {}x{} {} bytes ({} ms)", thumb.filename, thumb.width, thumb.height, thumb.bytes, thumb.elapsed_ms);
         assert!(thumb.width > 0 && thumb.height > 0 && thumb.bytes > 0);
         let set = image_list(&hub, MastMissionId::Roman, &dataset).await.unwrap();
-        let shown = set.entries.iter().find_map(|entry| entry.preview_filename.clone()).expect("a Roman preview in the image list");
+        eprintln!("live_roman image list: {} entries, groups {:?}", set.entries.len(), set.groups);
+        assert_eq!(set.entries.len(), 1);
+        let listed = &set.entries[0];
+        assert!(listed.thumbnail_filename.is_some());
+        assert_eq!(listed.product_filename, format!("{dataset}_coadd.asdf"));
+        let shown = listed.preview_filename.clone().expect("a Roman preview in the image list");
         let pane = preview(&hub, "live:roman:preview", MastMissionId::Roman, &dataset, &shown, PreviewSize::Pane, &quiet).await.unwrap();
         eprintln!(
             "live_roman preview: {shown} {}x{} {} bytes {:?} ({} ms)",
