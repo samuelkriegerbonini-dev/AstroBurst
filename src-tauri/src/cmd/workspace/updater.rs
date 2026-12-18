@@ -172,11 +172,12 @@ fn unix_now() -> u64 {
 }
 
 fn installation_of(app: &AppHandle) -> Installation {
+    let env = tauri::Manager::env(app);
     #[cfg(target_os = "linux")]
-    let appimage = app.env().appimage.is_some();
+    let appimage = env.appimage.is_some();
     #[cfg(not(target_os = "linux"))]
     let appimage = {
-        let _ = app;
+        let _ = env;
         false
     };
     Installation {
