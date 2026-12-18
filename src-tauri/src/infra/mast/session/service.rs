@@ -26,12 +26,12 @@ use crate::infra::mast::ratelimit::is_rate_limit;
 use crate::core::mast::errors::{bad_input, classify, internal, io_cause, OpKind, Operation};
 use crate::core::mast::ids::validate_request_id;
 use crate::core::mast::images::{merge_lists, needs_list_after_redirect, prefer_filter, product_stem, representative_entry};
-use crate::core::mast::jpeg::{dimensions, png_has_alpha, quick_wcs, scale_wcs, ImageKind};
+use crate::core::mast::jpeg::{dimensions, quick_wcs, scale_wcs, sniff, ImageKind};
 use crate::core::mast::local_level;
 use crate::core::mast::missions::{
     merge_probe, mission, missions as static_missions, quicklook_paints_no_data_white, thumbnail_needs_filename, utc_date, utc_datetime,
 };
-use crate::core::mast::no_data::clear_white_no_data;
+use crate::core::mast::no_data::{clear_white_no_data, is_cleared};
 use crate::core::mast::normalize::{dropped_conditions, normalize_page, PageRequest};
 use crate::core::mast::object_filters::is_object_column;
 use crate::core::mast::preview::{plan, prepared_name, resize_jpeg, PreviewPlan};
@@ -516,14 +516,14 @@ impl ImageCall<'_> {
         })
     }
 
-    fn still_has_white_no_data(&self, head: &[u8]) -> bool {
-        quicklook_paints_no_data_white(self.id) && png_has_alpha(head)
+    fn needs_clearing(&self, head: &[u8]) -> bool {
+        quicklook_paints_no_data_white(self.id) && sniff(head) == Some(ImageKind::Png) && !is_cleared(head)
     }
 
     fn cached(&self, path: &Path, filename: &str, image_count: Option<usize>) -> Option<MastImageRef> {
         let head = read_head(path).ok()?;
         let bytes = std::fs::metadata(path).ok()?.len();
-        let usable = if self.still_has_white_no_data(&head) { None } else { self.image_ref(path, &head, bytes, filename, image_count, true) };
+        let usable = if self.needs_clearing(&head) { None } else { self.image_ref(path, &head, bytes, filename, image_count, true) };
         match usable {
             Some(found) => {
                 touch(path);
@@ -717,7 +717,7 @@ impl ImageCall<'_> {
     fn cached_original(&self, filename: &str) -> Option<(PathBuf, Vec<u8>)> {
         let path = cached_image(&self.dir, filename)?;
         let head = read_head(&path).ok()?;
-        if dimensions(&head).is_some() && !self.still_has_white_no_data(&head) {
+        if dimensions(&head).is_some() && !self.needs_clearing(&head) {
             Some((path, head))
         } else {
             let _ = std::fs::remove_file(&path);
@@ -1888,15 +1888,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_roman_quicklook_cached_with_the_white_area_is_asked_again() {
+    async fn a_roman_quicklook_kept_by_an_earlier_version_is_asked_again() {
         let server = serve_routes(sky_cell_routes()).await;
         let dir = tempfile::tempdir().unwrap();
         let hub = hub_for(&server, dir.path());
         let folder = dataset_folder(dir.path(), "roman", SKY_CELL);
         std::fs::create_dir_all(&folder).unwrap();
-        for kind in ["thumb", "preview"] {
-            std::fs::write(folder.join(format!("{SKY_CELL}_{kind}.png")), roman_quicklook()).unwrap();
-        }
+        std::fs::write(folder.join(format!("{SKY_CELL}_thumb.png")), roman_quicklook()).unwrap();
+        let mut cleared_by_an_older_rule = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::new(64, 48))
+            .write_to(&mut std::io::Cursor::new(&mut cleared_by_an_older_rule), image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(folder.join(format!("{SKY_CELL}_preview.png")), cleared_by_an_older_rule).unwrap();
         let card = thumbnail(&hub, "g1:thumb:cell", MastMissionId::Roman, SKY_CELL, MastLevelClass::Combined, None).await.unwrap();
         assert!(!card.from_cache);
         assert_no_data_is_cleared(&card.path);

@@ -105,10 +105,6 @@ fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32, u8)> {
     (width > 0 && height > 0).then_some((width, height, channels))
 }
 
-pub fn png_has_alpha(bytes: &[u8]) -> bool {
-    sniff(bytes) == Some(ImageKind::Png) && png_dimensions(bytes).is_some() && matches!(bytes[25], 4 | 6)
-}
-
 pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32, u8)> {
     match sniff(bytes)? {
         ImageKind::Png => png_dimensions(bytes),
@@ -322,17 +318,6 @@ mod tests {
         let head = fixture("t_clear-f187n.bin");
         assert_eq!(dimensions(&head[..330]), None);
         assert_eq!(dimensions(&[0xFF, 0xD8, 0xFF, 0xC0, 0x00]), None);
-    }
-
-    #[test]
-    fn png_alpha_is_read_from_the_colour_type() {
-        assert!(png_has_alpha(&png_header(10, 20, 6)));
-        assert!(png_has_alpha(&png_header(10, 20, 4)));
-        assert!(!png_has_alpha(&png_header(10, 20, 2)));
-        assert!(!png_has_alpha(&png_header(10, 20, 0)));
-        assert!(!png_has_alpha(&png_header(10, 20, 3)));
-        assert!(!png_has_alpha(&PNG_MAGIC));
-        assert!(!png_has_alpha(&fixture("t_clear-f187n.bin")));
     }
 
     #[test]

@@ -6,6 +6,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.7] - 2026-12-18
+
+### Fixed
+- Archive: a saturated region of a Roman thumbnail or preview that reaches the picture border or a no-data area stays white. 0.9.6 painted it black, for example the core of the Cat's Eye Nebula and the brightest part of the Galactic centre.
+
+### Limitations
+- Roman thumbnails and previews kept by 0.9.6 are downloaded again once.
+
 ## [0.9.6] - 2026-12-17
 
 ### Fixed
