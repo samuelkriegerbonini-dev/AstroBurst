@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@1.96.0
+      - uses: dtolnay/rust-toolchain@1.120.0
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
       - name: Audit the Rust dependencies of Cargo.lock
