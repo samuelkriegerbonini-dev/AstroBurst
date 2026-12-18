@@ -6,6 +6,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- Repository: Dependabot version updates, added in 0.9.8. The weekly dependency audit stays.
+
 ## [0.9.8] - 2026-12-18
 
 ### Added
