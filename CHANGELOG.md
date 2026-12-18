@@ -6,6 +6,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Stacking, drizzle and calibration with alignment no longer stop responding on a machine with few cores. While the stars of the reference frame were detected, two frame registrations could wait for each other for ever.
+
 ## [0.9.7] - 2026-12-18
 
 ### Fixed

@@ -20,13 +20,27 @@ pub struct AlignReference<'a> {
     stars: OnceLock<AlignmentStars>,
 }
 
+fn computed_once<T>(cell: &OnceLock<T>, compute: impl FnOnce() -> T) -> &T {
+    if let Some(found) = cell.get() {
+        return found;
+    }
+    let value = compute();
+    cell.get_or_init(|| value)
+}
+
 impl<'a> AlignReference<'a> {
     pub fn new(image: &'a Array2<f32>) -> Self {
         Self { image, stars: OnceLock::new() }
     }
 
+    pub fn with_stars(image: &'a Array2<f32>) -> Self {
+        let reference = Self::new(image);
+        reference.stars();
+        reference
+    }
+
     pub fn stars(&self) -> &AlignmentStars {
-        self.stars.get_or_init(|| affine::alignment_stars(self.image))
+        computed_once(&self.stars, || affine::alignment_stars(self.image))
     }
 }
 
@@ -289,6 +303,27 @@ pub(crate) fn star_field(size: usize, angle_deg: f64, noise_seed: u64) -> Array2
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_asked_again_while_it_is_computed_does_not_wait_for_itself() {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let cell = OnceLock::new();
+            let asked = *computed_once(&cell, || *computed_once(&cell, || 1) + 1);
+            let _ = done.send((asked, cell.get().copied()));
+        });
+        assert_eq!(finished.recv_timeout(std::time::Duration::from_secs(10)), Ok((1, Some(1))));
+    }
+
+    #[test]
+    fn the_stars_of_a_reference_are_detected_once_and_kept() {
+        let image = make_pattern(96, 96);
+        let lazy = AlignReference::new(&image);
+        assert!(lazy.stars.get().is_none());
+        let first: *const AlignmentStars = lazy.stars();
+        assert!(std::ptr::eq(first, lazy.stars()));
+        assert!(AlignReference::with_stars(&image).stars.get().is_some());
+    }
 
     fn make_pattern(rows: usize, cols: usize) -> Array2<f32> {
         Array2::from_shape_fn((rows, cols), |(y, x)| {

@@ -935,7 +935,7 @@ pub fn drizzle_stack_with_planes(
     }
 
     if config.align {
-        let align_reference = pair::AlignReference::new(reference);
+        let align_reference = pair::AlignReference::with_stars(reference);
         let registrations: Option<Vec<(Option<Placement>, FrameAlignment)>> = images_ref[1..]
             .par_iter()
             .map(|target| {

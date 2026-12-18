@@ -705,7 +705,7 @@ pub fn run_batch_pipeline_with_rejection(
             let total = calibrated.len();
             let reference = calibrated[0].clone();
             let rest: Vec<(Result<(Array2<f32>, Option<String>), String>, FrameAlignment)> = {
-                let align_reference = crate::core::alignment::pair::AlignReference::new(&reference);
+                let align_reference = crate::core::alignment::pair::AlignReference::with_stars(&reference);
                 calibrated[1..]
                     .par_iter()
                     .map(|target| (!cancelled()).then(|| align_to_reference(&align_reference, target, rows, cols)))
