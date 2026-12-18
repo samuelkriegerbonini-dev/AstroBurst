@@ -34,7 +34,7 @@ thiserror = "2.0"
 
 ndarray = { version = "0.16", features = ["rayon", "serde"] }
 rayon = "1.10"
-rand = "0.8"
+rand = "0.9"
 image = "0.25"
 rustfft = "6.2"
 libm = "0.2"
