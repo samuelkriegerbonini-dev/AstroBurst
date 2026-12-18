@@ -16,7 +16,7 @@ use astroburst_lib::infra::cache::ImageCache;
 use astroburst_lib::infra::fits::reader::load_fits_image;
 use astroburst_lib::types::compose::AlignMethod;
 use astroburst_lib::types::constants::{
-    ALIGN_METHOD_AFFINE, ALIGN_METHOD_PHASE, KERNEL_GAUSSIAN, KERNEL_LANCZOS, KERNEL_LANCZOS3,
+    ALIGN_METHOD_AFFINE, ALIGN_METHOD_PHASE, DEFAULT_DRIZZLE_PIXFRAC, DEFAULT_DRIZZLE_SCALE, KERNEL_GAUSSIAN, KERNEL_LANCZOS, KERNEL_LANCZOS3,
 };
 use astroburst_lib::types::error::AppError as CoreError;
 use astroburst_lib::types::stacking::{
@@ -301,8 +301,8 @@ pub async fn drizzle(
     }
 
     let config = DrizzleConfig {
-        scale: params.scale.unwrap_or(2.0),
-        pixfrac: params.pixfrac.unwrap_or(0.7),
+        scale: params.scale.unwrap_or(DEFAULT_DRIZZLE_SCALE),
+        pixfrac: params.pixfrac.unwrap_or(DEFAULT_DRIZZLE_PIXFRAC),
         kernel: parse_named(
             params.kernel.as_deref(),
             parse_kernel,

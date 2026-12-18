@@ -797,7 +797,7 @@ function SpectroscopyPanel({
     setLineError(null);
     setLineLoading(false);
     return () => { lineSeq.current++; };
-  }, [inputKey, docSpectrum, lineSourceKey, range?.z0, range?.z1, continuumKey, restUm, redshift, convention, lineModel, lineShiftKms, frameChoice, useErr, useDq, plotParts.pickedMarkId]);
+  }, [inputKey, docSpectrum, lineSourceKey, range?.z0, range?.z1, continuumKey, restUm, redshift, convention, lineModel, lineShiftKms, frameChoice, useErr, useDq, resolvingPowerText, plotParts.pickedMarkId]);
 
   useLayoutEffect(() => {
     const lineFitSeq = lineFitSeqRef;

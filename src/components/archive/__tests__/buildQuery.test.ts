@@ -276,4 +276,26 @@ describe("level memory", () => {
     expect(() => saveLevel({ setItem: () => { throw new Error("quota"); } }, "combined")).not.toThrow();
     expect(() => saveLevel(null, "combined")).not.toThrow();
   });
+
+  it("keeps the Roman CGI level apart from the JWST level, which stays under the old key", () => {
+    const store = new Map<string, string>([[LEVEL_STORAGE_KEY, "exposures"]]);
+    const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+    saveLevel(storage, "all", "roman_cgi");
+    expect(store.get(LEVEL_STORAGE_KEY)).toBe("exposures");
+    expect(loadLevel(storage)).toBe("exposures");
+    expect(loadLevel(storage, "jwst")).toBe("exposures");
+    expect(loadLevel(storage, "roman_cgi")).toBe("all");
+    expect(switchMission(form({ mission: "hst", filters: {} }), "jwst", storage).filters.level).toBe("exposures");
+    expect(switchMission(form({ mission: "jwst", filters: {} }), "roman_cgi", storage).filters.level).toBe("all");
+    saveLevel(storage, "combined", "jwst");
+    expect(store.get(LEVEL_STORAGE_KEY)).toBe("combined");
+    expect(loadLevel(storage, "roman_cgi")).toBe("all");
+  });
+
+  it("gives Roman CGI no level on a switch until one was picked there", () => {
+    const store = new Map<string, string>([[LEVEL_STORAGE_KEY, "exposures"]]);
+    const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+    expect(switchMission(form({ mission: "jwst", filters: {} }), "roman_cgi", storage).filters).not.toHaveProperty("level");
+    expect(switchMission(form({ mission: "jwst", filters: {} }), "hst", storage).filters).not.toHaveProperty("level");
+  });
 });

@@ -253,7 +253,7 @@ fn print_comparison(comparison: &Value) {
 }
 
 #[test]
-#[ignore]
+#[ignore = "reads the uncal and rate pairs from ASTROBURST_RAMP_PAIR_DIR"]
 fn owner_pairs_quick_slope_matches_the_official_rate_within_the_published_tolerances() {
     let Some(dir) = std::env::var(PAIR_DIR_ENV).ok().filter(|d| !d.trim().is_empty()) else {
         println!("skipped: {PAIR_DIR_ENV} is not set");

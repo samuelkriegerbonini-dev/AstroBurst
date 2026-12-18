@@ -17,6 +17,7 @@ const IUE_SPECTRA: [&str; 6] = ["mxlo", "mxhi", "mxlo_vo", "melol", "melos", "me
 const IUE_IMAGES: [&str; 6] = ["silo", "sihi", "lilo", "lihi", "elbll", "elbls"];
 const AUXILIARY_CATEGORIES: [&str; 3] = ["AUX", "JITTER/SUPPORT", "OTHER"];
 const HAP_CATEGORY_PREFIX: &str = "HAP-";
+const ROMAN_CGI_FRAME_SUFFIXES: [&str; 4] = ["l1", "l2a", "l2b", "l3"];
 
 pub fn normalized_suffix(file_suffix: &str) -> String {
     file_suffix.trim().trim_start_matches('_').to_ascii_lowercase()
@@ -61,6 +62,15 @@ pub fn product_class(category: &str, product_type: &str, suffix: &str, filename:
         return MastProductClass::Auxiliary;
     }
     MastProductClass::Other
+}
+
+pub fn roman_cgi_class(category: &str, product_type: &str, suffix: &str, filename: &str) -> MastProductClass {
+    let fits_frame = ROMAN_CGI_FRAME_SUFFIXES.contains(&suffix) && filename.trim().to_ascii_lowercase().ends_with(".fits");
+    if fits_frame {
+        MastProductClass::Image
+    } else {
+        product_class(category, product_type, suffix, filename)
+    }
 }
 
 pub fn opens_as(cls: MastProductClass) -> Option<OpensAs> {
@@ -110,7 +120,10 @@ fn product(mission: MastMissionId, dataset_ids: &[String], base_url: &str, (raw,
     let category = raw.category.trim().to_owned();
     let product_type = raw.product_type.trim().to_owned();
     let suffix = normalized_suffix(&raw.file_suffix);
-    let cls = product_class(&category, &product_type, &suffix, &filename);
+    let cls = match mission {
+        MastMissionId::RomanCgi => roman_cgi_class(&category, &product_type, &suffix, &filename),
+        _ => product_class(&category, &product_type, &suffix, &filename),
+    };
     let listed_uri = Some(raw.jdaviz_uri.trim()).filter(|uri| !uri.is_empty()).unwrap_or(&raw.uri);
     let mast_uri = product_mast_uri(mission, listed_uri, &filename);
     let hap = mission == MastMissionId::Hst && category.to_ascii_uppercase().starts_with(HAP_CATEGORY_PREFIX);
@@ -401,6 +414,71 @@ mod tests {
             assert_eq!(opens_as(cls), opens, "{cls:?}");
             assert_eq!(default_visible(cls), opens.is_some(), "{cls:?}");
         }
+    }
+
+    #[test]
+    fn roman_cgi_frames_of_every_listed_level_open_as_images_with_the_listed_uri() {
+        const DATASET: &str = "cgi_0116302001001001001_20261113t0100303";
+        let list = classified(MastMissionId::RomanCgi, &[DATASET.to_owned()], listing("roman_cgi_products_bet_car.json"));
+        let rows: Vec<(&str, &str, MastProductClass, Option<OpensAs>, u64)> =
+            list.products.iter().map(|p| (p.filename.as_str(), p.suffix.as_str(), p.cls, p.opens_as, p.size_bytes)).collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("cgi_0116302001001001001_20261113t0100303_l1_.fits", "l1", MastProductClass::Image, Some(OpensAs::Image), 5_299_200),
+                ("cgi_0116302001001001001_20261113t0100303_l2a.fits", "l2a", MastProductClass::Image, Some(OpensAs::Image), 10_719_360),
+                ("cgi_0116302001001001001_20261113t0100303_l2b.fits", "l2b", MastProductClass::Image, Some(OpensAs::Image), 10_725_120),
+                ("cgi_0116302001001001001_20261113t0100303_l3_.fits", "l3", MastProductClass::Image, Some(OpensAs::Image), 305_280),
+            ]
+        );
+        for product in &list.products {
+            assert_eq!(product.dataset_id, DATASET);
+            assert_eq!(product.access, "PUBLIC");
+            assert_eq!(product.mast_uri, format!("mast:ROMAN/product/{}", product.filename));
+            assert_eq!(product.download_url, format!("{DOWNLOAD_FILE_URL}mast%3AROMAN%2Fproduct%2F{}", product.filename));
+        }
+        assert_eq!(groups(&list), vec![(MastProductClass::Image, 4, 27_048_960, true)]);
+        assert_eq!(list.total_bytes, 27_048_960);
+        let jwst_named_alike = classified(MastMissionId::Jwst, &[DATASET.to_owned()], listing("roman_cgi_products_bet_car.json"));
+        assert!(jwst_named_alike.products.iter().all(|p| p.cls == MastProductClass::Other));
+        for (suffix, filename, expected) in [
+            ("l2b", "x_l2b.fits", MastProductClass::Image),
+            ("l2b", "x_l2b.json", MastProductClass::Other),
+            ("l4", "x_l4.fits", MastProductClass::Other),
+            ("l2b", "x_l2b_thumb.jpg", MastProductClass::Preview),
+        ] {
+            assert_eq!(roman_cgi_class("2b", "science", suffix, filename), expected, "{filename}");
+        }
+    }
+
+    #[test]
+    #[ignore = "opens a Roman CGI file downloaded from MAST, named by ASTROBURST_ROMAN_CGI_SAMPLE"]
+    fn real_roman_cgi_frame_from_mast_opens_as_a_plain_image() {
+        let Some(sample) = std::env::var_os("ASTROBURST_ROMAN_CGI_SAMPLE") else {
+            eprintln!("SKIPPED: ASTROBURST_ROMAN_CGI_SAMPLE unset, no Roman CGI frame was opened");
+            return;
+        };
+        let file = std::fs::File::open(&sample).unwrap();
+        let extensions = crate::infra::fits::reader::list_extensions(&file).unwrap();
+        for hdu in &extensions {
+            println!("roman cgi hdu: {hdu:?}");
+        }
+        let opened = crate::infra::fits::reader::extract_image_mmap(&file).unwrap();
+        let (rows, cols) = opened.image.dim();
+        let finite = opened.image.iter().filter(|value| value.is_finite()).count();
+        let level = opened.header.get("DATALVL").map(|value| value.trim_matches(|c| c == '\'' || c == ' ').to_owned());
+        println!(
+            "roman cgi frame: selected {:?} {cols}x{rows}, finite {finite} of {}, DATALVL {level:?}, BUNIT {:?}, CTYPE1 {:?}",
+            opened.selected_extension,
+            rows * cols,
+            opened.header.get("BUNIT"),
+            opened.header.get("CTYPE1")
+        );
+        assert_eq!(opened.selected_extension.as_deref(), Some("HDU 1"));
+        assert!(rows >= 1024 && cols >= 1024, "{cols}x{rows}");
+        assert!(finite > rows * cols / 2, "{finite}");
+        assert_eq!(opened.header.get("INSTRUME").map(|value| value.trim_matches(|c| c == '\'' || c == ' ').to_owned()).as_deref(), Some("CGI"));
+        assert!(level.is_some_and(|text| text.starts_with('L')));
     }
 
     #[test]

@@ -268,7 +268,7 @@ export default function HduSelectorPanel({
                 >
                   <span
                     className="transition-transform shrink-0"
-                    style={{ transform: isSelected ? "rotate(90deg)" : "rotate(0deg)", visibility: isHdu ? "visible" : "hidden" }}
+                    style={{ transform: isSelected ? "rotate(90deg)" : "rotate(0deg)", visibility: isHdu ? undefined : "hidden" }}
                   >
                     <ChevronRight size={10} style={{ color: isSelected ? "var(--ab-rose)" : "var(--ab-text-4)" }} />
                   </span>

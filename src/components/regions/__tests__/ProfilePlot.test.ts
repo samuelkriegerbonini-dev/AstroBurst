@@ -397,6 +397,19 @@ describe("ProfilePlot reference line labels", () => {
   it("an x line label with room on the right keeps its place", () => {
     expect(labelOf(1)).toEqual({ x: 142.5, y: 132, align: "left" });
   });
+
+  it("an x line label asked at the top is drawn under the top edge of the plot, clear of a curve that runs along the bottom", () => {
+    const { calls, aligns } = renderPlot({ ...PARITY_PROPS, legend: "none", referenceLines: [{ axis: "x", value: 1, label: PEAK, labelAt: "top" }] });
+    const fills = calls.filter((c) => c[0] === "fillText");
+    const k = fills.findIndex((c) => c[1][0] === PEAK);
+    const top = (axisStart(calls) as number[])[1];
+    expect({ x: fills[k][1][1], y: fills[k][1][2], align: aligns[k] }).toEqual({ x: 142.5, y: top + 2, align: "left" });
+    expect(top + 2).toBeLessThan(132);
+    const right = renderPlot({ ...PARITY_PROPS, legend: "none", referenceLines: [{ axis: "x", value: 2.9, label: PEAK, labelAt: "top" }] });
+    const rightFills = right.calls.filter((c) => c[0] === "fillText");
+    const r = rightFills.findIndex((c) => c[1][0] === PEAK);
+    expect({ x: rightFills[r][1][1], y: rightFills[r][1][2], align: right.aligns[r] }).toEqual({ x: 301.5, y: top + 2, align: "right" });
+  });
 });
 
 interface TreeElement {

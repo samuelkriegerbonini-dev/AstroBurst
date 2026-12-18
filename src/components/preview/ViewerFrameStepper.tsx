@@ -1,26 +1,11 @@
-import { memo, type CSSProperties } from "react";
+import { memo } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { stepFrame, type ViewerFrameStep } from "../../utils/cubeNavigation";
 
-export const FRAME_KEYS_GROUP_CLASS = "group/frame-keys";
-
-const VIEWER_BAR_Z = 10;
-const FOCUS_RING_STYLE: CSSProperties = {
-  position: "absolute",
-  inset: 0,
-  zIndex: VIEWER_BAR_Z + 1,
-  pointerEvents: "none",
-  outline: "2px solid var(--ab-accent)",
-  outlineOffset: -2,
-};
 const PLAYING_TITLE = "Playing in the Spectra tool: pause playback to step frames";
 const FRAME_KEYS_TIP = "Click the image, then ArrowLeft and ArrowRight step frames and Shift steps by 10";
 const STEP_BUTTON =
   "flex items-center justify-center p-1 rounded text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-transparent";
-
-export function FrameKeysFocusRing() {
-  return <span aria-hidden="true" className="hidden group-focus-visible/frame-keys:block" style={FOCUS_RING_STYLE} />;
-}
 
 function readoutTitle({ playing, label, failure }: ViewerFrameStep): string {
   if (playing) return PLAYING_TITLE;

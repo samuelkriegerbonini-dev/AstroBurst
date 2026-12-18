@@ -2083,7 +2083,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore]
+    #[ignore = "reads the f200w i2d in exampleFits/sample-data/heavyTest (not in git) and the nrca1 cal from ASTROBURST_GWCS_DATA_DIR"]
     async fn gwcs_real_a4_cal_channel_onto_the_f200w_i2d() {
         use crate::core::astrometry::gwcs::test_support::{heavy_test_dir, real_data_dir, skip_if_absent};
 
@@ -2155,7 +2155,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore]
+    #[ignore = "reads the f200w and f444w i2d in exampleFits/sample-data/heavyTest (not in git)"]
     async fn real_f444w_onto_f200w_keeps_the_wcs_registration_when_phase_correlation_is_biased() {
         use crate::core::astrometry::gwcs::test_support::{heavy_test_dir, skip_if_absent};
 

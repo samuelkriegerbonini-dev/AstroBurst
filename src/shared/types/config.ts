@@ -4,9 +4,11 @@ export interface AppConfig {
   output_max_size_mb: number | null;
   data_dir_override: string | null;
   mast_quota_gb: number | null;
+  updater_auto_check: boolean;
 }
 
 export interface LoadedConfig extends AppConfig {
+  updater_last_auto_check?: number | null;
   version: number;
   warnings: string[];
 }

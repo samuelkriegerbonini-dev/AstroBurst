@@ -27,7 +27,8 @@ vi.mock("../../../context/ToolHostContext", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../context/ToolHostContext")>()),
   useToolHost: () => ({ active: true, gpuDisplay: true }),
 }));
-vi.mock("../../../context/PreviewContext", () => ({ useDqContext: () => ({ excludeDq: false }) }));
+const dqHolder = vi.hoisted(() => ({ excludeDq: false }));
+vi.mock("../../../context/PreviewContext", () => ({ useDqContext: () => ({ excludeDq: dqHolder.excludeDq }) }));
 vi.mock("../../../hooks/useMeasurementLog", () => ({ useMeasurementProvenance: () => ({ file: "502nmos.fits", image: "original" }) }));
 vi.mock("../../../hooks/useAnalysisTarget", () => ({ useMeasurementSource: () => null }));
 vi.mock("../../../hooks/useMousePixelStore", () => ({ usePixelClick: () => pixelClick.current }));
@@ -54,6 +55,7 @@ import { depthNoiseText } from "../../../utils/photometryPanel";
 import { noiseFactorOffer } from "../../../utils/forcedPhotometryRequest";
 import type { ImageDepth } from "../../../shared/types/depth";
 import ResolutionCard from "../ResolutionCard";
+import StaleResultNote from "../StaleResultNote";
 import { ErrorAlert } from "../../ui";
 import { adHocErrorBoxLines } from "../../../test/panelRules";
 import photometryPanelSource from "../PhotometryPanel.tsx?raw";
@@ -826,6 +828,58 @@ describe("PhotometryPanel when the measured file is rewritten under the same pat
     await click(version(3), 1);
     show(version(3));
     expect(cardShown(show(version(3)))).toBe(true);
+  });
+});
+
+describe("PhotometryPanel result after its inputs change", () => {
+  const show = () => renderTree(PhotometryPanel.type as unknown as Panel, { filePath: FIRST });
+  const isStale = (tree: ReactNode) => elementsOf(tree).some((element) => element.type === StaleResultNote);
+  const measuredCard = async (): Promise<ReactNode> => {
+    (findElement(show(), (p) => p.label === "Measure on image click")!.onChange as (on: boolean) => void)(true);
+    pixelClick.current = { seq: 1, x: 10, y: 12 };
+    show();
+    await flush();
+    return show();
+  };
+  const typeGain = (text: string) => (findGainField(show())!.onChange as (text: string) => void)(text);
+  const typeAperture = (text: string) => (findElement(show(), byTitlePrefix(APERTURE_TITLE_PREFIX))!.onChange as (text: string) => void)(text);
+
+  beforeEach(() => {
+    hooks.run.active = true;
+    hooks.run.cells = [];
+    dqHolder.excludeDq = false;
+    gainModelMock.mockReset().mockReturnValue(pending());
+    measureMock.mockReset().mockResolvedValue(measurementAt({ ra: 83.82208, dec: -5.39111 }));
+    pixelClick.current = null;
+  });
+
+  afterEach(() => {
+    hooks.run.active = false;
+    dqHolder.excludeDq = false;
+    pixelClick.current = null;
+  });
+
+  it("marks the measurement stale after the DQ exclusion changes, and current again when it is back", async () => {
+    expect(isStale(await measuredCard())).toBe(false);
+    dqHolder.excludeDq = true;
+    show();
+    expect(isStale(show())).toBe(true);
+    dqHolder.excludeDq = false;
+    show();
+    expect(isStale(show())).toBe(false);
+  });
+
+  it("marks the measurement stale after the gain or the aperture is edited, and keeps the numbers on screen", async () => {
+    await measuredCard();
+    typeGain("2.5");
+    let tree = show();
+    expect(isStale(tree)).toBe(true);
+    expect(texts(tree)).toContain("Net flux");
+    typeGain("");
+    expect(isStale(show())).toBe(false);
+    typeAperture("6");
+    tree = show();
+    expect(isStale(tree)).toBe(true);
   });
 });
 

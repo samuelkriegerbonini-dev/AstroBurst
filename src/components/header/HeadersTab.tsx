@@ -125,20 +125,6 @@ function HeadersTabInner() {
           <p className="break-all text-[10px] text-zinc-500">{selected === "source" ? `Source input: ${file.path}` : composite ? "Displayed composite: no FITS header is attached to this preview." : displayed.previewOnly ? "Displayed preview: no FITS header is attached to this image." : `Displayed product: ${targetPath}`}</p>
           {product && <p className="text-[10px] text-zinc-500">Inspect the product extensions here. Switch to Source input to change its displayed HDU.</p>}
         </div>}
-        {currentHeader?.error && targetPath && (
-          <div className="flex items-start gap-2">
-            <p key={currentHeader.attempt} role="alert" className="flex-1 min-w-0 break-words text-[11px] text-red-400">Failed to read this header: {currentHeader.error}</p>
-            <button
-              type="button"
-              onClick={currentHeader.loading ? undefined : () => handleLoadHeader(targetPath)}
-              aria-busy={currentHeader.loading || undefined}
-              aria-disabled={currentHeader.loading || undefined}
-              className="shrink-0 rounded border border-zinc-700 px-2 py-0.5 text-[10px] text-zinc-300 hover:border-zinc-500 aria-disabled:cursor-wait aria-disabled:text-zinc-500 aria-disabled:hover:border-zinc-700"
-            >
-              Retry
-            </button>
-          </div>
-        )}
         {file && targetPath && hduPath && (
           <HduSelectorPanel
             key={`hdu-${hduKey}`}
@@ -159,6 +145,7 @@ function HeadersTabInner() {
             onLoadHeader={handleLoadHeader}
             headerData={currentHeader?.data ?? null}
             isLoading={currentHeader?.loading ?? true}
+            failure={currentHeader?.error ? { message: currentHeader.error, attempt: currentHeader.attempt, retrying: currentHeader.loading } : null}
             onAssignChannel={handleAssignChannel}
           />
         )}

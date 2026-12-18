@@ -1,0 +1,219 @@
+{
+ "messages": [],
+ "search_params": {
+  "target": [
+   "bet Car"
+  ],
+  "radius": 3.0,
+  "radius_units": "arcminutes",
+  "offset": 0,
+  "limit": 3,
+  "sort_by": [
+   "ang_sep",
+   "fileSetName",
+   "productLevel"
+  ],
+  "sort_desc": [
+   false,
+   false,
+   false
+  ],
+  "skip_count": false,
+  "count_only": false,
+  "select_cols": [
+   "ArchiveFileID",
+   "fileSetName",
+   "productLevel",
+   "ra_ref",
+   "dec_ref",
+   "instrument_name",
+   "program",
+   "optical_element",
+   "vistype",
+   "campaign",
+   "visit_start_time_mjd",
+   "spamname",
+   "fpamname",
+   "lsamname",
+   "fsamname",
+   "cfamname",
+   "dpamname",
+   "satspots",
+   "ishowfsc",
+   "psfref",
+   "includedLevels",
+   "s_region"
+  ],
+  "search_key": [],
+  "user_fields": [],
+  "conditions": []
+ },
+ "totalResults": 220,
+ "info": [
+  {
+   "name": "ArchiveFileID",
+   "type": "char"
+  },
+  {
+   "name": "fileSetName",
+   "type": "char"
+  },
+  {
+   "name": "productLevel",
+   "type": "char"
+  },
+  {
+   "name": "ra_ref",
+   "type": "double"
+  },
+  {
+   "name": "dec_ref",
+   "type": "double"
+  },
+  {
+   "name": "instrument_name",
+   "type": "char"
+  },
+  {
+   "name": "program",
+   "type": "long"
+  },
+  {
+   "name": "optical_element",
+   "type": "char"
+  },
+  {
+   "name": "vistype",
+   "type": "char"
+  },
+  {
+   "name": "campaign",
+   "type": "long"
+  },
+  {
+   "name": "visit_start_time_mjd",
+   "type": "float"
+  },
+  {
+   "name": "spamname",
+   "type": "char"
+  },
+  {
+   "name": "fpamname",
+   "type": "char"
+  },
+  {
+   "name": "lsamname",
+   "type": "char"
+  },
+  {
+   "name": "fsamname",
+   "type": "char"
+  },
+  {
+   "name": "cfamname",
+   "type": "char"
+  },
+  {
+   "name": "dpamname",
+   "type": "char"
+  },
+  {
+   "name": "satspots",
+   "type": "char"
+  },
+  {
+   "name": "ishowfsc",
+   "type": "char"
+  },
+  {
+   "name": "psfref",
+   "type": "char"
+  },
+  {
+   "name": "s_region",
+   "type": "char"
+  }
+ ],
+ "results": [
+  {
+   "ArchiveFileID": 12486640,
+   "fileSetName": "cgi_0116302001001001001_20261113t0100303",
+   "productLevel": "1, 2a, 2b, 3",
+   "ra_ref": 138.29990608,
+   "dec_ref": -69.71720758,
+   "instrument_name": "CGI",
+   "program": 1163,
+   "optical_element": "1F;IMAGING;HLC12_C2R5;R1C1;NFOV;OPEN",
+   "vistype": "CGIVST_TDD_SETUP_HOWFSC",
+   "campaign": 1,
+   "visit_start_time_mjd": 61357.04188534746,
+   "spamname": "OPEN",
+   "fpamname": "HLC12_C2R5",
+   "lsamname": "NFOV",
+   "fsamname": "R1C1",
+   "cfamname": "1F",
+   "dpamname": "IMAGING",
+   "satspots": "F",
+   "ishowfsc": "F",
+   "psfref": "T",
+   "includedLevels": null,
+   "s_region": "POLYGON ICRS 138.30046163555556 -69.71776313555554 138.30046163555556 -69.71665202444444 138.29935052444443 -69.71665202444444 138.29935052444443 -69.71776313555554 ",
+   "search_key": "12486640",
+   "ang_sep": 0,
+   "search_pos": "138.29991 -69.71721"
+  },
+  {
+   "ArchiveFileID": 12486663,
+   "fileSetName": "cgi_0116302001001001001_20261113t0100334",
+   "productLevel": "1, 2a, 2b, 3",
+   "ra_ref": 138.29990608,
+   "dec_ref": -69.71720758,
+   "instrument_name": "CGI",
+   "program": 1163,
+   "optical_element": "1F;IMAGING;HLC12_C2R5;R1C1;NFOV;OPEN",
+   "vistype": "CGIVST_TDD_SETUP_HOWFSC",
+   "campaign": 1,
+   "visit_start_time_mjd": 61357.04192127339,
+   "spamname": "OPEN",
+   "fpamname": "HLC12_C2R5",
+   "lsamname": "NFOV",
+   "fsamname": "R1C1",
+   "cfamname": "1F",
+   "dpamname": "IMAGING",
+   "satspots": "F",
+   "ishowfsc": "F",
+   "psfref": "T",
+   "includedLevels": null,
+   "s_region": "POLYGON ICRS 138.30046163555556 -69.71776313555554 138.30046163555556 -69.71665202444444 138.29935052444443 -69.71665202444444 138.29935052444443 -69.71776313555554 ",
+   "search_key": "12486663",
+   "ang_sep": 0,
+   "search_pos": "138.29991 -69.71721"
+  },
+  {
+   "ArchiveFileID": 2029224,
+   "fileSetName": "cgi_0110001001002001002_20260902t0156286",
+   "productLevel": "1",
+   "ra_ref": null,
+   "dec_ref": null,
+   "instrument_name": "CGI",
+   "program": 1100,
+   "optical_element": "DARK;LAUNCH;LAUNCH;LAUNCH;LAUNCH;LAUNCH",
+   "vistype": null,
+   "campaign": 1,
+   "visit_start_time_mjd": 61285.08080001182,
+   "spamname": "LAUNCH",
+   "fpamname": "LAUNCH",
+   "lsamname": "LAUNCH",
+   "fsamname": "LAUNCH",
+   "cfamname": "DARK",
+   "dpamname": "LAUNCH",
+   "satspots": "F",
+   "ishowfsc": "F",
+   "psfref": null,
+   "includedLevels": null,
+   "s_region": null,
+   "search_key": "2029224"
+  }
+ ]
+}

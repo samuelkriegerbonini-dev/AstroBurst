@@ -3216,7 +3216,7 @@ mod tests {
     const MIRI_MRS_DIR_VAR: &str = "ASTROBURST_MIRI_MRS_DIR";
 
     #[test]
-    #[ignore]
+    #[ignore = "needs ASTROBURST_MIRI_MRS_DIR with the jw02016 ch1-long and ch4-long s3d"]
     fn miri_mrs_wcs_table_matches_its_linear_wave_axis_within_one_f32_ulp() {
         use crate::core::astrometry::spectral::spectral_axis_on_with;
         use crate::infra::fits::table::{read_bintable_column_by_name, ColumnValues, FileTabTables};

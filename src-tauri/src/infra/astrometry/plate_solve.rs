@@ -10,7 +10,7 @@ mod astrometry_net_impl {
     use anyhow::{bail, Context, Result};
     use super::{FieldAnnotation, NovaJob, NovaPending, NovaStage, SolveConfig, SolveResult};
     use crate::core::astrometry::plate_solve::{parity_name, SOLVER_ASTROMETRY_NET};
-    use crate::infra::net::http::get_with_retry;
+    use crate::infra::net::http::{get_with_retry, HttpProfile};
     use crate::types::error::AppError;
 
     const REFERER: &str = "https://nova.astrometry.net/api/login";
@@ -46,8 +46,32 @@ mod astrometry_net_impl {
         parse_json_body(&body, label).map_err(|error| pending(format!("{error:#}")))
     }
 
-    fn client_with_timeout(timeout: std::time::Duration) -> Result<reqwest::Client> {
-        Ok(reqwest::Client::builder().timeout(timeout).pool_idle_timeout(POOL_IDLE_TIMEOUT).build()?)
+    fn client_with_timeout(api_url: &str, timeout: std::time::Duration) -> Result<reqwest::Client> {
+        let home = api_host(api_url);
+        let policy = reqwest::redirect::Policy::custom(move |attempt| {
+            if redirect_allowed(home.as_deref(), attempt.url(), attempt.previous().len()) {
+                attempt.follow()
+            } else {
+                attempt.error("redirect refused: astrometry.net requests only follow https redirects on the configured server")
+            }
+        });
+        Ok(reqwest::Client::builder()
+            .user_agent(HttpProfile::request().user_agent)
+            .timeout(timeout)
+            .pool_idle_timeout(POOL_IDLE_TIMEOUT)
+            .redirect(policy)
+            .build()?)
+    }
+
+    pub(super) fn api_host(api_url: &str) -> Option<String> {
+        reqwest::Url::parse(api_url.trim()).ok()?.host_str().map(str::to_ascii_lowercase)
+    }
+
+    pub(super) fn redirect_allowed(home: Option<&str>, target: &reqwest::Url, hops: usize) -> bool {
+        let rule = HttpProfile::request().redirect;
+        hops <= rule.max_hops
+            && (!rule.https_only || target.scheme() == "https")
+            && matches!((home, target.host_str()), (Some(home), Some(host)) if home.eq_ignore_ascii_case(host))
     }
 
     pub(super) fn char_prefix(text: &str, max_chars: usize) -> &str {
@@ -226,7 +250,7 @@ mod astrometry_net_impl {
             bail!("No API key configured. Set your astrometry.net key in Settings.");
         }
 
-        let client = client_with_timeout(POLL_REQUEST_TIMEOUT)?;
+        let client = client_with_timeout(&config.api_url, POLL_REQUEST_TIMEOUT)?;
         let base_url = &config.api_url;
 
         let (subid, known_job) = match resume {
@@ -375,7 +399,7 @@ mod astrometry_net_impl {
             .text("request-json", serde_json::to_string(&upload_json)?)
             .part("file", file_part);
 
-        let upload_resp = client_with_timeout(UPLOAD_REQUEST_TIMEOUT)?
+        let upload_resp = client_with_timeout(base_url, UPLOAD_REQUEST_TIMEOUT)?
             .post(format!("{}/api/upload", base_url))
             .multipart(form)
             .send()
@@ -543,7 +567,8 @@ mod tests {
     use crate::types::error::AppError;
 
     use super::astrometry_net_impl::{
-        char_prefix, first_job_id, parse_annotations, parse_calibration, parse_json_body, wcs_cards_from_wcs_file,
+        api_host, char_prefix, first_job_id, parse_annotations, parse_calibration, parse_json_body, redirect_allowed,
+        wcs_cards_from_wcs_file,
     };
     use super::test_support::{nova_wcs_cards, nova_wcs_file, nova_wcs_file_from};
     use super::{solve_astrometry_net, NovaJob, NovaPending, NovaStage, SolveConfig};
@@ -1050,6 +1075,132 @@ mod tests {
                 .unwrap_err();
         assert!(err.downcast_ref::<NovaPending>().is_none(), "{err:#}");
         assert!(format!("{err:#}").contains("HTTP 404"), "{err:#}");
+    }
+
+    fn serve_a_login_redirect(location_of: impl Fn() -> String + Send + 'static, heads: Arc<Mutex<Vec<String>>>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let head = read_request_head(&mut stream);
+                heads.lock().unwrap().push(head);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    location_of()
+                );
+            }
+        });
+        url
+    }
+
+    fn read_request_head(stream: &mut std::net::TcpStream) -> String {
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut data: Vec<u8> = Vec::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&data[..end]).to_string();
+                let expected = head
+                    .to_ascii_lowercase()
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()))
+                    .unwrap_or(0);
+                if data.len() >= end + 4 + expected {
+                    return String::from_utf8_lossy(&data).to_string();
+                }
+            }
+            match stream.read(&mut buf) {
+                Ok(0) | Err(_) => return String::from_utf8_lossy(&data).to_string(),
+                Ok(n) => data.extend_from_slice(&buf[..n]),
+            }
+        }
+    }
+
+    fn serve_another_host(received: Arc<Mutex<Vec<String>>>) -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                received.lock().unwrap().push(String::from_utf8_lossy(&buf[..n]).to_string());
+                respond(&mut stream, "500 Internal Server Error", "text/plain", b"other host");
+            }
+        });
+        port
+    }
+
+    async fn solve_through_a_login_redirect(scheme: &'static str) -> (String, Vec<String>, Vec<String>) {
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let port = serve_another_host(Arc::clone(&received));
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let api_url = serve_a_login_redirect(move || format!("{scheme}://localhost:{port}/api/login"), Arc::clone(&heads));
+        let dir = tempfile::tempdir().unwrap();
+        let config = SolveConfig { api_key: "secret-nova-key".into(), timeout_secs: 20, ..solve_config(api_url) };
+        let err = solve_astrometry_net(&upload_fixture(&dir), 1024, 683, &config, None, &never_cancelled, &ignore_stage)
+            .await
+            .unwrap_err();
+        let received = received.lock().unwrap().clone();
+        let heads = heads.lock().unwrap().clone();
+        (format!("{err:#}"), received, heads)
+    }
+
+    #[tokio::test]
+    async fn a_login_redirected_to_another_host_over_http_is_refused_and_the_key_stays_home() {
+        let (err, received, heads) = solve_through_a_login_redirect("http").await;
+        assert!(received.is_empty(), "the other host was reached: {received:?}");
+        assert!(err.contains("Login request failed"), "{err}");
+        assert_eq!(heads.len(), 1, "{heads:?}");
+        assert!(heads[0].contains("secret-nova-key"), "{heads:?}");
+    }
+
+    #[tokio::test]
+    async fn a_login_redirected_to_another_host_over_https_is_refused() {
+        let (err, received, _) = solve_through_a_login_redirect("https").await;
+        assert!(received.is_empty(), "the other host was reached: {received:?}");
+        assert!(err.contains("Login request failed"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_login_carries_the_app_user_agent() {
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let api_url = serve_a_login_redirect(|| "https://localhost:9/api/login".to_string(), Arc::clone(&heads));
+        let dir = tempfile::tempdir().unwrap();
+        let config = SolveConfig { timeout_secs: 20, ..solve_config(api_url) };
+        let _ = solve_astrometry_net(&upload_fixture(&dir), 1024, 683, &config, None, &never_cancelled, &ignore_stage).await;
+        let heads = heads.lock().unwrap().clone();
+        let agent = heads
+            .first()
+            .and_then(|head| {
+                head.lines()
+                    .find_map(|line| line.to_ascii_lowercase().strip_prefix("user-agent:").map(|v| v.trim().to_string()))
+            })
+            .unwrap_or_default();
+        assert!(agent.starts_with("astroburst/"), "{heads:?}");
+    }
+
+    #[test]
+    fn redirects_stay_on_the_configured_host_over_https_within_three_hops() {
+        let home = Some("nova.astrometry.net");
+        let url = |text: &str| reqwest::Url::parse(text).unwrap();
+        assert!(redirect_allowed(home, &url("https://nova.astrometry.net/api/login"), 1));
+        assert!(redirect_allowed(home, &url("https://NOVA.astrometry.net/api/login"), 3));
+        assert!(!redirect_allowed(home, &url("https://nova.astrometry.net/api/login"), 4));
+        assert!(!redirect_allowed(home, &url("http://nova.astrometry.net/api/login"), 1));
+        assert!(!redirect_allowed(home, &url("https://evil.example/api/login"), 1));
+        assert!(!redirect_allowed(home, &url("https://nova.astrometry.net.evil.example/api/login"), 1));
+        assert!(!redirect_allowed(None, &url("https://nova.astrometry.net/api/login"), 1));
+    }
+
+    #[test]
+    fn the_redirect_home_is_the_host_of_the_configured_address() {
+        assert_eq!(api_host("https://nova.astrometry.net").as_deref(), Some("nova.astrometry.net"));
+        assert_eq!(api_host("  https://Nova.Astrometry.net:8443/api/  ").as_deref(), Some("nova.astrometry.net"));
+        assert_eq!(api_host("not a url"), None);
     }
 
     #[test]

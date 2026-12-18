@@ -520,7 +520,7 @@ export function createArchiveController(deps: ArchiveControllerDeps): ArchiveCon
   function setFilters(patch: Partial<MastFilterValues>, opts: { rerun?: boolean } = {}): void {
     const s = get();
     dispatch({ type: "formChanged", patch: { filters: cleanFilters({ ...s.form.filters, ...patch }) } });
-    if (patch.level) saveLevel(storage, patch.level);
+    if (patch.level) saveLevel(storage, patch.level, s.form.mission);
     if (opts.rerun && hasSearched(s)) void search();
   }
 
@@ -572,7 +572,7 @@ export function createArchiveController(deps: ArchiveControllerDeps): ArchiveCon
     const fields = { text: suggestion.text, kindOverride: null, radiusText: String(DEFAULT_RADIUS_ARCMIN), filters: { ...suggestion.filters }, preset: suggestion.preset ?? null };
     if (suggestion.mission !== s.form.mission) moveTo({ ...formFor(s, suggestion.mission), ...fields });
     else dispatch({ type: "formChanged", patch: fields });
-    if (suggestion.filters.level) saveLevel(storage, suggestion.filters.level);
+    if (suggestion.filters.level) saveLevel(storage, suggestion.filters.level, suggestion.mission);
     await search();
   }
 

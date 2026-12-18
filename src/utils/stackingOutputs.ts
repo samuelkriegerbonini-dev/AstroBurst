@@ -210,6 +210,9 @@ const WEIGHT_KIND_TEXT: Record<StackWeightKind, string> = {
   weights_ivar: "sum of frame weight times inverse variance",
   overlap: "sum of drop overlap areas",
   overlap_ivar: "sum of drop overlap times inverse variance",
+  relative: "sum of relative weights",
+  weights_relative: "sum of frame weight times relative weight",
+  overlap_relative: "sum of drop overlap times relative weight",
   mixed: "differs between channels",
 };
 
@@ -226,6 +229,6 @@ function extensionsWritten(planes: StackCompanionPlanes): string {
 export function companionPlanesLine(planes: StackCompanionPlanes | null | undefined): string | null {
   if (!planes) return null;
   const excluded = `${formatCount(planes.excluded_pixels)} flagged ${planes.excluded_pixels === 1 ? "pixel" : "pixels"} left out`;
-  const frames = `DQ planes in ${planes.dq_frames} frames, error planes in ${planes.error_frames}, weight planes in ${planes.weight_frames}`;
+  const frames = `DQ planes in ${planes.dq_frames} ${planes.dq_frames === 1 ? "frame" : "frames"}, error planes in ${planes.error_frames}, weight planes in ${planes.weight_frames}`;
   return `${extensionsWritten(planes)}. ${excluded}; ${frames}.`;
 }

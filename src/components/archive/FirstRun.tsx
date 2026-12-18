@@ -44,7 +44,7 @@ export default function FirstRun({ ctl, around, onSwitchToWorkspace }: FirstRunP
         </div>
       ) : null}
       <p className="ab-mast-hero-note">
-        JWST, HST, Roman, IUE, CLASSY and ULLYSES need no account.
+        JWST, HST, Roman, Roman CGI, IUE, CLASSY and ULLYSES need no account.
       </p>
       <p className="ab-mast-hero-note">A query MAST has not seen recently can take a minute; repeats take 1 to 3 s.</p>
       <div className="ab-mast-hints">

@@ -674,6 +674,26 @@ describe("PipelinePanel results", () => {
     const view = await ran({ elapsed_ms: 83_000 });
     expect(textOf(view())).toContain("Finished in 1m 23s");
   });
+
+  const PREVIEWS = ["R", "G", "B"].map((label) => ({ label, pixels_b64: "", width: 1, height: 1 }));
+  const previewTransforms = (tree: ReactNode) =>
+    nodes(tree).filter((el) => el.type === "canvas").map((el) => (el.props.style as { transform?: string } | undefined)?.transform);
+
+  async function shownPreviews(files: ProcessedFile[]): Promise<(string | undefined)[]> {
+    const view = await ran({ masters: MASTERS, channel_previews: PREVIEWS, rgb_preview: "AAAA", rgb_dimensions: [1, 1], rgb_palette: "RGB" }, { files });
+    const colour = previewTransforms(view());
+    press(nodes(view()).find((el) => String(el.props.className ?? "").startsWith("ab-pill") && textOf(el.props.children) === "G") as ReactElement<AnyProps>);
+    return [...colour, ...previewTransforms(view())];
+  }
+
+  it("draws the colour and channel previews of standard lights with row 0 at the bottom, like the viewer shows the masters", async () => {
+    expect(await shownPreviews(RGB_LIGHTS)).toEqual(["scaleY(-1)", "scaleY(-1)"]);
+  });
+
+  it("draws the previews of ROWORDER = 'TOP-DOWN' lights as stored, as the viewer shows those masters", async () => {
+    const topDown = RGB_LIGHTS.map((file) => ({ ...file, result: { ...file.result, header: { ...file.result?.header, ROWORDER: "TOP-DOWN" } } as ProcessedFile["result"] }));
+    expect(await shownPreviews(topDown)).toEqual([undefined, undefined]);
+  });
 });
 
 describe("PipelinePanel progress and cancel", () => {

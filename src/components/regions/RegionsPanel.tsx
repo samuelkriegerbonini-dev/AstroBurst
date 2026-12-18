@@ -36,6 +36,7 @@ import {
   toggledInclude,
 } from "../../utils/regionExclude";
 import MeasurementBadge from "../analysis/MeasurementBadge";
+import StaleResultNote from "../analysis/StaleResultNote";
 import { CopyCsvButton, DecimalField, ErrorAlert, SectionHeader } from "../ui";
 import { ARMED_CONFIRM_WINDOW_MS, CONFIRM_DELETE_LABEL, useArmedConfirm } from "../../hooks/useArmedConfirm";
 
@@ -500,6 +501,7 @@ function RegionsPanel({ filePath, measurePath, measureKey }: RegionsPanelProps) 
 
   const logReady = regionLogReady(statsMeasured, { regions: doc.regions, excludeDq, sigma, maxiters, zeroRule });
   const statsPending = doc.regions.length > 0 && (!logReady || loading);
+  const statsStale = doc.regions.length > 0 && statsMeasured !== null && !logReady;
   const handleLogRows = useCallback(() => {
     if (!logReady || !statsMeasured) return;
     measurementLog.appendAll(regionStatsEntries(provenance, statsMeasured, stats, photcal));
@@ -717,8 +719,9 @@ function RegionsPanel({ filePath, measurePath, measureKey }: RegionsPanelProps) 
             ))}
           </div>
         )}
+        {statsStale && !loading && statsError !== null && <StaleResultNote />}
         {doc.regions.length > 0 && (
-          <div role="listbox" aria-label="Regions" className="space-y-1.5">
+          <div role="listbox" aria-label="Regions" className="space-y-1.5" style={statsStale ? { opacity: 0.4 } : undefined}>
             {doc.regions.map((r) => (
               <RegionRow
                 key={r.id}

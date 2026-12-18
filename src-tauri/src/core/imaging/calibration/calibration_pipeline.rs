@@ -2158,7 +2158,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "reads the WFPC2 mosaics at C:/astrokit/exampleFits/sample-data"]
     fn real_data_normalize_scales_the_wfpc2_nebula_mosaics() {
         let paths = [
             "C:/astrokit/exampleFits/sample-data/502nmos.fits",

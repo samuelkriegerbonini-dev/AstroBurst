@@ -30,6 +30,7 @@ import { formatCount } from "../../utils/formatCount";
 import { PIPELINE_RGB_CHOICE, pipelineInitialChoice, pipelineOutputName, stackedLights, toDims } from "../../utils/stackingOutputs";
 import { cullChannelGroups, pipelineChannelInputs, subframeExclusionNotice } from "../../utils/subframeCull";
 import { CONFIRM_CLEAR_LABEL, useArmedConfirm } from "../../hooks/useArmedConfirm";
+import { DEFAULT_ROW_ORDER, rasterFlip, rowOrderOf, type RowOrder } from "../../utils/pixelMapping";
 import type { ProcessedFile } from "../../shared/types";
 import type { CalibrationState, RunTarget, StackConfig } from "./StackingTab";
 
@@ -202,6 +203,16 @@ function laneAddition(current: readonly FileGroup[], label: string, picked: read
 
 function calibrationFromFiles(files: ProcessedFile[]): CalibrationFrames<string> {
   return calibrationPaths(sortByFrameKind(files.filter((file) => file.path)).calibration);
+}
+
+function previewRowOrder(result: PipelineResult, files: readonly ProcessedFile[], choice: string): RowOrder {
+  const masters = result.masters ?? [];
+  const sources = choice === PIPELINE_RGB_CHOICE ? masters : masters.filter((master) => master.label === choice);
+  for (const master of sources) {
+    const light = files.find((file) => file.path === master.input_path || file.sourcePath === master.input_path);
+    if (light?.result?.header) return rowOrderOf(light.result.header);
+  }
+  return DEFAULT_ROW_ORDER;
 }
 
 function withMissingPaths(current: string[], incoming: readonly string[]): string[] {
@@ -861,10 +872,10 @@ export default function PipelinePanel({ files = [], calibration, stackConfig, ru
           </div>
 
           {activePreview === PIPELINE_RGB_CHOICE && result.rgb_preview && (
-            <canvas ref={rgbCanvasRef} className="w-full rounded border border-zinc-700" style={{ imageRendering: "auto" }} />
+            <canvas ref={rgbCanvasRef} className="w-full rounded border border-zinc-700" style={{ imageRendering: "auto", transform: rasterFlip(previewRowOrder(result, files, PIPELINE_RGB_CHOICE)) }} />
           )}
           {activePreview && activePreview !== PIPELINE_RGB_CHOICE && (
-            <canvas ref={chCanvasRef} className="w-full rounded border border-zinc-700" style={{ imageRendering: "auto" }} />
+            <canvas ref={chCanvasRef} className="w-full rounded border border-zinc-700" style={{ imageRendering: "auto", transform: rasterFlip(previewRowOrder(result, files, activePreview)) }} />
           )}
 
           <div className="flex flex-col gap-1 text-[10px] text-zinc-500">

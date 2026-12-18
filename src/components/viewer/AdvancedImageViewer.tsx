@@ -17,8 +17,8 @@ import {
   ImageOff,
   RefreshCw,
 } from "lucide-react";
-import { VIEWER_KEY_SHORTCUTS, useViewerTransform, ZOOM_PRESETS } from "../../hooks/useViewerTransform";
-import { useViewerFrameKeys, useViewerFrameStep } from "../preview/useViewerFrameKeys";
+import { useViewerTransform, ZOOM_PRESETS } from "../../hooks/useViewerTransform";
+import { useViewerFrameKeys, useViewerFrameStep, viewerKeyShortcuts } from "../preview/useViewerFrameKeys";
 import { useImageRetry } from "../../hooks/useImageRetry";
 import { rasterFlip, rowOrderOf, screenToImagePixel } from "../../utils/pixelMapping";
 import { imageRenderingFor, previewTextureBadge, screenPixelRatio } from "../../utils/viewerZoom";
@@ -39,6 +39,7 @@ import OverlayLayer from "./OverlayLayer";
 import { useRegionKey } from "../../hooks/useRegionKey";
 import { useRegionTool } from "../../hooks/useRegionStore";
 import { useFileContext, useRenderContext } from "../../context/PreviewContext";
+import { useShownSource } from "../../hooks/useShownSource";
 import { pointerModeStore, usePointerMode } from "../../utils/pointerModeStore";
 
 interface ViewerImage {
@@ -107,8 +108,11 @@ function AdvancedImageViewer({
   });
   const fitsW = sizes.fits?.[0] ?? renderW;
   const fitsH = sizes.fits?.[1] ?? renderH;
-  const rowOrder = rowOrderOf(file?.result?.header);
+  const fileRowOrder = rowOrderOf(file?.result?.header);
+  const shownRowOrder = useShownSource()?.rowOrder ?? fileRowOrder;
+  const rowOrder = processed ? shownRowOrder : fileRowOrder;
   const rasterTransform = rasterFlip(rowOrder);
+  const originalTransform = rasterFlip(fileRowOrder);
 
   const {
     attachContainer,
@@ -129,9 +133,16 @@ function AdvancedImageViewer({
   const compareActive = compareMode && hasComparison;
   const viewerError = compareActive ? (procRetry.error || origRetry.error) : mainRetry.error;
   const viewerLoading = compareActive ? (procRetry.loading || origRetry.loading) : mainRetry.loading;
+  const viewerRetrying = compareActive ? (procRetry.retrying || origRetry.retrying) : mainRetry.retrying;
+  const pendingStyle = (retrying: boolean, flip: string | undefined): React.CSSProperties =>
+    retrying ? { visibility: "hidden" } : { transform: flip };
 
   const handlePointerDown = useCallback(
     (e: React.PointerEvent) => {
+      if ((e.target as Element | null)?.closest?.("button")) {
+        clickStart.current = null;
+        return;
+      }
       const rect = containerRef.current?.getBoundingClientRect();
       const onDivider = !!rect && compareDividerGrabbed({
         compareMode,
@@ -348,7 +359,7 @@ function AdvancedImageViewer({
         tabIndex={0}
         role="group"
         aria-label="Image viewer"
-        aria-keyshortcuts={VIEWER_KEY_SHORTCUTS}
+        aria-keyshortcuts={viewerKeyShortcuts(frameKeys)}
         onKeyDown={handleKeyDown}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -357,7 +368,7 @@ function AdvancedImageViewer({
         onClick={handleClick}
         style={{ cursor: isPanning ? "grabbing" : cursorMode === "pan" ? "grab" : "crosshair" }}
       >
-        {viewerLoading && !hasRenderDims && !viewerError && (
+        {!viewerError && (viewerRetrying || (viewerLoading && !hasRenderDims)) && (
           <div className="ab-viewer-loading-overlay">
             <Loader2 size={24} className="animate-spin" style={{ color: "var(--ab-teal)", opacity: 0.5 }} />
           </div>
@@ -377,13 +388,13 @@ function AdvancedImageViewer({
           <>
             <div style={{ ...imgStyle, zIndex: 1 }}>
               <img src={procRetry.src ?? ""} alt={processed.label} draggable={false}
-                onLoad={(e) => { handleNaturalSize(e); procRetry.onLoad(); }} onError={procRetry.onError} style={{ display: "block", maxWidth: "none", maxHeight: "none", transform: rasterTransform }} />
+                onLoad={(e) => { handleNaturalSize(e); procRetry.onLoad(); }} onError={procRetry.onError} style={{ display: "block", maxWidth: "none", maxHeight: "none", ...pendingStyle(procRetry.retrying, rasterTransform) }} />
             </div>
             <div style={{ position: "absolute", top: 0, left: 0, width: `${comparePos}%`, height: "100%", overflow: "hidden", zIndex: 2 }}>
               <div style={imgStyle}>
                 <img src={origRetry.src ?? ""} alt={original.label} draggable={false}
                   onLoad={origRetry.onLoad} onError={origRetry.onError}
-                  style={{ display: "block", maxWidth: "none", maxHeight: "none", width: renderW > 0 ? renderW : undefined, height: renderH > 0 ? renderH : undefined, transform: rasterTransform }} />
+                  style={{ display: "block", maxWidth: "none", maxHeight: "none", width: renderW > 0 ? renderW : undefined, height: renderH > 0 ? renderH : undefined, ...pendingStyle(origRetry.retrying, originalTransform) }} />
               </div>
             </div>
             <div className="ab-viewer-compare-line" style={{ left: `${comparePos}%`, zIndex: 3 }}>
@@ -399,7 +410,7 @@ function AdvancedImageViewer({
         ) : !viewerError ? (
           <div style={imgStyle}>
             <img src={mainRetry.src ?? ""} alt={activeImage.label} draggable={false}
-              onLoad={handleImageLoad} onError={mainRetry.onError} style={{ display: "block", maxWidth: "none", maxHeight: "none", transform: rasterTransform }} />
+              onLoad={handleImageLoad} onError={mainRetry.onError} style={{ display: "block", maxWidth: "none", maxHeight: "none", ...pendingStyle(mainRetry.retrying, rasterTransform) }} />
           </div>
         ) : null}
         {!viewerError && (overlayCanvasRef || dqCanvasRef) && (

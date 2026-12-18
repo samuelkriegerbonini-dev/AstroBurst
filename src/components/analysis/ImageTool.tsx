@@ -192,7 +192,7 @@ function ImageTool() {
 
         {showFft && effectivePath && (
           <section id={ANALYSIS_SECTION.fft.id}>
-            <FFTPanel filePath={effectivePath} computeFftSpectrum={computeFftSpectrum} rowOrder={rowOrder} />
+            <FFTPanel filePath={effectivePath} measureKey={measureKey} computeFftSpectrum={computeFftSpectrum} rowOrder={rowOrder} />
           </section>
         )}
 

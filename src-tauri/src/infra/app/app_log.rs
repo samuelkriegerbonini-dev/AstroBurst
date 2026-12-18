@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::service::cube_preparation::cubeprep_recipe::mark_runs_ended_by_panic;
+use crate::service::cube_preparation::process_liveness::process_exists;
+
 const LOG_STEM: &str = "astroburst";
 const LOG_EXTENSION: &str = "log";
 const KEPT_LOGS: usize = 3;
@@ -38,11 +41,42 @@ fn rotate(dir: &Path) -> io::Result<PathBuf> {
 }
 
 fn session_log(dir: &Path, holds_instance_lock: bool) -> io::Result<PathBuf> {
+    session_log_of(dir, holds_instance_lock, std::process::id())
+}
+
+fn session_log_of(dir: &Path, holds_instance_lock: bool, process: u32) -> io::Result<PathBuf> {
     if holds_instance_lock {
-        return rotate(dir);
+        let current = rotate(dir)?;
+        remove_logs_of_closed_second_windows(dir);
+        return Ok(current);
     }
     fs::create_dir_all(dir)?;
-    Ok(dir.join(format!("{LOG_STEM}.{SECOND_INSTANCE}.{LOG_EXTENSION}")))
+    Ok(dir.join(format!("{LOG_STEM}.{SECOND_INSTANCE}.{process}.{LOG_EXTENSION}")))
+}
+
+fn second_window_of(name: &str) -> Option<Option<u32>> {
+    let middle = name.strip_prefix(LOG_STEM)?.strip_prefix('.')?.strip_suffix(LOG_EXTENSION)?.strip_suffix('.')?.strip_prefix(SECOND_INSTANCE)?;
+    match middle.strip_prefix('.') {
+        None if middle.is_empty() => Some(None),
+        Some(process) => process.parse().ok().map(Some),
+        None => None,
+    }
+}
+
+fn remove_logs_of_closed_second_windows(dir: &Path) {
+    let named: Vec<std::ffi::OsString> = [CRASH_MARKER, CRASH_MARKER_DRAFT]
+        .into_iter()
+        .filter_map(|name| read_crash_marker(&dir.join(name))?.log_file?.file_name().map(ToOwned::to_owned))
+        .collect();
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(process) = second_window_of(&name.to_string_lossy()) else { continue };
+        if named.contains(&name) || process.is_some_and(process_exists) {
+            continue;
+        }
+        let _ = fs::remove_file(entry.path());
+    }
 }
 
 pub fn install(dir: &Path, holds_instance_lock: bool) -> anyhow::Result<PathBuf> {
@@ -107,6 +141,7 @@ fn install_panic_hook(dir: PathBuf, log_file: PathBuf) {
                 log::error!("the crash marker in {} could not be written: {error}", dir.display());
             }
         }
+        mark_runs_ended_by_panic(&message);
         let backtrace = std::backtrace::Backtrace::force_capture();
         log::error!("internal error: thread '{thread}' panicked at {location}: {message}\nbacktrace:\n{backtrace}");
         previous(info);
@@ -220,12 +255,12 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
 
-    use super::{rotate, session_log, take_crash_report, utc_stamp};
+    use super::{rotate, session_log, session_log_of, take_crash_report, utc_stamp};
 
     const CHILD_LOG_DIR: &str = "ASTROBURST_CRASH_CHILD_LOG_DIR";
 
     #[test]
-    #[ignore]
+    #[ignore = "child process of the crash log test, run by it with ASTROBURST_CRASH_CHILD_LOG_DIR set"]
     fn crashing_session_child() {
         let Some(dir) = std::env::var_os(CHILD_LOG_DIR) else { return };
         super::install(Path::new(&dir), true).unwrap();
@@ -386,6 +421,59 @@ mod tests {
         assert_eq!(report.message.as_deref(), Some("the first window crashed"));
         assert_eq!(report.log_file, Some(logs.join("astroburst.1.log")));
         assert_eq!(report.log_tail, vec!["first window, live".to_owned()], "the crash report shows the log of another window");
+    }
+
+    fn finished_process_id() -> u32 {
+        let mut child = Command::new(std::env::current_exe().unwrap()).arg("--list").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        pid
+    }
+
+    #[test]
+    fn app_log_crash_each_second_window_keeps_its_own_log_until_its_crash_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        let (crashed, closed, open) = (finished_process_id(), finished_process_id(), std::process::id());
+        assert_ne!(crashed, closed, "two finished children got the same process id");
+        let first = session_log_of(&logs, true, open).unwrap();
+        std::fs::write(&first, "first window\n").unwrap();
+
+        let crashed_log = session_log_of(&logs, false, crashed).unwrap();
+        std::fs::write(&crashed_log, "second window, crashed\n").unwrap();
+        let marker = serde_json::json!({
+            "version": "0.9.7",
+            "utc_time": "2026-12-18T10:00:00Z",
+            "thread": "main",
+            "location": "src/lib.rs:1:1",
+            "message": "the second window crashed",
+            "log_file": crashed_log,
+        });
+        std::fs::write(logs.join("last-crash.json"), marker.to_string()).unwrap();
+        let closed_log = session_log_of(&logs, false, closed).unwrap();
+        std::fs::write(&closed_log, "another second window\n").unwrap();
+        let open_log = session_log_of(&logs, false, open).unwrap();
+        std::fs::write(&open_log, "a second window still open\n").unwrap();
+        let older_release_log = logs.join("astroburst.second-instance.log");
+        std::fs::write(&older_release_log, "a second window of 0.9.7\n").unwrap();
+
+        let read = |path: &Path| std::fs::read_to_string(path).ok();
+        let names = [&first, &crashed_log, &closed_log, &open_log, &older_release_log];
+        assert!(names.iter().enumerate().all(|(i, a)| names[i + 1..].iter().all(|b| a != b)), "two windows share a log: {names:?}");
+        assert!(names.iter().all(|path| path.starts_with(&logs)), "{names:?}");
+        assert_eq!(read(&crashed_log).as_deref(), Some("second window, crashed\n"), "a later second window replaced the log of the crash");
+
+        session_log_of(&logs, true, open).unwrap();
+        assert!(crashed_log.exists(), "the log named by the crash marker was removed before the notice read it");
+        assert!(open_log.exists(), "the log of a second window that is still open was removed");
+        assert!(!closed_log.exists() && !older_release_log.exists(), "the logs of closed second windows pile up");
+        let report = take_crash_report(&logs).expect("the next first window found no crash report");
+        assert_eq!(report.log_file.as_ref(), Some(&crashed_log));
+        assert_eq!(report.log_tail, vec!["second window, crashed".to_owned()], "the crash notice shows the log of another window");
+
+        session_log_of(&logs, true, open).unwrap();
+        assert!(!crashed_log.exists(), "the log of a reported crash stays after the notice was shown");
+        assert!(open_log.exists());
     }
 
     #[test]

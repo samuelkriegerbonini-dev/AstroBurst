@@ -176,7 +176,7 @@ mod tests {
     ];
 
     #[test]
-    #[ignore]
+    #[ignore = "reads the i2d files at C:/astrokit/exampleFits/sample-data/heavyTest (not in git)"]
     fn real_data_exposure_reads_xposure_from_jwst_sci() {
         for (path, expected) in REAL_DATA_EXPOSURES {
             if !std::path::Path::new(path).exists() {

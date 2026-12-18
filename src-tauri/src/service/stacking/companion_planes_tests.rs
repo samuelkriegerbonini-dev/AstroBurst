@@ -8,7 +8,7 @@ use super::{drizzle_json, save_drizzle, save_stack, stack_json};
 use crate::core::compose::drizzle_rgb::{drizzle_rgb_with, process_drizzle_rgb, DrizzleRgbChannels};
 use crate::core::imaging::stats::compute_image_stats;
 use crate::core::stacking::calibration::{drizzle_from_paths, stack_from_paths};
-use crate::core::stacking::companions::{W_DQ_TABLE_UNKNOWN, W_ERROR_ASSUMED};
+use crate::core::stacking::companions::{W_DQ_TABLE_UNKNOWN, W_ERROR_ASSUMED, W_WHT_ASSUMED};
 use crate::core::stacking::drizzle::drizzle_stack;
 use crate::core::stacking::memory::{drizzle_memory_check, stack_memory_check, MemoryInfo};
 use crate::core::stacking::planes::{W_NO_ERROR_PLANE_COMBINE, W_NO_ERROR_PLANE_MIXED, W_WEIGHT_PLANES_UNUSED_MIXED};
@@ -147,6 +147,7 @@ struct FrameOptions<'a> {
     scaled: Option<(usize, f32)>,
     err_blank: Option<(usize, usize, usize)>,
     weight_extname: Option<&'a str>,
+    drizzle_weight: bool,
 }
 
 fn write_frames(dir: &tempfile::TempDir, case: &Value, companions: Companions) -> Vec<String> {
@@ -197,11 +198,15 @@ fn write_frames_with(
                             sci[[y, x]] = value as f32;
                         }
                     }
-                    let hdus = [
+                    let wht = Array2::<f32>::from_elem((n, n), 400.0);
+                    let mut hdus = vec![
                         ImageHdu { data: HduData::F32(&sci), header: Some(&science), extname: "SCI", extver: 1 },
                         ImageHdu { data: HduData::F32(&err), header: Some(&error), extname: "ERR", extver: 1 },
                         ImageHdu { data: HduData::U32(&dq), header: None, extname: "DQ", extver: 1 },
                     ];
+                    if options.drizzle_weight {
+                        hdus.push(ImageHdu { data: HduData::F32(&wht), header: None, extname: "WHT", extver: 1 });
+                    }
                     write_mef_images(&path, Some(&primary), &hdus).unwrap();
                 }
                 Companions::InverseVariance => {
@@ -213,10 +218,14 @@ fn write_frames_with(
                         sci[[y, x]] = value.expect("a zero weight pixel carries a value") as f32;
                         ivar[[y, x]] = 0.0;
                     }
-                    let hdus = [
+                    let wht = Array2::<f32>::from_elem((n, n), 400.0);
+                    let mut hdus = vec![
                         ImageHdu { data: HduData::F32(&sci), header: Some(&science), extname: "SCI", extver: 1 },
                         ImageHdu { data: HduData::F32(&ivar), header: None, extname: options.weight_extname.unwrap_or("IVAR"), extver: 1 },
                     ];
+                    if options.drizzle_weight {
+                        hdus.push(ImageHdu { data: HduData::F32(&wht), header: None, extname: "WHT", extver: 1 });
+                    }
                     write_mef_images(&path, Some(&primary), &hdus).unwrap();
                 }
             }
@@ -1212,6 +1221,45 @@ fn a_weight_plane_taken_as_an_inverse_variance_by_assumption_is_reported() {
     );
 }
 
+#[test]
+fn a_wht_plane_that_says_nothing_of_its_meaning_is_used_as_a_relative_weight_and_the_result_says_so() {
+    const UNIFORM_WHT: f32 = 400.0;
+    let assumed = |total: usize| {
+        let list = (1..=total).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
+        W_WHT_ASSUMED.replace("{list}", &list).replace("{total}", &total.to_string())
+    };
+    let config = mean_config(false, false);
+    let stack_case = case("stack", "err_and_dq");
+    let n = side(stack_case);
+    let total = frame_planes(stack_case, "sci").len();
+    let plain = stacked_with(stack_case, &FrameOptions::default(), |_| Companions::ErrAndDq, &config);
+    assert!(!plain.result.warnings.contains(&assumed(total)), "frames without WHT warned {:?}", plain.result.warnings);
+    let options = FrameOptions { drizzle_weight: true, ..FrameOptions::default() };
+    let run = stacked_with(stack_case, &options, |_| Companions::ErrAndDq, &config);
+    assert_exact_planes(&run.result.image, &plane(&stack_case["expected"]["image"], n), "the stack of frames with an equal WHT everywhere");
+    let hdus = written(&run.fits);
+    assert_exact_planes(
+        &extension(&hdus, "ERR", &run.fits).data,
+        &plane(&stack_case["expected"]["err"], n),
+        "ERR of the stack of frames with an equal WHT everywhere",
+    );
+    assert_exact_planes(
+        &extension(&hdus, "WHT", &run.fits).data,
+        &plane(&stack_case["expected"]["wht"], n).mapv(|frames| frames * UNIFORM_WHT),
+        "WHT = sum of the WHT of the frames that entered each pixel",
+    );
+    let planes = run.result.planes.as_ref().expect("the frames carry error planes");
+    assert_eq!((planes.error_frames, planes.weight_frames, planes.weight_kind.name()), (total, total, "relative"));
+    assert!(run.result.warnings.contains(&assumed(total)), "a stack of frames with WHT planes warned {:?}", run.result.warnings);
+    let drizzle_case = case("drizzle", "err_and_dq");
+    let run = drizzled_with(drizzle_case, &options, Companions::ErrAndDq, drizzle_config(drizzle_case));
+    assert!(
+        run.result.warnings.contains(&assumed(run.paths.len())),
+        "a drizzle of frames with WHT planes warned {:?}",
+        run.result.warnings
+    );
+}
+
 fn moment_fwhm(image: &Array2<f32>, centre: (f64, f64), half: i64) -> f64 {
     let (cx, cy) = (centre.0.round() as i64, centre.1.round() as i64);
     let pixels: Vec<(f64, f64, f64)> = (cy - half..=cy + half)
@@ -1515,3 +1563,6 @@ fn drizzle_rgb_of_frames_without_companion_planes_writes_the_colour_cube_only() 
     assert_eq!(with_data, vec![0], "an RGB drizzle of frames with no companion planes writes the colour cube only");
     assert_eq!(result.companion_planes, None);
 }
+
+#[path = "wht_planes_tests.rs"]
+mod wht_planes;

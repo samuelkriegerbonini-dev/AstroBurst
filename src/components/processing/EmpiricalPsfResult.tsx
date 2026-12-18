@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef } from "react";
 import { WarningList } from "../ui";
 import { paintKernel, profilePoints, starStatusLabel } from "../../utils/psfProfile";
+import { DEFAULT_ROW_ORDER, rasterFlip, type RowOrder } from "../../utils/pixelMapping";
 import type { EmpiricalPsfReport } from "../../shared/types/processing";
 
 const PLOT_WIDTH = 240;
@@ -8,13 +9,14 @@ const PLOT_HEIGHT = 90;
 
 interface EmpiricalPsfResultProps {
   report: EmpiricalPsfReport;
+  rowOrder?: RowOrder;
 }
 
 function fixed(value: number | null, digits: number): string {
   return value === null ? "n/a" : value.toFixed(digits);
 }
 
-function EmpiricalPsfResult({ report }: EmpiricalPsfResultProps) {
+function EmpiricalPsfResult({ report, rowOrder = DEFAULT_ROW_ORDER }: EmpiricalPsfResultProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -36,7 +38,7 @@ function EmpiricalPsfResult({ report }: EmpiricalPsfResultProps) {
         <canvas
           ref={canvasRef}
           className="rounded border border-zinc-700 flex-shrink-0"
-          style={{ width: 100, height: 100, imageRendering: "pixelated" }}
+          style={{ width: 100, height: 100, imageRendering: "pixelated", transform: rasterFlip(rowOrder) }}
         />
         <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
           <div className="text-zinc-500">FWHM</div>

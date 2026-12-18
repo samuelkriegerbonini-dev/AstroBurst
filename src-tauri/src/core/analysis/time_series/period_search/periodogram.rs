@@ -122,7 +122,7 @@ impl WeightedSeries<'_> {
     }
 }
 
-fn check_lengths(time: &[f64], value: &[f64], err: Option<&[f64]>) -> Result<()> {
+pub(super) fn check_lengths(time: &[f64], value: &[f64], err: Option<&[f64]>) -> Result<()> {
     if time.len() != value.len() {
         bail!("time has {} values and value has {}: they must have the same length", time.len(), value.len());
     }
@@ -134,21 +134,21 @@ fn check_lengths(time: &[f64], value: &[f64], err: Option<&[f64]>) -> Result<()>
     Ok(())
 }
 
-fn check_point_count(points: usize) -> Result<()> {
+pub(super) fn check_point_count(points: usize) -> Result<()> {
     if points < MIN_PERIODOGRAM_POINTS {
         bail!("a period search needs at least {MIN_PERIODOGRAM_POINTS} points with a finite time and value, got {points}");
     }
     Ok(())
 }
 
-fn check_values_vary(value: &[f64]) -> Result<()> {
+pub(super) fn check_values_vary(value: &[f64]) -> Result<()> {
     if value.iter().all(|v| *v == value[0]) {
         bail!(CONSTANT_VALUES);
     }
     Ok(())
 }
 
-fn is_usable_error(err: f64) -> bool {
+pub(super) fn is_usable_error(err: f64) -> bool {
     err.is_finite() && err > 0.0
 }
 

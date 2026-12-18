@@ -2445,7 +2445,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "timing bench: cargo test --release --lib linefit_timing_201 -- --ignored --nocapture"]
     fn linefit_timing_201_channel_window_release() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("timing.fits");

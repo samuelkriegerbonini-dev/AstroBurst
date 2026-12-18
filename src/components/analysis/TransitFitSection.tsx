@@ -13,6 +13,7 @@ import type { LightCurveModel } from "../../utils/lightCurveViewModel";
 import { measurementLog } from "../../utils/measurementLog";
 import { saveCsvDialog } from "../../utils/spectrumExport";
 import {
+  enlargedErrorsLine,
   timeAveragingRows,
   transitFitCsvText,
   transitFitEntry,
@@ -22,11 +23,15 @@ import {
   type TransitResultRow,
 } from "../../utils/transitFitReport";
 import {
+  offeredTrendOptions,
+  selectedTrendOptions,
   setupWithPeriod,
   setupWithStart,
+  setupWithTrend,
   transitDraftLabel,
   transitDraftNames,
   transitFitInput,
+  transitFitInputsChanged,
   transitFitRequest,
   transitFitSignature,
   transitStartFromQuickLook,
@@ -69,13 +74,19 @@ const NO_WINDOW_TITLE = "Set a transit window in the quick look first";
 const NO_PERIOD_TITLE = "Type the period first (the window must be shorter than half of it)";
 const TIME_AXIS_REASON = "A transit fit needs a time axis.";
 const STALE_FIT = "The curve or its kept points changed since this fit; fit again.";
+const STALE_INPUTS = "The inputs of the fit changed since this fit; fit again.";
 const DATA_COLOR = "#fbbf24";
 const MODEL_COLOR = "#67e8f9";
 const CARD_CLASS = "bg-zinc-900/80 rounded px-2 py-1.5";
 const CAPTION_CLASS = "text-[9px] text-zinc-600";
 const TABLE_CLASS = "w-full text-[9px] font-mono";
 const TIME_AVERAGING_CAPTION =
-  "Residuals binned by 1, 2, 4, ... points. White noise falls as 1 / sqrt(points); a ratio well above 1 at long bins is correlated noise that the errors of the fit do not include.";
+  "Residuals binned by 1, 2, 4, ... points. White noise falls as 1 / sqrt(points); a ratio above 1 at long bins is correlated noise, and the largest ratio (beta) multiplies the errors of the fit.";
+const TRENDS_TITLE = "Trend terms in the baseline (linear, fitted with the transit)";
+const TRENDS_CAPTION = "Each ticked term adds one coefficient times the term, centred on its mean, to the baseline. Compare the BIC with and without it.";
+const DETRENDED_CAPTION =
+  "The trend terms have no value between the points, so the data and the model are both divided by the fitted baseline, trend terms included.";
+const BIC_CAPTION = "lower is better between fits of the same points";
 const LOG_TITLE = "Add the fitted values, their errors and the notes of the fit to the measurement log";
 
 function messageOf(e: unknown): string {
@@ -137,7 +148,15 @@ function TransitFitSection({ group, model, csvName }: TransitFitSectionProps) {
   const fitCsv = (result: TransitFitResult, request: TransitFitRequest): string =>
     transitFitCsvText(
       result,
-      { time: request.time, flux: request.flux, err: request.err, pointIndex: [] },
+      {
+        time: request.time,
+        flux: request.flux,
+        err: request.err,
+        pointIndex: [],
+        ...(request.trends === undefined
+          ? {}
+          : { trendOptions: request.trends.map(({ name, values }) => ({ name, label: name, unit: "", values, problem: null })) }),
+      },
       { fileName: csvFileName(doc.source), series: doc.label, timeName: docTimeLabel(doc, 0), timeScale: doc.timeScale, fluxUnit, exportedUtc: new Date().toISOString() },
     );
 
@@ -155,6 +174,8 @@ function TransitFitSection({ group, model, csvName }: TransitFitSectionProps) {
 
   const fitResults = (result: TransitFitResult, request: TransitFitRequest) => {
     const rows = transitResultRows(result, model.offset, model.xLabel, fluxUnit);
+    const enlarged = enlargedErrorsLine(result);
+    const depthRow = rows.find((row) => row.key === "depth");
     const copyText = () => {
       setError(null);
       return fitCsv(result, request);
@@ -164,10 +185,15 @@ function TransitFitSection({ group, model, csvName }: TransitFitSectionProps) {
         <div className="grid grid-cols-2 gap-1.5 text-[10px]">
           <div className={CARD_CLASS} data-card="fit-depth">
             <div className="text-zinc-500">{result.kind === "eclipse" ? "Eclipse depth" : "(Rp/Rs)^2"}</div>
-            <div className="text-amber-300 font-mono">{withUnit(rows.find((row) => row.key === "depth"))}</div>
+            <div className="text-amber-300 font-mono">{withUnit(depthRow)}</div>
             <div className={LABEL_CLASS}>least squares, 1 sigma from the covariance</div>
             {result.error_scale !== 1 && (
               <div className={LABEL_CLASS}>{`errors multiplied by ${formatSignificant(result.error_scale, 3)}`}</div>
+            )}
+            {enlarged !== null && depthRow?.formal !== undefined && (
+              <div className={LABEL_CLASS}>
+                {`enlarged by beta = ${formatSignificant(result.beta_error_factor ?? 1, 3)}; formal error ${depthRow.formal}`}
+              </div>
             )}
           </div>
           <div className={CARD_CLASS} data-card="fit-scatter">
@@ -191,7 +217,19 @@ function TransitFitSection({ group, model, csvName }: TransitFitSectionProps) {
             <div className="text-zinc-300 font-mono">{formatSignificant(result.time_averaging.beta, 3)}</div>
             <div className={LABEL_CLASS}>largest binned rms over the white-noise expectation; 1 is white noise</div>
           </div>
+          {result.bic !== undefined && (
+            <div className={`${CARD_CLASS} col-span-2`} data-card="fit-bic">
+              <div className="text-zinc-500">BIC</div>
+              <div className="text-zinc-300 font-mono">{optionalSignificant(result.bic, 6)}</div>
+              <div className={LABEL_CLASS}>{`${result.bic_basis ?? ""}; ${BIC_CAPTION}`}</div>
+            </div>
+          )}
         </div>
+        {enlarged !== null && (
+          <div className={NOTICE_CLASS} data-fit-enlarged>
+            {enlarged}
+          </div>
+        )}
         <table className={TABLE_CLASS} data-fit-results>
           <thead className="bg-zinc-900 text-zinc-500">
             <tr>
@@ -199,6 +237,7 @@ function TransitFitSection({ group, model, csvName }: TransitFitSectionProps) {
               <th className={CELL_CLASS}>value</th>
               <th className={LABEL_CELL_CLASS}>unit</th>
               <th className={LABEL_CELL_CLASS}>fit</th>
+              {enlarged !== null && <th className={CELL_CLASS}>formal err</th>}
             </tr>
           </thead>
           <tbody className="text-zinc-300">
@@ -208,6 +247,7 @@ function TransitFitSection({ group, model, csvName }: TransitFitSectionProps) {
                 <td className={CELL_CLASS}>{row.value}</td>
                 <td className={LABEL_CELL_CLASS}>{row.unit}</td>
                 <td className={LABEL_CELL_CLASS}>{row.fit}</td>
+                {enlarged !== null && <td className={CELL_CLASS}>{row.formal ?? ""}</td>}
               </tr>
             ))}
           </tbody>
@@ -270,6 +310,17 @@ function TransitFitSection({ group, model, csvName }: TransitFitSectionProps) {
   const startTitle = start !== null ? START_TITLE : view.window === null ? NO_WINDOW_TITLE : NO_PERIOD_TITLE;
   const fold = setup.period.trim() === "" ? view.fold : null;
   const fitReason = model.doc.timeScale === "index" ? TIME_AXIS_REASON : built.error;
+  const trendOptions = offeredTrendOptions(input, setup);
+  const tickedTrendLabels = selectedTrendOptions(input, setup).map((option) => option.label);
+  const detrended = (record.result?.trends?.length ?? 0) > 0;
+  const staleText =
+    record.request === null
+      ? null
+      : record.signature !== signature
+        ? STALE_FIT
+        : transitFitInputsChanged(record.request, built)
+          ? STALE_INPUTS
+          : null;
 
   const runFit = () => {
     const request = fitReason === null ? built.request : null;
@@ -297,7 +348,7 @@ function TransitFitSection({ group, model, csvName }: TransitFitSectionProps) {
       <summary className="cursor-pointer select-none text-[10px] text-zinc-400">Transit fit</summary>
       <div className="space-y-2 pt-1.5">
         <div className={LABEL_CLASS} data-fit-label>
-          {`Fit: ${transitFitLabel(setup.kind)}`}
+          {`Fit: ${transitFitLabel(setup.kind, tickedTrendLabels)}`}
         </div>
         <div className={LABEL_CLASS}>The quick-look depth above stays the first look. The period is typed and never fitted.</div>
         <div className="grid grid-cols-4 gap-1.5 items-end">
@@ -395,6 +446,23 @@ function TransitFitSection({ group, model, csvName }: TransitFitSectionProps) {
           </tbody>
         </table>
         <div className="text-[9px] text-zinc-600">{captionOf(setup.kind, model.xLabel)}</div>
+        {trendOptions.length > 0 && (
+          <div className="space-y-1" data-fit-trends>
+            <div className={LABEL_CLASS}>{TRENDS_TITLE}</div>
+            <div className="flex flex-wrap gap-x-3 gap-y-1">
+              {trendOptions.map((option) => (
+                <Toggle
+                  key={option.name}
+                  label={option.label}
+                  checked={setup.trends.includes(option.name)}
+                  accent="teal"
+                  onChange={(checked) => storeSetup(setupWithTrend(setup, option.name, checked))}
+                />
+              ))}
+            </div>
+            <div className={CAPTION_CLASS}>{TRENDS_CAPTION}</div>
+          </div>
+        )}
         <div className="flex flex-wrap gap-1.5">
           <button
             type="button"
@@ -430,9 +498,9 @@ function TransitFitSection({ group, model, csvName }: TransitFitSectionProps) {
         <ErrorAlert message={error} />
         {record.result !== null && record.request !== null && (
           <>
-            {record.signature !== signature && (
+            {staleText !== null && (
               <div className={NOTICE_CLASS} data-stale-fit>
-                {STALE_FIT}
+                {staleText}
               </div>
             )}
             {record.result.warnings.map((warning, k) => (
@@ -444,11 +512,18 @@ function TransitFitSection({ group, model, csvName }: TransitFitSectionProps) {
               <>
                 <ProfilePlot
                   series={[
-                    { x: series.time, y: series.flux, yErr: series.fluxErr ?? undefined, color: DATA_COLOR, label: "data / baseline", mode: "points" },
+                    {
+                      x: series.time,
+                      y: series.flux,
+                      yErr: series.fluxErr ?? undefined,
+                      color: DATA_COLOR,
+                      label: detrended ? "data / baseline, detrended" : "data / baseline",
+                      mode: "points",
+                    },
                     { x: series.curveTime, y: series.curveFlux, color: MODEL_COLOR, label: "model", mode: "line" },
                   ]}
                   xLabel={model.xLabel}
-                  yLabel="flux / fitted baseline"
+                  yLabel={detrended ? "flux / fitted baseline, trend terms included" : "flux / fitted baseline"}
                   height={TRANSIT_FIT_PLOT_HEIGHT_PX}
                   toolbar
                   logToggle={false}
@@ -456,6 +531,11 @@ function TransitFitSection({ group, model, csvName }: TransitFitSectionProps) {
                   xTickFormat={jdOffsetLabel}
                   csvName={`${csvName}_transit_fit`}
                 />
+                {detrended && (
+                  <div className={CAPTION_CLASS} data-fit-detrended>
+                    {DETRENDED_CAPTION}
+                  </div>
+                )}
                 <ProfilePlot
                   series={[{ x: series.time, y: series.residualPpm, color: DATA_COLOR, label: "residual", mode: "points" }]}
                   xLabel={model.xLabel}

@@ -16,6 +16,7 @@ import { useRegionDoc } from "../../hooks/useRegionStore";
 import { useRegionKey } from "../../hooks/useRegionKey";
 import { useRenderContext, useSelectedRowOrder } from "../../context/PreviewContext";
 import { rasterFlip } from "../../utils/pixelMapping";
+import { useRasterFlip } from "../../hooks/useRasterFlip";
 import { useCompositeStf } from "../../context/CompositeContext";
 import { chainHoldsOutput } from "../../utils/processingChain";
 import { COMPOSITE_RUN_KEY, compositeChainHolds } from "../../utils/compositeChain";
@@ -379,6 +380,7 @@ export default function BackgroundPanel({
   const views: ResultView[] = canCompare ? ["corrected", "model", "compare"] : ["corrected", "model"];
   const shownView: ResultView = view === "compare" && !canCompare ? "corrected" : view;
   const showModel = shownView === "model";
+  const shownImageFlip = useRasterFlip(previewTransform, showModel ? result?.modelUrl : result?.correctedUrl);
   const resultItems = result?.composite
     ? [
         { label: "Samples", value: channelTriple(result.res.sample_count, formatCount) },
@@ -634,7 +636,7 @@ export default function BackgroundPanel({
                 <CompareView originalUrl={result.inputUrl} resultUrl={result.correctedUrl} originalLabel={result.inputLabel} resultLabel={resultLabel} accent="emerald" />
               ) : (
                 <div className="relative w-full aspect-square rounded-lg overflow-hidden bg-zinc-900 border border-zinc-700/50">
-                  <img src={showModel ? result.modelUrl : result.correctedUrl} alt={showModel ? modelLabel : "Corrected"} className="absolute inset-0 w-full h-full object-contain" draggable={false} style={{ transform: previewTransform }} />
+                  <img src={showModel ? result.modelUrl : result.correctedUrl} alt={showModel ? modelLabel : "Corrected"} className="absolute inset-0 w-full h-full object-contain" draggable={false} style={{ transform: shownImageFlip.transform }} onError={shownImageFlip.onError} />
                   {canOverlay && showSamples && splineSamples && overlayDims && (
                     <svg viewBox={`0 0 ${overlayDims[0]} ${overlayDims[1]}`} preserveAspectRatio="xMidYMid meet" className="absolute inset-0 w-full h-full pointer-events-none" style={{ transform: previewTransform }}>
                       {splineSamples.map((s, i) => (

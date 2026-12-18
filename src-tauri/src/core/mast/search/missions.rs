@@ -9,9 +9,11 @@ use crate::core::mast::types::{
 pub const CHECKED_ON: &str = "2026-11-25";
 pub const ROMAN_OPENED_ON: &str = "2026-12-08";
 pub const ROMAN_VERIFIED_ON: &str = "2026-12-09";
+pub const ROMAN_CGI_VERIFIED_ON: &str = "2026-12-18";
 pub const PROG_OBS_COLUMN: &str = "_prog_obs";
 pub const SEP_COLUMN: &str = "_sep_arcmin";
 pub const CATEGORY_COLUMN: &str = "_category";
+pub const DATE_COLUMN: &str = "_date_obs";
 pub const JWST_FILTER_WILDCARD_OK: bool = true;
 pub const JWST_DATE_SORT_OK: bool = false;
 pub const HST_DATASET_CONDITION_OK: bool = true;
@@ -67,6 +69,7 @@ fn shared_label(name: &str) -> Option<&'static str> {
         PROG_OBS_COLUMN => "Prog.Obs",
         CATEGORY_COLUMN => "Category",
         "s_region" => "Footprint",
+        DATE_COLUMN => "Date obs (UTC)",
         _ => return None,
     };
     Some(label)
@@ -138,6 +141,32 @@ fn roman_label(name: &str) -> Option<&'static str> {
     Some(label)
 }
 
+fn roman_cgi_label(name: &str) -> Option<&'static str> {
+    let label = match name {
+        "fileSetName" => "Dataset",
+        "productLevel" => "Levels",
+        "instrument_name" => "Instr",
+        "cfamname" => "Filter",
+        "fpamname" => "Focal plane mask",
+        "lsamname" => "Lyot stop",
+        "spamname" => "Shaped pupil",
+        "fsamname" => "Field stop",
+        "dpamname" => "Detector pupil",
+        "optical_element" => "Optical elements",
+        "vistype" => "Visit type",
+        "program" => "Program",
+        "campaign" => "Campaign",
+        "visit_start_time_mjd" => "Visit start (MJD)",
+        "ra_ref" => "RA",
+        "dec_ref" => "Dec",
+        "psfref" => "PSF reference",
+        "satspots" => "Satellite spots",
+        "ishowfsc" => "HOWFSC",
+        _ => return None,
+    };
+    Some(label)
+}
+
 fn other_label(mission: MastMissionId, name: &str) -> Option<&'static str> {
     let label = match (mission, name) {
         (MastMissionId::Iue, "iue_data_id") => "Dataset",
@@ -157,7 +186,6 @@ fn other_label(mission: MastMissionId, name: &str) -> Option<&'static str> {
         (MastMissionId::Ullyses, "instrument") => "Instr",
         (MastMissionId::Ullyses, "grating") => "Grating",
         (MastMissionId::Ullyses, "filter") => "Filter",
-        (MastMissionId::RomanCgi, "fileSetName") => "Dataset",
         _ => return None,
     };
     Some(label)
@@ -168,6 +196,7 @@ fn column_label(mission: MastMissionId, name: &str) -> Option<&'static str> {
         MastMissionId::Jwst => jwst_label(name),
         MastMissionId::Hst => hst_label(name),
         MastMissionId::Roman => roman_label(name),
+        MastMissionId::RomanCgi => roman_cgi_label(name),
         _ => other_label(mission, name),
     };
     specific.or_else(|| shared_label(name))
@@ -183,15 +212,17 @@ fn is_date_column(name: &str) -> bool {
             | "sci_stop_time"
             | "sci_release_date"
             | "iue_obs_start_time"
+            | DATE_COLUMN
     )
 }
 
 fn kind_hint(name: &str) -> ColumnKind {
     match name {
         _ if is_date_column(name) => ColumnKind::Datetime,
-        "program" | "observtn" | "observation" | "sci_pep_id" | "target_id" => ColumnKind::Int,
+        "program" | "observtn" | "observation" | "sci_pep_id" | "target_id" | "campaign" => ColumnKind::Int,
         "effexptm" | "sci_actual_duration" | "exposure_time" | "iue_com_exp_time" | "ang_sep" | SEP_COLUMN | "targ_ra"
-        | "targ_dec" | "sci_ra" | "sci_dec" | "ra" | "dec" | "z" | "distance" | "log_Mstar" | "log_SFR" => ColumnKind::Float,
+        | "targ_dec" | "sci_ra" | "sci_dec" | "ra" | "dec" | "ra_ref" | "dec_ref" | "visit_start_time_mjd" | "z" | "distance" | "log_Mstar"
+        | "log_SFR" => ColumnKind::Float,
         _ => ColumnKind::Text,
     }
 }
@@ -219,7 +250,7 @@ fn kind_from_type(name: &str, info_type: Option<&str>) -> ColumnKind {
 fn unit(mission: MastMissionId, name: &str) -> Option<&'static str> {
     match name {
         "effexptm" | "sci_actual_duration" | "exposure_time" | "iue_com_exp_time" => Some("s"),
-        "targ_ra" | "targ_dec" | "sci_ra" | "sci_dec" | "ra" | "dec" => Some("deg"),
+        "targ_ra" | "targ_dec" | "sci_ra" | "sci_dec" | "ra" | "dec" | "ra_ref" | "dec_ref" => Some("deg"),
         SEP_COLUMN if mission == MastMissionId::Hst => Some("arcmin"),
         _ => None,
     }
@@ -240,12 +271,13 @@ pub fn has_synthetic(mission: MastMissionId, name: &str) -> bool {
         PROG_OBS_COLUMN => matches!(mission, MastMissionId::Jwst | MastMissionId::Hst | MastMissionId::Roman),
         SEP_COLUMN => matches!(mission, MastMissionId::Jwst | MastMissionId::Hst),
         CATEGORY_COLUMN => matches!(mission, MastMissionId::Jwst | MastMissionId::Hst | MastMissionId::Iue),
+        DATE_COLUMN => mission == MastMissionId::RomanCgi,
         _ => false,
     }
 }
 
 pub fn synthetic_columns(mission: MastMissionId) -> Vec<MastColumn> {
-    [PROG_OBS_COLUMN, SEP_COLUMN, CATEGORY_COLUMN]
+    [PROG_OBS_COLUMN, SEP_COLUMN, CATEGORY_COLUMN, DATE_COLUMN]
         .into_iter()
         .filter(|name| has_synthetic(mission, name))
         .map(|name| column(mission, name, None, false))
@@ -294,7 +326,8 @@ fn default_column_names(mission: MastMissionId) -> &'static [&'static str] {
         MastMissionId::Iue => &["iue_data_id", "iue_target_name", CATEGORY_COLUMN, "iue_disp", "iue_aper", "iue_obs_start_time", "iue_com_exp_time"],
         MastMissionId::Classy => &["Target", "z", "distance", "log_Mstar", "log_SFR"],
         MastMissionId::Ullyses => &["target_name_ullyses", "target_classification", "spectral_type", "instrument", "grating", "filter"],
-        MastMissionId::RomanCgi | MastMissionId::RomanSpectra | MastMissionId::Tess | MastMissionId::MultiMission => &[],
+        MastMissionId::RomanCgi => &["fileSetName", "productLevel", "cfamname", "fpamname", "lsamname", "vistype", "program", "campaign", DATE_COLUMN],
+        MastMissionId::RomanSpectra | MastMissionId::Tess | MastMissionId::MultiMission => &[],
     }
 }
 
@@ -328,11 +361,14 @@ fn quick_filters(mission: MastMissionId) -> Vec<MastQuickFilter> {
             quick(QuickFilterId::Date, "Date", "exposure_start_time", None),
             quick(QuickFilterId::Public, "Public only", "access", None),
         ],
+        MastMissionId::RomanCgi => vec![
+            quick(QuickFilterId::Level, "Level", LEVEL_COLUMN, Some(&["combined", "all"])),
+            quick(QuickFilterId::Filter, "Filter", "cfamname", None),
+            quick(QuickFilterId::Date, "Date", "visit_start_time_mjd", None),
+        ],
         _ => Vec::new(),
     }
 }
-
-const UNSUPPORTED_CGI_NOTE: &str = "coronagraphy is not processed by the app";
 
 fn not_deployed_note(checked_on: &str) -> String {
     format!("MAST does not publish this mission today (checked {checked_on})")
@@ -363,7 +399,11 @@ fn static_entry(id: MastMissionId) -> (MastAvailability, (bool, bool, bool), Opt
             (true, false, CLASSY_PRODUCTS_OK),
             Some(format!("rows are targets; products are HLSP spectra; no image endpoints at MAST (checked {CHECKED_ON})")),
         ),
-        MastMissionId::RomanCgi => (MastAvailability::Unsupported, (false, false, false), Some(UNSUPPORTED_CGI_NOTE.to_owned())),
+        MastMissionId::RomanCgi => (
+            MastAvailability::Open,
+            (true, false, true),
+            Some(format!("products open as plain FITS images, without coronagraphic processing (checked {ROMAN_CGI_VERIFIED_ON})")),
+        ),
         MastMissionId::RomanSpectra | MastMissionId::Tess | MastMissionId::MultiMission => {
             (MastAvailability::NotDeployed, (false, false, false), Some(not_deployed_note(CHECKED_ON)))
         }
@@ -379,9 +419,13 @@ pub fn quicklook_paints_no_data_white(id: MastMissionId) -> bool {
 }
 
 fn downloads_note(id: MastMissionId) -> Option<String> {
-    (id == MastMissionId::Roman).then(|| {
-        format!("MAST hands the file over from the Roman storage bucket (verified live on {ROMAN_VERIFIED_ON})")
-    })
+    match id {
+        MastMissionId::Roman => Some(format!("MAST hands the file over from the Roman storage bucket (verified live on {ROMAN_VERIFIED_ON})")),
+        MastMissionId::RomanCgi => Some(format!(
+            "MAST hands the file over from the Roman storage bucket (verified live on {ROMAN_CGI_VERIFIED_ON}); it refused level 3 files to anonymous users that day"
+        )),
+        _ => None,
+    }
 }
 
 pub fn mission(id: MastMissionId) -> MastMission {
@@ -471,7 +515,7 @@ mod tests {
             (MastMissionId::Iue, "IUE", MastAvailability::Open, (true, false, IUE_PRODUCTS_OK)),
             (MastMissionId::Classy, "CLASSY", MastAvailability::Open, (true, false, CLASSY_PRODUCTS_OK)),
             (MastMissionId::Ullyses, "ULLYSES", MastAvailability::Open, (true, false, ULLYSES_PRODUCTS_OK)),
-            (MastMissionId::RomanCgi, "Roman CGI", MastAvailability::Unsupported, (false, false, false)),
+            (MastMissionId::RomanCgi, "Roman CGI", MastAvailability::Open, (true, false, true)),
             (MastMissionId::RomanSpectra, "Roman Spectra", MastAvailability::NotDeployed, (false, false, false)),
             (MastMissionId::Tess, "TESS", MastAvailability::NotDeployed, (false, false, false)),
             (MastMissionId::MultiMission, "All missions", MastAvailability::NotDeployed, (false, false, false)),
@@ -519,7 +563,7 @@ mod tests {
         );
         let roman_columns: Vec<&str> = all[2].quick_filters.iter().map(|f| f.column.as_str()).collect();
         assert_eq!(roman_columns, vec!["instrument_name", "optical_element", "exposure_start_time", "access"]);
-        for m in &all[3..] {
+        for m in all[3..].iter().filter(|m| m.id != MastMissionId::RomanCgi) {
             assert!(m.quick_filters.is_empty(), "{}", m.label);
         }
         let jwst_cols: Vec<&str> = jwst.default_columns.iter().map(|c| c.name.as_str()).collect();
@@ -563,7 +607,10 @@ mod tests {
         for m in &all[4..] {
             assert!(m.default_columns.iter().all(|c| c.name != CATEGORY_COLUMN), "{}", m.label);
         }
-        assert_eq!(all[6].note.as_deref(), Some("coronagraphy is not processed by the app"));
+        assert_eq!(
+            all[6].note.as_deref(),
+            Some("products open as plain FITS images, without coronagraphic processing (checked 2026-12-18)")
+        );
         for m in &all[7..] {
             assert_eq!(m.note.as_deref(), Some("MAST does not publish this mission today (checked 2026-11-25)"));
         }
@@ -618,10 +665,11 @@ mod tests {
         assert_eq!(caps(&jwst), (false, false, false));
         assert!(!jwst.views.gallery && !jwst.views.table);
         assert_eq!(jwst.note.as_deref(), Some("MAST does not publish this mission today (checked 2026-11-02)"));
-        for answered in [MastAvailability::Open, MastAvailability::Token, MastAvailability::NotDeployed] {
-            let cgi = merge_probe(mission(MastMissionId::RomanCgi), answered, "2026-12-08");
-            assert_eq!(cgi, mission(MastMissionId::RomanCgi), "{answered:?}");
-        }
+        let cgi = merge_probe(mission(MastMissionId::RomanCgi), MastAvailability::Open, "2026-12-19");
+        assert_eq!((cgi.availability, caps(&cgi), cgi.checked_on.as_str()), (MastAvailability::Open, (true, false, true), "2026-12-19"));
+        assert_eq!(cgi.note, mission(MastMissionId::RomanCgi).note);
+        let gone = merge_probe(mission(MastMissionId::RomanCgi), MastAvailability::NotDeployed, "2026-12-19");
+        assert_eq!((gone.availability, caps(&gone)), (MastAvailability::NotDeployed, (false, false, false)));
     }
 
     #[test]
@@ -645,7 +693,7 @@ mod tests {
     }
 
     #[test]
-    fn roman_is_open_without_a_token_and_roman_cgi_is_unsupported() {
+    fn roman_and_roman_cgi_are_open_without_a_token_and_cgi_has_no_previews() {
         let roman = mission(MastMissionId::Roman);
         assert_eq!(roman.availability, MastAvailability::Open);
         assert_eq!(
@@ -653,14 +701,14 @@ mod tests {
             (true, true, true, true)
         );
         let cgi = mission(MastMissionId::RomanCgi);
-        assert_eq!(cgi.availability, MastAvailability::Unsupported);
+        assert_eq!(cgi.availability, MastAvailability::Open);
         assert_eq!(
             (cgi.capabilities.search, cgi.capabilities.images, cgi.capabilities.products, cgi.capabilities.downloads),
-            (false, false, false, false)
+            (true, false, true, true)
         );
-        assert!(!cgi.views.gallery && !cgi.views.table);
-        assert_eq!(cgi.note.as_deref(), Some("coronagraphy is not processed by the app"));
-        assert_eq!(serde_json::to_value(&cgi).unwrap()["availability"], serde_json::json!("unsupported"));
+        assert!(!cgi.views.gallery && cgi.views.table);
+        assert!(cgi.note.as_deref().unwrap().contains("without coronagraphic processing"));
+        assert_eq!(serde_json::to_value(&cgi).unwrap()["availability"], serde_json::json!("open"));
         for entry in [&roman, &cgi] {
             let texts = [entry.note.as_deref().unwrap_or_default(), entry.downloads_note.as_deref().unwrap_or_default()];
             for text in texts {
@@ -688,7 +736,11 @@ mod tests {
             assert_eq!(entry.capabilities.downloads, entry.capabilities.products, "{:?}", entry.id);
         }
         assert!(mission(MastMissionId::Roman).capabilities.downloads);
-        assert!(!mission(MastMissionId::RomanCgi).capabilities.downloads);
+        assert!(mission(MastMissionId::RomanCgi).capabilities.downloads);
+        assert_eq!(
+            mission(MastMissionId::RomanCgi).downloads_note.as_deref(),
+            Some("MAST hands the file over from the Roman storage bucket (verified live on 2026-12-18); it refused level 3 files to anonymous users that day")
+        );
         let roman_note = mission(MastMissionId::Roman).downloads_note.unwrap_or_default();
         assert_eq!(roman_note, "MAST hands the file over from the Roman storage bucket (verified live on 2026-12-09)");
         let gone = merge_probe(mission(MastMissionId::Jwst), MastAvailability::NotDeployed, "2026-12-01");
@@ -697,6 +749,51 @@ mod tests {
         assert_eq!(wire["capabilities"]["downloads"], serde_json::json!(true));
         assert!(wire["downloadsNote"].is_string(), "{wire}");
         assert_eq!(serde_json::to_value(mission(MastMissionId::Jwst)).unwrap()["downloadsNote"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn roman_cgi_columns_and_quick_filters_follow_the_live_answer() {
+        let cgi = mission(MastMissionId::RomanCgi);
+        let columns: Vec<(&str, &str)> = cgi.default_columns.iter().map(|c| (c.name.as_str(), c.label.as_str())).collect();
+        assert_eq!(
+            columns,
+            vec![
+                ("fileSetName", "Dataset"),
+                ("productLevel", "Levels"),
+                ("cfamname", "Filter"),
+                ("fpamname", "Focal plane mask"),
+                ("lsamname", "Lyot stop"),
+                ("vistype", "Visit type"),
+                ("program", "Program"),
+                ("campaign", "Campaign"),
+                (DATE_COLUMN, "Date obs (UTC)"),
+            ]
+        );
+        let date = cgi.default_columns.iter().find(|c| c.name == DATE_COLUMN).unwrap();
+        assert_eq!((date.kind, date.sortable), (ColumnKind::Datetime, false));
+        let filters: Vec<(QuickFilterId, &str, Option<Vec<String>>)> = cgi.quick_filters.iter().map(|f| (f.id, f.column.as_str(), f.options.clone())).collect();
+        assert_eq!(
+            filters,
+            vec![
+                (QuickFilterId::Level, "productLevel", Some(vec!["combined".to_owned(), "all".to_owned()])),
+                (QuickFilterId::Filter, "cfamname", None),
+                (QuickFilterId::Date, "visit_start_time_mjd", None),
+            ]
+        );
+        for (name, info_type, label, kind, unit) in [
+            ("ra_ref", Some("double"), "RA", ColumnKind::Float, Some("deg")),
+            ("dec_ref", Some("double"), "Dec", ColumnKind::Float, Some("deg")),
+            ("visit_start_time_mjd", Some("float"), "Visit start (MJD)", ColumnKind::Float, None),
+            ("optical_element", Some("char"), "Optical elements", ColumnKind::Text, None),
+            ("psfref", Some("char"), "PSF reference", ColumnKind::Text, None),
+        ] {
+            let built = column(MastMissionId::RomanCgi, name, info_type, true);
+            assert_eq!((built.label.as_str(), built.kind, built.unit.as_deref()), (label, kind, unit), "{name}");
+        }
+        assert!(has_synthetic(MastMissionId::RomanCgi, DATE_COLUMN));
+        assert!(!has_synthetic(MastMissionId::Roman, DATE_COLUMN));
+        assert!(!has_synthetic(MastMissionId::RomanCgi, PROG_OBS_COLUMN));
+        assert_eq!(dataset_column(MastMissionId::RomanCgi), Some("fileSetName"));
     }
 
     #[test]

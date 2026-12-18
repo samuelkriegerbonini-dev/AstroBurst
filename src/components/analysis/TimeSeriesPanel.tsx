@@ -86,6 +86,7 @@ import {
   type LightCurveExportSource,
 } from "../../utils/lightCurveExports";
 import { frameGroupKey, lightCurveDocFromFrames, rawFluxDocFromFrames } from "../../utils/lightCurveDoc";
+import { frameTrendSeries } from "../../utils/transitFitSetup";
 import { loadSiteOverride, parseTargetInputs } from "../../utils/observationGeometry";
 import { fileBaseName } from "../../utils/values";
 import { MAX_SKY_OUTER_RADIUS_PX, apertureRadiusInRange, fluxCellText } from "../../utils/photometryTable";
@@ -461,16 +462,14 @@ function TimeSeriesPanel({ filePath }: TimeSeriesPanelProps) {
     const { result: labelled, targetIdx, compIdx } = exportSource;
     const label = (i: number) => labelled.targets[i].label;
     const jumps = analysis.jumps;
+    const differential = (i: number, options: { id?: string; label?: string }): LightCurveDoc => ({
+      ...lightCurveDocFromFrames(labelled, i, compIdx, timeAxis, { ...options, jumps }),
+      trendTerms: frameTrendSeries(labelled, i),
+    });
     return [
-      ...(targetIdx >= 0 ? [lightCurveDocFromFrames(labelled, targetIdx, compIdx, timeAxis, { jumps })] : []),
-      ...analysis.checkIdx.map((i) =>
-        lightCurveDocFromFrames(labelled, i, compIdx, timeAxis, { id: `check:${i}`, label: `check star ${label(i)}`, jumps }),
-      ),
-      ...(compIdx.length >= 2
-        ? compIdx.map((i) =>
-            lightCurveDocFromFrames(labelled, i, compIdx, timeAxis, { id: `comp:${i}`, label: `comp ${label(i)} vs others`, jumps }),
-          )
-        : []),
+      ...(targetIdx >= 0 ? [differential(targetIdx, {})] : []),
+      ...analysis.checkIdx.map((i) => differential(i, { id: `check:${i}`, label: `check star ${label(i)}` })),
+      ...(compIdx.length >= 2 ? compIdx.map((i) => differential(i, { id: `comp:${i}`, label: `comp ${label(i)} vs others` })) : []),
       ...compIdx.map((i) => rawFluxDocFromFrames(labelled, i, timeAxis, { overlay: RAW_COMPS_OVERLAY, jumps })),
     ];
   }, [exportSource, analysis, timeAxis]);

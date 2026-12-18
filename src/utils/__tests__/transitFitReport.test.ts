@@ -159,6 +159,24 @@ const HEADER_KEYS = [
   "n_in_transit",
   "converged",
   "time",
+  "beta_error_factor",
+  "t0_err_beta",
+  "rp_err_beta",
+  "a_rs_err_beta",
+  "b_err_beta",
+  "u1_err_beta",
+  "u2_err_beta",
+  "depth_err_beta",
+  "inclination_err_beta",
+  "duration_t14_err_beta",
+  "duration_t23_err_beta",
+  "stellar_density_err_beta",
+  "baseline_c0_err_beta",
+  "baseline_c1_err_beta",
+  "bic",
+  "bic_basis",
+  "trends",
+  "fit_at_bound",
   "note",
   "warning",
 ];
@@ -511,7 +529,7 @@ describe("transitFitReport", () => {
     const unweighted = transitFitCsvText({ ...RESULT, weighted: false, converged: false, notes: ["n1", "n2"], warnings: [] }, INPUT, CONTEXT).split("\n");
     expect(unweighted).toContain("# weighted: no");
     expect(unweighted).toContain("# converged: no");
-    expect(headerKeys(unweighted).slice(-3)).toEqual(["time", "note", "note"]);
+    expect(headerKeys(unweighted).slice(-3)).toEqual(["fit_at_bound", "note", "note"]);
     expect(unweighted).toContain("# note: n1");
     expect(unweighted).toContain("# note: n2");
 
@@ -546,6 +564,7 @@ describe("transitFitReport", () => {
       "weighted",
       "error_scale",
       "converged",
+      "trends",
     ]);
     expect(entry.params).toEqual({
       series: "target T",
@@ -558,6 +577,7 @@ describe("transitFitReport", () => {
       weighted: true,
       error_scale: 1,
       converged: true,
+      trends: "",
     });
     expect(Object.keys(entry.values)).toEqual([
       "depth",
@@ -589,6 +609,20 @@ describe("transitFitReport", () => {
       "beta",
       "n_points",
       "n_in_transit",
+      "beta_error_factor",
+      "depth_err_beta",
+      "t0_err_beta",
+      "rp_err_beta",
+      "a_rs_err_beta",
+      "b_err_beta",
+      "u1_err_beta",
+      "u2_err_beta",
+      "inclination_err_beta",
+      "duration_t14_err_beta",
+      "duration_t23_err_beta",
+      "stellar_density_err_beta",
+      "bic",
+      "fit_at_bound",
     ]);
     expect(entry.values).toEqual({
       depth: 0.009964,
@@ -620,6 +654,20 @@ describe("transitFitReport", () => {
       beta: 1,
       n_points: 3,
       n_in_transit: 1,
+      beta_error_factor: null,
+      depth_err_beta: null,
+      t0_err_beta: null,
+      rp_err_beta: null,
+      a_rs_err_beta: null,
+      b_err_beta: null,
+      u1_err_beta: null,
+      u2_err_beta: null,
+      inclination_err_beta: null,
+      duration_t14_err_beta: null,
+      duration_t23_err_beta: null,
+      stellar_density_err_beta: null,
+      bic: null,
+      fit_at_bound: "",
     });
     expect(entry.notes).toEqual([
       TRANSIT_FIT_LABEL,

@@ -1,0 +1,32 @@
+name: Feature request
+description: Propose a new tool, format or improvement.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you want to do
+      description: The task or the scientific question, and the data it is for (mission, instrument, file type).
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What AstroBurst should do
+      description: The behaviour you have in mind, what goes in and what comes out.
+    validations:
+      required: true
+  - type: textarea
+    id: reference
+    attributes:
+      label: Reference
+      description: How another tool does it (astropy, photutils, DS9, Siril, PixInsight, a pipeline) or the paper that defines the method.
+    validations:
+      required: false
+  - type: textarea
+    id: workaround
+    attributes:
+      label: What you do today
+      description: The workaround you use now, if any.
+    validations:
+      required: false

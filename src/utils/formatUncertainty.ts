@@ -60,22 +60,49 @@ function coarseText(x: number, decimals: number): string {
   return text === "0" ? text : text + "0".repeat(-decimals);
 }
 
-function valueWithError(value: number, err: number, digits: 1 | 2): string {
+type RowLayout = { kind: "apart" } | { kind: "fixed"; decimals: number } | { kind: "scaled"; decimals: number; exponent: number };
+
+function rowLayout(value: number, err: number, digits: 1 | 2): RowLayout {
   const errExponent = roundedExponent(err, digits - 1);
   const decimals = digits - 1 - errExponent;
   const largest = Math.max(Math.abs(value), err);
   const topExponent = Math.max(shortestExponent(largest), errExponent);
-  if (topExponent - errExponent > MAX_SHARED_SPAN) {
-    return pair(fourSignificant(value), exponentialText(err, digits - 1));
-  }
-  if (largest >= FIXED_FROM && largest < FIXED_BELOW) {
-    return decimals >= 0
-      ? pair(fixedText(value, decimals), fixedText(err, decimals))
-      : pair(coarseText(value, decimals), coarseText(err, decimals));
-  }
-  const places = decimals + topExponent;
-  const mantissas = pair(fixedText(shiftDecimal(value, -topExponent), places), fixedText(shiftDecimal(err, -topExponent), places));
-  return `(${mantissas})e${topExponent}`;
+  if (topExponent - errExponent > MAX_SHARED_SPAN) return { kind: "apart" };
+  if (largest >= FIXED_FROM && largest < FIXED_BELOW) return { kind: "fixed", decimals };
+  return { kind: "scaled", decimals, exponent: topExponent };
+}
+
+function decimalText(x: number, decimals: number): string {
+  return decimals >= 0 ? fixedText(x, decimals) : coarseText(x, decimals);
+}
+
+function valueWithError(value: number, err: number, digits: 1 | 2): string {
+  const layout = rowLayout(value, err, digits);
+  if (layout.kind === "apart") return pair(fourSignificant(value), exponentialText(err, digits - 1));
+  if (layout.kind === "fixed") return pair(decimalText(value, layout.decimals), decimalText(err, layout.decimals));
+  const places = layout.decimals + layout.exponent;
+  const mantissas = pair(fixedText(shiftDecimal(value, -layout.exponent), places), fixedText(shiftDecimal(err, -layout.exponent), places));
+  return `(${mantissas})e${layout.exponent}`;
+}
+
+function digitsOf(options: UncertaintyFormatOptions | undefined): 1 | 2 {
+  return options?.errDigits === 1 ? 1 : 2;
+}
+
+export function formatErrorLikeRow(
+  value: number | null | undefined,
+  err: number | null | undefined,
+  other: number | null | undefined,
+  options?: UncertaintyFormatOptions,
+): string {
+  if (value == null || !Number.isFinite(value) || other == null || !Number.isFinite(other)) return MISSING_VALUE;
+  const digits = digitsOf(options);
+  if (!isUsableError(err) || other <= 0) return fourSignificant(other);
+  const layout = rowLayout(value, err, digits);
+  if (layout.kind === "apart") return exponentialText(other, digits - 1);
+  const decimals = Math.max(layout.decimals, digits - 1 - roundedExponent(other, digits - 1));
+  if (layout.kind === "fixed") return decimalText(other, decimals);
+  return `${fixedText(shiftDecimal(other, -layout.exponent), decimals + layout.exponent)}e${layout.exponent}`;
 }
 
 export function formatWithUncertainty(
@@ -84,7 +111,7 @@ export function formatWithUncertainty(
   options?: UncertaintyFormatOptions,
 ): string {
   if (value == null || !Number.isFinite(value)) return MISSING_VALUE;
-  const body = isUsableError(err) ? valueWithError(value, err, options?.errDigits === 1 ? 1 : 2) : fourSignificant(value);
+  const body = isUsableError(err) ? valueWithError(value, err, digitsOf(options)) : fourSignificant(value);
   return options?.unit ? `${body} ${options.unit}` : body;
 }
 

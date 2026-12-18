@@ -728,7 +728,7 @@ fn timed_blend(dims: (usize, usize), planes: usize) -> std::time::Duration {
 }
 
 #[test]
-#[ignore]
+#[ignore = "timing bench: cargo test --release --lib blend_24mp_mono -- --ignored --nocapture"]
 fn blend_24mp_mono_under_80_ms() {
     let best = timed_blend((4000, 6000), 1);
     println!("blend 6000x4000 mono: best of 5 = {} ms", best.as_millis());
@@ -736,7 +736,7 @@ fn blend_24mp_mono_under_80_ms() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "timing bench: cargo test --release --lib blend_lw_rgb -- --ignored --nocapture"]
 fn blend_lw_rgb_under_250_ms() {
     let best = timed_blend((4177, 7065), 3);
     println!("blend 7065x4177 x 3 planes: best of 5 = {} ms", best.as_millis());

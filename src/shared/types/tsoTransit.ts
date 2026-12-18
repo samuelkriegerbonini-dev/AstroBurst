@@ -38,6 +38,9 @@ export interface TsoTransitBin {
   error: string | null;
   notes: string[];
   warnings: string[];
+  depth_err_beta?: number | null;
+  beta_error_factor?: number | null;
+  rp_err_beta?: number | null;
 }
 
 export interface TsoTransitSpectrum {

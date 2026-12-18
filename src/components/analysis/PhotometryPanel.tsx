@@ -67,6 +67,8 @@ import {
 import MeasurementBadge from "./MeasurementBadge";
 import PhotometryStatusLine from "./PhotometryStatusLine";
 import ResolutionCard from "./ResolutionCard";
+import StaleResultNote from "./StaleResultNote";
+import { sameRequest } from "../../utils/sameRequest";
 
 interface PhotometryPanelProps {
   filePath?: string | null;
@@ -188,6 +190,7 @@ function PhotometryPanel({ filePath, measureKey }: PhotometryPanelProps) {
   const [isMeasuring, setIsMeasuring] = useState(false);
   const [result, setResult] = useState<PhotometryMeasurement | null>(null);
   const [measuredFCorr, setMeasuredFCorr] = useState<number | null>(null);
+  const [measuredRequest, setMeasuredRequest] = useState<unknown>(null);
   const [acceptedFCorr, setAcceptedFCorr] = useState<number | null>(null);
   const [history, setHistory] = useState<PhotometryMeasurement[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -219,6 +222,7 @@ function PhotometryPanel({ filePath, measureKey }: PhotometryPanelProps) {
     lastSeqRef.current = clickRef.current?.seq ?? lastSeqRef.current;
     setResult(null);
     setMeasuredFCorr(null);
+    setMeasuredRequest(null);
     setHistory([]);
     setError(null);
     setIsMeasuring(false);
@@ -283,6 +287,11 @@ function PhotometryPanel({ filePath, measureKey }: PhotometryPanelProps) {
   const offer = useMemo(() => noiseFactorOffer(depth, apertureField.value ?? null, radiusUnit), [depth, apertureField.value, radiusUnit]);
   const fCorr = appliedDepthFactor(offer, acceptedFCorr);
   const noiseText = depthNoiseText(offer, acceptedFCorr);
+  const currentRequest = useMemo(
+    () => ({ apertureRadius, annulusInner, annulusOuter, gain, excludeDq, zeroPoint: zeroPoint ?? null, fCorr }),
+    [apertureRadius, annulusInner, annulusOuter, gain, excludeDq, zeroPoint, fCorr],
+  );
+  const resultStale = result !== null && !sameRequest(measuredRequest, currentRequest);
 
   useEffect(() => {
     if (acceptedFCorr !== null && appliedDepthFactor(offer, acceptedFCorr) === null) setAcceptedFCorr(null);
@@ -295,6 +304,7 @@ function PhotometryPanel({ filePath, measureKey }: PhotometryPanelProps) {
       const options = { apertureRadius, annulusInner, annulusOuter, gain, excludeDq };
       const limitRequest = { fCorr, limitSigma: DEFAULT_LIMIT_SIGMA };
       const logged = { ...options, radiusUnit, typedRadii, pixelScaleArcsec: arcsecPerPx, zeroPoint: zeroPoint ?? null };
+      const request = currentRequest;
       busyRef.current = true;
       setIsMeasuring(true);
       setGaiaPending(false);
@@ -310,6 +320,7 @@ function PhotometryPanel({ filePath, measureKey }: PhotometryPanelProps) {
       if (!local || !logGate.isCurrent(seq)) return;
       setResult(local);
       setMeasuredFCorr(fCorr);
+      setMeasuredRequest(request);
       setHistory((prev) => [local, ...prev].slice(0, 4));
       setIsMeasuring(false);
       const appendLocal = () =>
@@ -349,6 +360,7 @@ function PhotometryPanel({ filePath, measureKey }: PhotometryPanelProps) {
       typedRadii,
       arcsecPerPx,
       fCorr,
+      currentRequest,
     ],
   );
 
@@ -587,8 +599,10 @@ function PhotometryPanel({ filePath, measureKey }: PhotometryPanelProps) {
 
         <ErrorAlert compact message={error} />
 
+        {phot && resultStale && <StaleResultNote />}
+
         {phot && (
-          <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+          <div className="grid grid-cols-2 gap-1.5 text-[10px]" style={resultStale ? { opacity: 0.4 } : undefined}>
             <div className="bg-zinc-900/80 rounded px-2 py-1.5 col-span-2 flex flex-wrap items-center gap-1.5">
               <span className="text-zinc-500">Calibration</span>
               <span className={photcal ? "text-zinc-300" : "text-amber-400/90"}>

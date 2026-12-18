@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -25,6 +25,22 @@ function tarballStep(): string {
 }
 
 const withoutTrailingSlash = (path: string) => path.replace(/\/+$/, "");
+
+const SIGNING_FLAG = "UPDATER_SIGNING";
+
+const UPDATER_CONFIG = "src-tauri/tauri.updater.conf.json";
+
+function appImageRebuildStep(): string {
+  const found = steps(jobs(workflow("release.yml")).get("build")).filter((step) => step.includes("pnpm tauri bundle --bundles appimage"));
+  expect(found).toHaveLength(1);
+  return found[0];
+}
+
+function manifestStep(): string {
+  const found = steps(jobs(workflow("release.yml")).get("publish")).filter((step) => step.includes("node scripts/updater-manifest.mjs"));
+  expect(found).toHaveLength(1);
+  return found[0];
+}
 
 describe("release pipeline", () => {
   it("lays the Linux tarball out so the extracted binary resolves the bundled tier 0", () => {
@@ -83,12 +99,73 @@ describe("release pipeline", () => {
     expect(workflow("release.yml")).not.toMatch(/^\s+body:/m);
   });
 
-  it("keeps the release token out of the checkouts and the build steps", () => {
+  it("keeps the release token out of the checkouts and the build steps, and gives it only to the update manifest step", () => {
     const text = workflow("release.yml");
     const checkouts = [...text.matchAll(/uses: actions\/checkout@\S+\n((?: {8}.*\n)*)/g)];
     expect(checkouts.length).toBeGreaterThan(0);
     for (const [, options] of checkouts) expect(options).toMatch(/^ {10}persist-credentials: false$/m);
-    expect(text).not.toMatch(/secrets\.GITHUB_TOKEN|github\.token/);
+    expect(text).not.toMatch(/secrets\.GITHUB_TOKEN/);
+    expect([...text.matchAll(/github\.token/g)]).toHaveLength(1);
+    expect(manifestStep()).toMatch(/^ {10}GH_TOKEN: \$\{\{ github\.token \}\}$/m);
+  });
+
+  it("signs the update artifacts only when the signing key secret is set, so a release without the secrets still builds", () => {
+    const build = jobs(workflow("release.yml")).get("build") ?? "";
+    expect(build).toMatch(new RegExp(`^ {4}env:\\n {6}${SIGNING_FLAG}: \\$\\{\\{ secrets\\.TAURI_SIGNING_PRIVATE_KEY != '' \\}\\}\\n`, "m"));
+    const tauriBuild = steps(build).filter((step) => step.includes("uses: tauri-apps/tauri-action@"));
+    expect(tauriBuild).toHaveLength(1);
+    const args = /^ {10}args: (.+)$/m.exec(tauriBuild[0])?.[1] ?? "";
+    expect(args).toContain(`env.${SIGNING_FLAG} == 'true' && ' --config ${UPDATER_CONFIG}' || ''`);
+    expect(args.match(/--config/g)).toHaveLength(1);
+    const rebuild = appImageRebuildStep();
+    expect(rebuild).toContain(`if [ "$${SIGNING_FLAG}" = "true" ]; then UPDATER_CONFIG=(--config ${UPDATER_CONFIG}); fi`);
+    expect(rebuild).toMatch(/pnpm tauri bundle --bundles appimage [^\n]*"\$\{UPDATER_CONFIG\[@\]\}"\n/);
+    for (const step of [tauriBuild[0], rebuild]) {
+      expect(step).toContain(`TAURI_SIGNING_PRIVATE_KEY: \${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}\n`);
+      expect(step).toContain(`TAURI_SIGNING_PRIVATE_KEY_PASSWORD: \${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}\n`);
+    }
+    const text = workflow("release.yml");
+    expect([...text.matchAll(/secrets\.TAURI_SIGNING_PRIVATE_KEY\b(?!_)/g)]).toHaveLength(3);
+    expect([...text.matchAll(/secrets\.TAURI_SIGNING_PRIVATE_KEY_PASSWORD/g)]).toHaveLength(2);
+  });
+
+  it("keeps the update signing switch out of tauri.conf.json and in the file the release merges with --config", () => {
+    const config = tauriConfig();
+    expect(config.bundle.createUpdaterArtifacts).toBeUndefined();
+    expect(JSON.parse(readFileSync(repoPath(UPDATER_CONFIG), "utf8"))).toEqual({ bundle: { createUpdaterArtifacts: true } });
+    expect(config.plugins.updater.endpoints).toEqual(["https://github.com/samuelkriegerbonini-dev/AstroBurst/releases/latest/download/latest.json"]);
+    expect(Buffer.from(config.plugins.updater.pubkey, "base64").toString("utf8")).toMatch(/^untrusted comment: minisign public key: [0-9A-F]{16}\n\S+\n$/);
+  });
+
+  it("signs the final AppImage: the signature of the first build is removed before the AppImage is rebuilt", () => {
+    const rebuild = appImageRebuildStep();
+    const removed = rebuild.indexOf("rm -f src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage.sig\n");
+    expect(removed).toBeGreaterThan(-1);
+    expect(removed).toBeLessThan(rebuild.indexOf("pnpm tauri bundle"));
+  });
+
+  it("uploads the update signatures and the macOS update archive with the installers", () => {
+    const upload = steps(jobs(workflow("release.yml")).get("build")).find((step) => step.startsWith("name: Upload artifacts to release\n")) ?? "";
+    expect(upload).toContain("            src-tauri/target/**/release/bundle/**/*.sig\n");
+    expect(upload).toContain("            src-tauri/target/**/release/bundle/**/*.app.tar.gz\n");
+  });
+
+  it("builds latest.json from the draft release before it is published, and never holds the release back", () => {
+    const publish = steps(jobs(workflow("release.yml")).get("publish"));
+    const manifest = publish.findIndex((step) => step.includes("node scripts/updater-manifest.mjs"));
+    const release = publish.findIndex((step) => step.includes("softprops/action-gh-release") && step.includes("draft: false"));
+    expect(manifest).toBeGreaterThan(-1);
+    expect(manifest).toBeLessThan(release);
+    const step = publish[manifest];
+    expect(step).toMatch(/^ {8}continue-on-error: true$/m);
+    expect(step).not.toMatch(/^ {8}if:/m);
+    expect(step).toContain(
+      'node scripts/updater-manifest.mjs "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" updater-manifest/assets.txt updater-manifest/signatures updater-manifest/notes.md updater-manifest/latest.json\n',
+    );
+    expect(step).toContain('gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq \'.assets[].name\' > updater-manifest/assets.txt\n');
+    expect(step).toContain('gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern \'*.sig\' --dir updater-manifest/signatures\n');
+    expect(step).toContain('gh release upload "$GITHUB_REF_NAME" updater-manifest/latest.json --repo "$GITHUB_REPOSITORY" --clobber\n');
+    expect(existsSync(repoPath("scripts/updater-manifest.mjs"))).toBe(true);
   });
 
   it("fetches tier 0 before the frontend build, so an offline build stops before vite runs", () => {

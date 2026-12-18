@@ -762,14 +762,22 @@ mod tests {
         }
     }
 
-    fn closed_port_url() -> String {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        format!("http://127.0.0.1:{port}/x")
+    struct ClosedPort {
+        _bound_without_listening: tokio::net::TcpSocket,
+        url: String,
+    }
+
+    fn closed_port() -> ClosedPort {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        ClosedPort { _bound_without_listening: socket, url: format!("http://127.0.0.1:{port}/x") }
     }
 
     #[tokio::test]
     async fn a_refused_connection_and_an_unknown_host_are_classified_without_the_os_text() {
-        let refused = reqwest::Client::new().get(closed_port_url()).send().await.unwrap_err();
+        let closed = closed_port();
+        let refused = reqwest::Client::new().get(&closed.url).send().await.unwrap_err();
         assert_eq!(net_kind(&refused), NetKind::Refused, "{refused:?}");
         let resolver = reqwest::Client::builder().dns_resolver(Arc::new(NoSuchHost)).build().unwrap();
         let unknown = resolver.get("http://astroburst-no-such-host.invalid/x").send().await.unwrap_err();
@@ -834,7 +842,8 @@ mod tests {
             ..HttpProfile::request()
         })
         .unwrap();
-        let err = client.get(closed_port_url()).send().await.unwrap_err();
+        let closed = closed_port();
+        let err = client.get(&closed.url).send().await.unwrap_err();
         assert_eq!(
             net_kind(&err),
             NetKind::ConnectTimeout,

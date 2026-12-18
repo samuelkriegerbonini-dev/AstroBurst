@@ -13,11 +13,12 @@ interface HoveredCoord {
 
 interface FFTPanelProps {
   filePath: string | null;
+  measureKey?: string | null;
   computeFftSpectrum: (path: string) => Promise<FftData>;
   rowOrder?: RowOrder;
 }
 
-function FFTPanel({ filePath, computeFftSpectrum, rowOrder = DEFAULT_ROW_ORDER }: FFTPanelProps) {
+function FFTPanel({ filePath, measureKey = null, computeFftSpectrum, rowOrder = DEFAULT_ROW_ORDER }: FFTPanelProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [fftData, setFftData] = useState<FftData | null>(null);
   const [loading, setLoading] = useState(false);
@@ -49,7 +50,7 @@ function FFTPanel({ filePath, computeFftSpectrum, rowOrder = DEFAULT_ROW_ORDER }
     setError(null);
     setLoading(false);
     setHoveredCoord(null);
-  }, [filePath]);
+  }, [filePath, measureKey]);
 
   useEffect(() => {
     if (!fftData?.pixels || !canvasRef.current) return;

@@ -22,6 +22,7 @@ const DEPTH_DIGITS = 5;
 const ERROR_DIGITS = 2;
 const CHI2_DIGITS = 4;
 const QUICK_DIGITS = 4;
+const BETA_DIGITS = 3;
 const DRAFT_TEXTS = ["periodText", "t0Text", "aRsText", "bText", "rpText", "u1Text", "u2Text"] as const;
 const ORBIT_ENTRIES: readonly TransitParameterName[] = ["t0", "rp", "a_rs", "b"];
 const LEFT_OUT_STATES: readonly PointState[] = ["flagged", "manual", "clipped"];
@@ -173,9 +174,33 @@ function centreOf(bin: TsoTransitBin): number {
   return (bin.band_um[0] + bin.band_um[1]) / 2;
 }
 
+function enlargedFactor(bin: TsoTransitBin): number | null {
+  const factor = bin.beta_error_factor;
+  return isFiniteNumber(factor) && factor > 1 && isFiniteNumber(bin.depth_err_beta) ? factor : null;
+}
+
+export function quotedDepthError(bin: TsoTransitBin): number | null {
+  return enlargedFactor(bin) !== null ? finiteOrNull(bin.depth_err_beta) : finiteOrNull(bin.depth_err);
+}
+
+function rpErrorEnlarged(bin: TsoTransitBin): boolean {
+  return enlargedFactor(bin) !== null && isFiniteNumber(bin.rp_err_beta);
+}
+
+export function quotedRpError(bin: TsoTransitBin): number | null {
+  return rpErrorEnlarged(bin) ? finiteOrNull(bin.rp_err_beta) : finiteOrNull(bin.rp_err);
+}
+
+export function enlargedDepthErrorsLine(spectrum: Pick<TsoTransitSpectrum, "bins">): string | null {
+  const fitted = spectrum.bins.filter((bin) => bin.error === null);
+  const enlarged = fitted.filter((bin) => enlargedFactor(bin) !== null).length;
+  if (enlarged === 0) return null;
+  return `Errors of (Rp/Rs)^2 and Rp/Rs in ${enlarged} of ${fitted.length} fitted bins multiplied by their beta for correlated noise (time-averaging test): the error columns and the plot quote them. The formal errors and beta of each bin are in the last three columns.`;
+}
+
 export function fitPlotSeries(spectrum: Pick<TsoTransitSpectrum, "bins">): FitPlotSeries | null {
   const points = spectrum.bins
-    .flatMap((bin) => (isFiniteNumber(bin.depth) ? [{ x: centreOf(bin), y: bin.depth, yErr: finiteOrNull(bin.depth_err) }] : []))
+    .flatMap((bin) => (isFiniteNumber(bin.depth) ? [{ x: centreOf(bin), y: bin.depth, yErr: quotedDepthError(bin) }] : []))
     .sort((first, second) => first.x - second.x);
   if (points.length === 0) return null;
   return {
@@ -202,6 +227,9 @@ export interface FitTableRow {
   warnings: string[];
   failed: boolean;
   flagged: boolean;
+  formalErr?: string;
+  beta?: string;
+  rpFormalErr?: string;
 }
 
 function numberText(value: number | null, digits: number): string {
@@ -210,6 +238,13 @@ function numberText(value: number | null, digits: number): string {
 
 function quickDepthOf(quick: DepthSpectrum | null, band: readonly [number, number]): number | null {
   return quick?.rows.find((row) => row.band[0] === band[0] && row.band[1] === band[1])?.depth ?? null;
+}
+
+function enlargedColumns(bin: TsoTransitBin): Pick<FitTableRow, "formalErr" | "beta" | "rpFormalErr"> {
+  const factor = enlargedFactor(bin);
+  if (factor === null) return {};
+  const depthColumns = { formalErr: numberText(bin.depth_err, ERROR_DIGITS), beta: formatSignificant(factor, BETA_DIGITS) };
+  return rpErrorEnlarged(bin) ? { ...depthColumns, rpFormalErr: numberText(bin.rp_err, ERROR_DIGITS) } : depthColumns;
 }
 
 function remarkOf(bin: TsoTransitBin): string {
@@ -229,9 +264,9 @@ export function fitTableRows(spectrum: Pick<TsoTransitSpectrum, "bins">, quick: 
       key: `fit:${position}`,
       band: bandText(bin.band_um),
       depth: numberText(bin.depth, DEPTH_DIGITS),
-      depthErr: numberText(bin.depth_err, ERROR_DIGITS),
+      depthErr: numberText(quotedDepthError(bin), ERROR_DIGITS),
       rp: numberText(bin.rp, DEPTH_DIGITS),
-      rpErr: numberText(bin.rp_err, ERROR_DIGITS),
+      rpErr: numberText(quotedRpError(bin), ERROR_DIGITS),
       chi2: isFiniteNumber(bin.chi2) ? `${formatSignificant(bin.chi2, CHI2_DIGITS)} / ${bin.dof}` : MISSING_TEXT,
       points: `${bin.n_in_transit} / ${bin.n_points}`,
       quick: numberText(quickDepthOf(quick, bin.band_um), QUICK_DIGITS),
@@ -239,6 +274,7 @@ export function fitTableRows(spectrum: Pick<TsoTransitSpectrum, "bins">, quick: 
       warnings: [...bin.warnings],
       failed: bin.error !== null,
       flagged: bin.grazing || bin.pixel_loss || bin.warnings.length > 0,
+      ...enlargedColumns(bin),
     }));
 }
 

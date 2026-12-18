@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy
 
 DEFAULT_OUTPUT = Path(__file__).resolve().parents[2] / "src-tauri/tests/fixtures/stacking/stack_companion_planes_golden.json"
+DEFAULT_WHT_OUTPUT = DEFAULT_OUTPUT.with_name("stack_wht_planes_golden.json")
 FWHM_PER_SIGMA = 2.0 * math.sqrt(2.0 * math.log(2.0))
 SEED = 20261129
 SKY = 100.0
@@ -53,6 +54,15 @@ MINMAX_HIGH = 1
 FWHM_BOX_HALF_WIDTH = 5
 STACK_FWHM_BOX_HALF_WIDTH = 4
 FWHM_TOLERANCE = 0.02
+WHT_SEED_OFFSET = 4
+WHT_STACK_SIZE = 16
+WHT_STACK_STARS = [(5.2, 6.3, 15000.0), (10.7, 10.1, 12000.0)]
+WHT_STACK_READ_NOISES = [3.0, 5.0, 4.0, 6.0]
+WHT_EXPOSURES = [400.0, 250.0, 600.0, 320.0]
+WHT_GRADIENT = 0.5
+WHT_JUNK = 5.0e4
+WHT_STACK_NO_DATA = [[0, 0, 3, 0.0], [0, 1, 3, 0.0], [1, 9, 4, -25.0], [2, 12, 11, None], [3, 6, 6, 0.0]]
+WHT_DRIZZLE_NO_DATA = [[1, 20, 14, 0.0], [2, 9, 30, -40.0], [3, 27, 21, None]]
 
 
 def decimals(values, digits):
@@ -657,8 +667,161 @@ def drizzle_inverse_variance(frames, fwhm, read_noises):
     return document
 
 
+def relative_weights(size, exposure):
+    xs = numpy.mgrid[0:size, 0:size][1].astype(float)
+    return exposure * (1.0 + WHT_GRADIENT * xs / (size - 1))
+
+
+def with_no_data(frames, weights, no_data):
+    values = [frame["sci"].copy() for frame in frames]
+    weights = [weight.copy() for weight in weights]
+    for frame, y, x, weight in no_data:
+        values[frame][y, x] = WHT_JUNK
+        weights[frame][y, x] = numpy.nan if weight is None else weight
+    return values, weights
+
+
+def usable_weights(values, weights):
+    with numpy.errstate(invalid="ignore"):
+        return [numpy.where((w > 0) & numpy.isfinite(w) & numpy.isfinite(v), w, 0.0) for v, w in zip(values, weights)]
+
+
+def weighted_mean(values, sigmas, weights):
+    used = usable_weights(values, weights)
+    total = sum(used)
+    covered = total > 0
+    safe = numpy.where(covered, total, 1.0)
+    image = numpy.where(covered, sum(numpy.where(w > 0, w * v, 0.0) for v, w in zip(values, used)) / safe, numpy.nan)
+    variance = sum(numpy.where(w > 0, w * w * s * s, 0.0) for s, w in zip(sigmas, used))
+    err = numpy.where(covered, numpy.sqrt(variance) / safe, numpy.nan)
+    return image, err, numpy.where(covered, total, 0.0)
+
+
+def stack_wht_relative(rng):
+    size, fwhm = WHT_STACK_SIZE, 2.4
+    shifts = [(0.0, 0.0)] * len(WHT_STACK_READ_NOISES)
+    frames = frame_set(rng, size, WHT_STACK_STARS, fwhm, shifts, WHT_STACK_READ_NOISES)
+    stored = [stored_plane(relative_weights(size, exposure), ERR_DIGITS) for exposure in WHT_EXPOSURES]
+    values, weights = with_no_data(frames, [weight for _, weight in stored], WHT_STACK_NO_DATA)
+    image, err, wht = weighted_mean(values, [frame["sigma"] for frame in frames], weights)
+    document = {
+        "size": size,
+        "fwhm": fwhm,
+        "stars": [list(star) for star in WHT_STACK_STARS],
+        "read_noise": WHT_STACK_READ_NOISES,
+        "exposures": WHT_EXPOSURES,
+        "shifts": [list(shift) for shift in shifts],
+        "telescope": "SYNTH",
+        "instrument": "SYNTH",
+        "wht": [listed for listed, _ in stored],
+        "no_data": WHT_STACK_NO_DATA,
+        "expected": outputs(image, err, wht),
+    }
+    document.update(frames_document(frames))
+    return document
+
+
+def stack_wht_ivar(rng):
+    size, fwhm = WHT_STACK_SIZE, 2.4
+    shifts = [(0.0, 0.0)] * len(WHT_STACK_READ_NOISES)
+    frames = frame_set(rng, size, WHT_STACK_STARS, fwhm, shifts, WHT_STACK_READ_NOISES)
+    stored = [stored_plane(1.0 / (frame["sigma"] * frame["sigma"]), ERR_DIGITS) for frame in frames]
+    values, weights = with_no_data(frames, [weight for _, weight in stored], WHT_STACK_NO_DATA)
+    image, err, wht = inverse_variance_mean(values, usable_weights(values, weights))
+    with_err = weighted_mean(values, [frame["sigma"] for frame in frames], weights)
+    if numpy.nanmax(numpy.abs(with_err[0] - image) / numpy.abs(image)) > 1e-12:
+        raise SystemExit("stack wht_ivar: the mean weighted by WHT differs between the frames with and without ERR")
+    document = {
+        "size": size,
+        "fwhm": fwhm,
+        "stars": [list(star) for star in WHT_STACK_STARS],
+        "read_noise": WHT_STACK_READ_NOISES,
+        "shifts": [list(shift) for shift in shifts],
+        "telescope": "SYNTH",
+        "instrument": "SYNTH",
+        "wht": [listed for listed, _ in stored],
+        "no_data": WHT_STACK_NO_DATA,
+        "expected": outputs(image, err, wht),
+        "expected_with_err": outputs(*with_err),
+    }
+    document.update(frames_document(frames))
+    return document
+
+
+def drizzle_wht_relative(frames, fwhm, read_noises):
+    size, scale, pixfrac = DRIZZLE_SIZE, DRIZZLE_SCALE, DRIZZLE_PIXFRAC
+    out = math.ceil(size * scale)
+    stored = [stored_plane(relative_weights(size, exposure), ERR_DIGITS) for exposure in WHT_EXPOSURES[:len(frames)]]
+    values, weights = with_no_data(frames, [weight for _, weight in stored], WHT_DRIZZLE_NO_DATA)
+    input_weights = usable_weights(values, weights)
+    sigmas = [frame["sigma"] for frame in frames]
+    tables = [drop_table(size, shift, scale, pixfrac) for shift in DRIZZLE_DITHERS]
+    image, err, wht = drizzle(values, sigmas, input_weights, tables, out)
+    truth, _, _ = drizzle([frame["truth"] for frame in frames], sigmas, input_weights, tables, out)
+    touched = drop_mask(size, [(f, y, x) for f, y, x, _ in WHT_DRIZZLE_NO_DATA], DRIZZLE_DITHERS, scale, pixfrac)
+    flagged_drops = dilated(touched, 1) & (wht > 0)
+    interior = numpy.zeros((out, out), dtype=bool)
+    interior[BORDER:out - BORDER, BORDER:out - BORDER] = True
+    background = background_mask(truth, dilated(touched, FLAGGED_MARGIN), BORDER) & (wht > 0)
+    envelope = registration_envelope(
+        values, sigmas, input_weights, DRIZZLE_DITHERS, size, scale, pixfrac, (image, err, wht), interior, background | flagged_drops
+    )
+    z = z_std(image, err, background)
+    check_z("drizzle wht_relative", z)
+    return {
+        "size": size,
+        "fwhm": fwhm,
+        "scale": scale,
+        "pixfrac": pixfrac,
+        "kernel": "square",
+        "alignment": ALIGNMENT,
+        "stars": [list(star) for star in DRIZZLE_STARS],
+        "read_noise": read_noises,
+        "exposures": WHT_EXPOSURES[:len(frames)],
+        "shifts": [list(shift) for shift in DRIZZLE_DITHERS],
+        "telescope": "SYNTH",
+        "instrument": "SYNTH",
+        "frames_from": "err_and_dq",
+        "wht": [listed for listed, _ in stored],
+        "no_data": WHT_DRIZZLE_NO_DATA,
+        "expected": outputs(image, err, wht),
+        "background": flat_indices(background),
+        "background_z_rms": z,
+        "flagged_drops": flat_indices(flagged_drops),
+        "registration_envelope": envelope,
+    }
+
+
+def wht_document(drizzle_frames, drizzle_fwhm, drizzle_read_noises):
+    rng = numpy.random.default_rng(SEED + WHT_SEED_OFFSET)
+    return {
+        "generator": "scripts/oracle/stack_companion_planes_oracle.py",
+        "tool": f"numpy {numpy.__version__}, python {platform.python_version()}",
+        "method": "Frames that carry a WHT plane. A pixel whose WHT is zero, negative or not finite holds no data: it enters no mean and no drop. Relative weight (stack.wht_relative, drizzle.wht_relative): the frames carry ERR and a WHT plane that states no inverse variance (an exposure map); Stack: image = sum W v / sum W, ERR = sqrt(sum W^2 sigma^2) / sum W, WHT = sum W over the frames whose WHT is a positive finite number at that pixel; Drizzle: the square kernel of the err_and_dq drizzle case with input weight W, w = (area of overlap in output pixels) times W, image = sum w v / sum w, ERR = sqrt(sum w^2 sigma^2) / sum w, WHT = sum w. Inverse variance (stack.wht_ivar): WHT = float32(1 / sigma^2) of the frames; without an ERR plane the stack is the inverse variance weighted mean with ERR = 1 / sqrt(sum WHT) and WHT = sum WHT (expected); with the ERR plane kept as the error, ERR = sqrt(sum WHT^2 sigma^2) / sum WHT (expected_with_err), the same numbers up to the float32 rounding of WHT and ERR.",
+        "conventions": "as in stack_companion_planes_golden.json; wht holds the clean WHT planes (float32 of the stored decimals) and every no_data entry [frame, y, x, WHT] sets that WHT (null for NaN) and replaces the SCI value of that pixel by junk, which must not reach the product; relative WHT = exposure * (1 + 0.5 x / (size - 1)); the drizzle case takes its SCI and ERR planes from drizzle.err_and_dq of stack_companion_planes_golden.json, with no DQ flag",
+        "sky": SKY,
+        "junk": WHT_JUNK,
+        "stack": {
+            "wht_relative": stack_wht_relative(rng),
+            "wht_ivar": stack_wht_ivar(rng),
+        },
+        "drizzle": {
+            "wht_relative": drizzle_wht_relative(drizzle_frames, drizzle_fwhm, drizzle_read_noises),
+        },
+    }
+
+
+def write_document(output, document):
+    output.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(document, indent=1)
+    text = re.sub(r"\[[^\[\]{}]*\]", lambda found: re.sub(r"\s+", " ", found.group(0)).replace("[ ", "[").replace(" ]", "]"), text)
+    output.write_text(text + "\n", encoding="utf-8")
+    print(f"wrote {output}")
+
+
 def main():
     output = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_OUTPUT
+    wht_output = Path(sys.argv[2]) if len(sys.argv) > 2 else output.with_name(DEFAULT_WHT_OUTPUT.name)
     rng = numpy.random.default_rng(SEED)
     stack = {
         "err_and_dq": stack_err_and_dq(rng),
@@ -686,11 +849,8 @@ def main():
             "inverse_variance": drizzle_inverse_variance(drizzle_frames, drizzle_fwhm, drizzle_read_noises),
         },
     }
-    output.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(document, indent=1)
-    text = re.sub(r"\[[^\[\]{}]*\]", lambda found: re.sub(r"\s+", " ", found.group(0)).replace("[ ", "[").replace(" ]", "]"), text)
-    output.write_text(text + "\n", encoding="utf-8")
-    print(f"wrote {output}")
+    write_document(output, document)
+    write_document(wht_output, wht_document(drizzle_frames, drizzle_fwhm, drizzle_read_noises))
 
 
 if __name__ == "__main__":

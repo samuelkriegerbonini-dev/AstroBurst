@@ -3645,7 +3645,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "report only: J3 keep rate over 40 seeds with 100 bootstrap resamples; run by hand with --ignored --nocapture"]
     fn j3_report_only_the_pooled_fgs_rotation_keep_rate_under_candidate_rules() {
         let truth_header = fgs_header(false);
         let truth = wcs_of(&truth_header);

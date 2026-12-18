@@ -15,6 +15,7 @@ import { mosaicOutputPaths } from "../utils/mosaicStore";
 import { watchStorage } from "../utils/storageRefresh";
 import { decimalDraftText, decimalFieldState } from "../utils/decimalText";
 import CatalogsSettings from "./CatalogsSettings";
+import UpdateSettings from "./UpdateSettings";
 import SectionHeader from "./ui/SectionHeader";
 
 const DEFAULT_MAST_QUOTA_GB = 20;
@@ -528,6 +529,8 @@ export default function ConfigPanel() {
           </button>
         </div>
       </div>
+
+      <UpdateSettings />
 
       <button
         onClick={loadConfig}

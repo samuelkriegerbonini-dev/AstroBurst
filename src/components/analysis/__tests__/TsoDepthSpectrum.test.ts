@@ -1163,6 +1163,42 @@ describe("TsoDepthSpectrum model fit", () => {
     expect(withProp(tree, "data-tso-fit-hint")).toEqual([]);
   });
 
+  it("quotes the depth and Rp/Rs errors enlarged by beta in the table and the plot, with the formal errors and beta in three last columns and one line", async () => {
+    typeOrbit();
+    const enlarged = fitted([
+      fitBin(0.6, 1, { depth: 0.0102, depth_err: 0.0002, depth_err_beta: 0.000656, beta_error_factor: 3.28, rp_err_beta: 0.00328 }),
+      fitBin(1, 2, { depth: 0.0098, depth_err: 0.0002, depth_err_beta: 0.0002, beta_error_factor: 1, rp_err_beta: 0.001 }),
+    ]);
+    const { tree } = await fitWith(enlarged);
+    expect(plotted()[1].yErr).toEqual([0.000656, 0.0002]);
+    const fit = block(tree);
+    expect(withProp(fit, "data-tso-fit-enlarged").map(textOf)).toEqual([
+      "Errors of (Rp/Rs)^2 and Rp/Rs in 1 of 2 fitted bins multiplied by their beta for correlated noise (time-averaging test): the error columns and the plot quote them. The formal errors and beta of each bin are in the last three columns.",
+    ]);
+    const table = withProp(fit, "data-tso-fit-table");
+    expect(elementsOf<Props>(table[0]).filter((element) => element.type === "th").map(textOf)).toEqual([
+      "band",
+      "(Rp/Rs)^2",
+      "error",
+      "Rp/Rs",
+      "error",
+      "chi2 / dof",
+      "in transit / points",
+      "quick look",
+      "remark",
+      "formal error",
+      "formal Rp/Rs error",
+      "beta",
+    ]);
+    const shown = fitRows(tree).map((tr) => cells(tr).map(textOf));
+    expect(shown[0]).toEqual(["0.6 to 1 um", "0.0102", "0.00066", "0.1", "0.0033", "250.5 / 237", "18 / 240", "0.9674", "", "0.0002", "0.001", "3.28"]);
+    expect(shown[1]).toEqual(["1 to 2 um", "0.0098", "0.0002", "0.1", "0.001", "250.5 / 237", "18 / 240", "0.9833", "", "", "", ""]);
+
+    const { tree: white } = await fitWith(FITTED);
+    expect(withProp(block(white), "data-tso-fit-enlarged")).toEqual([]);
+    expect(fitRows(white).map((tr) => cells(tr).length)).toEqual([9, 9]);
+  });
+
   it("says when the two series cannot share a scale, lists the warnings of each bin, and draws the fit without a quick-look window", async () => {
     typeOrbit();
     const { tree: grazing } = await fitWith(

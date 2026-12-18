@@ -30,7 +30,7 @@ vi.mock("../../../context/PreviewContext", () => ({
   }),
   useHistContext: () => ({ stfParams: { shadow: 0, midtone: 0.5, highlight: 1 }, histData: null, histDataPath: null }),
   useCubeContext: () => ({ isCube: false, isSpectralCube: false }),
-  useRenderContext: () => ({ processed: screen.processed }),
+  useRenderContext: () => ({ processed: screen.processed, chain: { steps: {}, psfKernel: null, base: null } }),
   useDisplayContext: () => ({ display: DEFAULT_DISPLAY_SETTINGS, limits: null, lut: null, limitsLoading: false }),
   useDisplayedImage: () => ({
     path: screen.processed?.fitsPath ?? RGB,

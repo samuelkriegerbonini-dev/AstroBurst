@@ -131,7 +131,11 @@ interface ImageDataStub {
 }
 
 function stripAtPixelRatio(dpr: number, cssWidth: number): { canvas: CanvasStub; drawn: ImageDataStub[] } {
-  vi.stubGlobal("window", { devicePixelRatio: dpr });
+  return stripOn({ devicePixelRatio: dpr }, cssWidth);
+}
+
+function stripOn(screen: object, cssWidth: number): { canvas: CanvasStub; drawn: ImageDataStub[] } {
+  vi.stubGlobal("window", screen);
   const drawn: ImageDataStub[] = [];
   const ctx = {
     setTransform: () => {},
@@ -167,5 +171,59 @@ describe("Colorbar strip resolution", () => {
     expect(canvas.width).toBe(200);
     expect(canvas.height).toBe(COLORBAR_HEIGHT_PX);
     expect(drawn.at(-1)?.width).toBe(200);
+  });
+});
+
+interface ResolutionQuery {
+  media: string;
+  listeners: Set<() => void>;
+}
+
+function monitorScreen(dpr: number) {
+  const queries: ResolutionQuery[] = [];
+  const screen = {
+    devicePixelRatio: dpr,
+    matchMedia: (media: string) => {
+      const query: ResolutionQuery = { media, listeners: new Set() };
+      queries.push(query);
+      return {
+        media,
+        matches: true,
+        addEventListener: (_type: string, listener: () => void) => query.listeners.add(listener),
+        removeEventListener: (_type: string, listener: () => void) => query.listeners.delete(listener),
+      };
+    },
+  };
+  return { screen, queries };
+}
+
+describe("Colorbar after the window moves to another monitor", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("redraws the strip at the new device pixel ratio when only the ratio changes", () => {
+    const { screen, queries } = monitorScreen(1);
+    const { canvas, drawn } = stripOn(screen, 200);
+    expect(canvas.width).toBe(200);
+    const armed = queries.filter((query) => query.listeners.size > 0);
+    expect(armed.map((query) => query.media)).toEqual(["(resolution: 1dppx)"]);
+    screen.devicePixelRatio = 2;
+    for (const listener of [...armed[0].listeners]) listener();
+    draw(null);
+    expect(canvas.width).toBe(400);
+    expect(canvas.height).toBe(COLORBAR_HEIGHT_PX * 2);
+    expect(drawn.at(-1)?.width).toBe(400);
+  });
+
+  it("listens again at the new ratio and drops the listener of the old one", () => {
+    const { screen, queries } = monitorScreen(1);
+    stripOn(screen, 200);
+    const first = queries.find((query) => query.listeners.size > 0);
+    screen.devicePixelRatio = 1.5;
+    for (const listener of [...(first?.listeners ?? [])]) listener();
+    draw(null);
+    expect(first?.listeners.size).toBe(0);
+    expect(queries.filter((query) => query.listeners.size > 0).map((query) => query.media)).toEqual(["(resolution: 1.5dppx)"]);
   });
 });

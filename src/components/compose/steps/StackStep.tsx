@@ -9,7 +9,8 @@ import { getOutputDir } from "../../../infrastructure/tauri";
 import { RunButton, Slider, Toggle, WarningList } from "../../ui";
 import { useComposeWizardContext, type WizardAction, type WizardStackRun } from "../../../context/ComposeWizardContext";
 import { resolveEffectivePath } from "../../../hooks/useFileStore";
-import { STACK_PROGRESS_EVENT, type CombineMethod, type NormalizationMethod } from "../../../shared/types/stacking";
+import { STACK_PROGRESS_EVENT, type CombineMethod, type NormalizationMethod, type StackCompanionPlanes } from "../../../shared/types/stacking";
+import { companionPlanesLine } from "../../../utils/stackingOutputs";
 import {
   boundRejectionSettings,
   COMBINE_OPTIONS,
@@ -69,6 +70,7 @@ interface StackDisplayResult {
   rejected_pixels?: number;
   elapsed_ms?: number;
   warnings?: string[];
+  companion_planes?: StackCompanionPlanes | null;
   method?: string;
   settingsKey?: string;
 }
@@ -565,6 +567,7 @@ export default function StackStep({ state, dispatch, onStacked }: StackStepProps
                 <span>
                   Last stack ({result.method}): {result.frame_count} frames, {formatCount(result.rejected_pixels ?? 0)} rejected px, {result.elapsed_ms ?? "?"}ms
                 </span>
+                {result.companion_planes && <span data-companion-planes>{companionPlanesLine(result.companion_planes)}</span>}
                 {resultSettingsChanged && <span className="text-amber-400">Settings changed since this stack.</span>}
               </div>
             )}

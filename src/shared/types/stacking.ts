@@ -55,7 +55,17 @@ export interface StackFrameAlignment {
   residual_px?: number | null;
 }
 
-export type StackWeightKind = "frames" | "weights" | "ivar" | "weights_ivar" | "overlap" | "overlap_ivar" | "mixed";
+export type StackWeightKind =
+  | "frames"
+  | "weights"
+  | "ivar"
+  | "weights_ivar"
+  | "overlap"
+  | "overlap_ivar"
+  | "relative"
+  | "weights_relative"
+  | "overlap_relative"
+  | "mixed";
 
 export interface StackCompanionPlanes {
   error_extension: string | null;

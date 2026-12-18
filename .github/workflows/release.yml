@@ -42,6 +42,8 @@ jobs:
           - platform: macos-latest
             target: universal-apple-darwin
     runs-on: ${{ matrix.platform }}
+    env:
+      UPDATER_SIGNING: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -69,9 +71,12 @@ jobs:
         run: node scripts/fetch-tier0.mjs
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@v0
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tauriScript: pnpm tauri
-          args: ${{ matrix.platform == 'macos-latest' && '--target universal-apple-darwin' || format('--target {0}', matrix.target) }}
+          args: ${{ format('{0}{1}', matrix.platform == 'macos-latest' && '--target universal-apple-darwin' || format('--target {0}', matrix.target), env.UPDATER_SIGNING == 'true' && ' --config src-tauri/tauri.updater.conf.json' || '') }}
       - name: Collect the copyright files of the Ubuntu packages the AppImage takes files from
         if: matrix.platform == 'ubuntu-22.04'
         run: |
@@ -85,8 +90,14 @@ jobs:
           rm -rf squashfs-root
       - name: Rebuild the AppImage with those copyright files inside and check it
         if: matrix.platform == 'ubuntu-22.04'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          pnpm tauri bundle --bundles appimage --target x86_64-unknown-linux-gnu --config '{"bundle":{"resources":{"../appimage-libraries/":"licenses/appimage-libraries/"}}}'
+          UPDATER_CONFIG=()
+          if [ "$UPDATER_SIGNING" = "true" ]; then UPDATER_CONFIG=(--config src-tauri/tauri.updater.conf.json); fi
+          rm -f src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage.sig
+          pnpm tauri bundle --bundles appimage --target x86_64-unknown-linux-gnu --config '{"bundle":{"resources":{"../appimage-libraries/":"licenses/appimage-libraries/"}}}' "${UPDATER_CONFIG[@]}"
           shopt -s nullglob
           IMAGES=(src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage)
           if [ ${#IMAGES[@]} -ne 1 ]; then echo "expected one AppImage, found ${#IMAGES[@]}"; exit 1; fi
@@ -107,6 +118,25 @@ jobs:
           cp data/* astroburst-${VERSION}/data/
           node scripts/fetch-tier0.mjs --verify astroburst-${VERSION}/lib/AstroBurst/catalogs
           tar czf astroburst-${VERSION}-linux-x86_64.tar.gz astroburst-${VERSION}
+      - name: Write the SHA-256 of each installer
+        continue-on-error: true
+        shell: bash
+        env:
+          SUMS: SHA256SUMS-${{ matrix.target }}.txt
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then SUM=(shasum -a 256 -b); else SUM=(sha256sum -b); fi
+          OUT="$PWD/$SUMS"
+          rm -f "$OUT"
+          FILES=()
+          while IFS= read -r FILE; do FILES+=("$FILE"); done < <(
+            find src-tauri/target -type f -path '*/release/bundle/*' \( -name '*.deb' -o -name '*.AppImage' -o -name '*.rpm' -o -name '*.msi' -o -name '*.exe' -o -name '*.dmg' \) | sort
+            find . -maxdepth 1 -type f -name 'astroburst-*-linux-x86_64.tar.gz' | sort
+          )
+          if [ ${#FILES[@]} -eq 0 ]; then echo "no installer found to sum"; exit 1; fi
+          for FILE in "${FILES[@]}"; do
+            (cd "$(dirname "$FILE")" && "${SUM[@]}" "$(basename "$FILE")") >> "$OUT"
+          done
+          cat "$OUT"
       - name: Upload artifacts to release
         uses: softprops/action-gh-release@v2
         with:
@@ -119,7 +149,10 @@ jobs:
             src-tauri/target/**/release/bundle/**/*.msi
             src-tauri/target/**/release/bundle/**/*.exe
             src-tauri/target/**/release/bundle/**/*.dmg
+            src-tauri/target/**/release/bundle/**/*.app.tar.gz
+            src-tauri/target/**/release/bundle/**/*.sig
             astroburst-*-linux-x86_64.tar.gz
+            SHA256SUMS-*.txt
 
   publish:
     needs: build
@@ -128,6 +161,26 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build latest.json for the in-app updater from the signed assets of the draft release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf updater-manifest
+          mkdir -p updater-manifest/signatures
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > updater-manifest/assets.txt
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq '.body' > updater-manifest/notes.md
+          if grep -q '\.sig$' updater-manifest/assets.txt; then
+            gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern '*.sig' --dir updater-manifest/signatures
+          fi
+          node scripts/updater-manifest.mjs "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" updater-manifest/assets.txt updater-manifest/signatures updater-manifest/notes.md updater-manifest/latest.json
+          if [ -f updater-manifest/latest.json ]; then
+            gh release upload "$GITHUB_REF_NAME" updater-manifest/latest.json --repo "$GITHUB_REPOSITORY" --clobber
+          fi
       - name: Publish Release
         uses: softprops/action-gh-release@v2
         with:

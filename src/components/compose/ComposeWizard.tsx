@@ -1,6 +1,8 @@
 import { useState, useCallback, useEffect, useId, useMemo, useRef, lazy, Suspense, type ReactNode } from "react";
 import { Loader2, ChevronLeft, ChevronRight, Check, ArrowRight, RotateCcw } from "lucide-react";
-import { useDoneFilesContext, useNarrowbandContext, useFileContext, useHistContext, useRenderActions } from "../../context/PreviewContext";
+import { useDoneFilesContext, useNarrowbandContext, useFileContext, useHistContext, useRenderActions, useDisplayedImage } from "../../context/PreviewContext";
+import { useShownSource } from "../../hooks/useShownSource";
+import { histogramOnPath } from "../../utils/previewShell";
 import { useCompositeActions, useCompositeStf } from "../../context/CompositeContext";
 import { useComposeWizardContext, useWizardCompositeDims } from "../../context/ComposeWizardContext";
 import { useCompositeMode } from "../../hooks/useCompositeMode";
@@ -89,43 +91,53 @@ function CompositeInfoBar({ fileBar }: { fileBar: ReactNode }) {
   );
 }
 
-export function MiniInfoBar({ compositeReady = false }: { compositeReady?: boolean }) {
-  const { file } = useFileContext();
-  const { histData, stfParams } = useHistContext();
+function ShownImageInfoBar() {
+  const { histData, histDataPath, stfParams } = useHistContext();
+  const displayed = useDisplayedImage();
+  const described = useShownSource()?.file ?? null;
+  const dims = displayed.dimensions;
+  const stats = displayed.previewOnly ? null : histogramOnPath(histData, histDataPath, displayed.path);
+  const header = described?.result?.header;
 
-  if (!file) return null;
-
-  const fileBar = (
+  return (
     <InfoBarRow>
-      {file.result?.dimensions && (
+      {dims && (
         <span className="text-zinc-500 shrink-0">
-          {file.result.dimensions[0]}&times;{file.result.dimensions[1]}
+          {dims[0]}&times;{dims[1]}
         </span>
       )}
-      {histData && (
+      {stats && (
         <>
           <span className="text-zinc-600 shrink-0">
-            mean={histData.mean?.toFixed(2)} median={histData.median?.toFixed(2)}{" "}
-            <span title={SIGMA_MAD_TITLE}>{SIGMA_MAD_LABEL}={histData.sigma?.toFixed(2)}</span>
+            mean={stats.mean?.toFixed(2)} median={stats.median?.toFixed(2)}{" "}
+            <span title={SIGMA_MAD_TITLE}>{SIGMA_MAD_LABEL}={stats.sigma?.toFixed(2)}</span>
           </span>
           <span style={{ color: "var(--ab-border-strong)" }}>|</span>
           <StfReadout stf={stfParams} />
         </>
       )}
-      {file.result?.header && (
+      {described && header && (
         <>
           <span style={{ color: "var(--ab-border-strong)" }}>|</span>
           <span className="text-zinc-600 truncate shrink-0">
             {[
-              file.result.header.TELESCOP,
-              file.result.header.INSTRUME,
-              displayFilterValue(file),
+              header.TELESCOP,
+              header.INSTRUME,
+              displayFilterValue(described),
             ].filter(Boolean).join(" ")}
           </span>
         </>
       )}
     </InfoBarRow>
   );
+}
+
+export function MiniInfoBar({ compositeReady = false }: { compositeReady?: boolean }) {
+  const { file } = useFileContext();
+
+  if (!file) return null;
+
+  const fileBar = <ShownImageInfoBar />;
 
   return compositeReady ? <CompositeInfoBar fileBar={fileBar} /> : fileBar;
 }

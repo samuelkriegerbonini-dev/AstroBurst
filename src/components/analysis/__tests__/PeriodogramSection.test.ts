@@ -3,10 +3,13 @@ import type { ReactElement } from "react";
 
 const backend = vi.hoisted(() => ({
   search: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
+  bls: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
+  save: vi.fn<(...args: unknown[]) => Promise<string | null>>(),
 }));
 
 vi.mock("react", async (io) => (await import("../../../test/hookRuntime")).reactWithFakeHooks(await io()));
-vi.mock("../../../services/periodogram", () => ({ lightCurvePeriodogram: backend.search }));
+vi.mock("../../../services/periodogram", () => ({ lightCurvePeriodogram: backend.search, lightCurveBls: backend.bls }));
+vi.mock("../../../utils/spectrumExport", async (io) => ({ ...(await io<Record<string, unknown>>()), saveCsvDialog: backend.save }));
 
 import { hooks } from "../../../test/hookRuntime";
 import { elementsOf, textOf } from "../../../test/elementTree";
@@ -17,9 +20,15 @@ import { measurementLog } from "../../../utils/measurementLog";
 import type { LightCurveDoc } from "../../../shared/types/lightCurve";
 import type { PeriodogramSearch } from "../../../services/periodogram";
 import { periodogramAliasWarning, periodogramRangeText } from "../../../utils/lightCurveInputs";
+import { blsAutomaticInputs, blsEntry, blsRangeText, seriesSpan } from "../../../utils/blsSearch";
+import { formatSignificant } from "../../../utils/formatSignificant";
+import { formatWithUncertainty } from "../../../utils/formatUncertainty";
+import type { BlsResult } from "../../../shared/types/periodogram";
 import ProfilePlot from "../../regions/ProfilePlot";
 import ErrorAlert from "../../ui/ErrorAlert";
 import type { PeriodogramSectionProps } from "../PeriodogramSection";
+import { transitFitStore } from "../../../hooks/useTransitFitStore";
+import { blsStart, DEFAULT_TRANSIT_FIT_SETUP, setupFromPeriodSearch, type TransitFitSetup } from "../../../utils/transitFitSetup";
 
 const { default: PeriodogramSection } = await import("../PeriodogramSection");
 
@@ -158,6 +167,8 @@ describe("PeriodogramSection", () => {
   beforeEach(() => {
     hooks.mount();
     backend.search.mockReset();
+    backend.bls.mockReset();
+    backend.save.mockReset();
     vi.spyOn(measurementLog, "append");
     lightCurveStore.remove(G);
     lightCurveStore.put(G, [DOC]);
@@ -209,7 +220,8 @@ describe("PeriodogramSection", () => {
     expect(periodogram.xLabel).toBe("frequency (cycles per day)");
     expect(periodogram.yLabel).toBe("power");
     expect(periodogram.series).toEqual([{ x: RES.frequency, y: RES.power, color: "#67e8f9", label: "power", mode: "line" }]);
-    expect(periodogram.referenceLines).toEqual([{ axis: "x", value: 0.3453919564046009, label: "P = 2.89526 d" }]);
+    expect(periodogram.referenceLines).toEqual([{ axis: "x", value: 0.3453919564046009, label: "P = 2.89526 d", labelAt: "top" }]);
+    expect(periodogram.legend).toBe("none");
     expect(periodogram.height).toBe(130);
     expect(periodogram.toolbar).toBe(true);
     expect(periodogram.logToggle).toBe(false);
@@ -430,19 +442,19 @@ describe("PeriodogramSection", () => {
     lightCurveStore.patchView(G, { window: { start: 2460312, end: 2460313 } });
     let tree = await searched(model());
     click(button(tree, "Fold at this period"));
-    expect(lightCurveStore.getView(G).fold).toEqual({ periodDays: 2.895261402175141, t0: 2460312.5 });
+    expect(lightCurveStore.getView(G).fold).toEqual({ periodDays: 2.895261, t0: 2460312.5 });
 
     hooks.mount();
     lightCurveStore.patchView(G, { window: null, fold: null });
     tree = await searched(model());
     click(button(tree, "Fold at this period"));
-    expect(lightCurveStore.getView(G).fold).toEqual({ periodDays: 2.895261402175141, t0: 2460310 });
+    expect(lightCurveStore.getView(G).fold).toEqual({ periodDays: 2.895261, t0: 2460310 });
 
     hooks.mount();
     lightCurveStore.patchView(G, { fold: null, excluded: [0] });
     tree = await searched(model());
     click(button(tree, "Fold at this period"));
-    expect(lightCurveStore.getView(G).fold).toEqual({ periodDays: 2.895261402175141, t0: DOC.time[1] });
+    expect(lightCurveStore.getView(G).fold).toEqual({ periodDays: 2.895261, t0: DOC.time[1] });
   });
 
   it("the fold fields write the store, Unfold clears it, and the folded curve is drawn against phase", () => {
@@ -509,6 +521,26 @@ describe("PeriodogramSection", () => {
     expect(lightCurveStore.getView(G).fold).toBeNull();
   });
 
+  it("Use in transit fit sends the Lomb-Scargle period alone", async () => {
+    transitFitStore.setSetup(G, "v", { ...DEFAULT_TRANSIT_FIT_SETUP, period: "5", rp: { text: "0.1", free: true } });
+    const m = model();
+    let tree = await searched(m);
+    const use = button(tree, "Use in transit fit")!;
+    expect(use.disabled).toBe(false);
+    expect(use.title).toBe("Fill the period of the transit fit; nothing is fitted until Fit is pressed there");
+    click(use);
+    expect(transitFitStore.get(G, "v").setup).toEqual({ ...DEFAULT_TRANSIT_FIT_SETUP, period: "2.895261", rp: { text: "0.1", free: true } });
+    tree = render(m);
+    expect(markedText(tree, "data-handoff")).toBe("Sent to the transit fit: period 2.895261 d. Nothing is fitted until Fit is pressed there.");
+    click(button(tree, "Fold at this period"));
+    render(model());
+    tree = render(model());
+    expect(field(tree, "fold period d")!.value).toBe("2.895261");
+    tree = await searched(m);
+    expect(marked(tree, "data-handoff")).toHaveLength(0);
+    transitFitStore.removeGroup(G);
+  });
+
   it("Log period search appends the entry of the result", async () => {
     const m = model();
     const tree = await searched(m);
@@ -534,5 +566,315 @@ describe("PeriodogramSection", () => {
     expect(vi.mocked(measurementLog.append).mock.calls[1][0]).toEqual(
       periodogramEntry({ doc: m.doc, valueName: m.yLabel, result: RES, minFrequency: 0.1, maxFrequency: null, fold }),
     );
+  });
+
+  describe("box least squares", () => {
+    const BLS: BlsResult = {
+      period: [1.9, 2.0, 2.1],
+      power: [10.5, 120.25, 9.75],
+      best_period: 2.0,
+      best_power: 120.25,
+      best_transit_time: 2460310.37,
+      best_duration: 0.12,
+      best_depth: 0.0101,
+      best_depth_err: 0.00042,
+      best_depth_snr: 24.05,
+      best_log_likelihood: 120.25,
+      n_transits: 6,
+      n_in_transit: 36,
+      transit_times: [2460310.37, 2460312.37],
+      per_transit_count: [6, 6],
+      depth_odd: 0.0102,
+      depth_odd_err: 0.0006,
+      depth_even: 0.01,
+      depth_even_err: 0.0006,
+      odd_even_mismatch_sigma: 0.24,
+      n_points: 40,
+      n_dropped: 0,
+      n_periods: 3,
+      baseline_days: 14.43,
+      cadence_days: 0.37,
+      min_period: 1.9,
+      max_period: 2.1,
+      min_duration: 0.3,
+      max_duration: 0.3,
+      frequency_step: 0.025,
+      frequency_factor: 1,
+      durations: [0.3],
+      oversample: 10,
+      objective: "likelihood",
+      weighted: true,
+      assumed_error: null,
+      notes: ["bls note"],
+      warnings: ["bls warning"],
+      elapsed_ms: 4,
+    };
+    const AUTOMATIC = { minPeriod: null, maxPeriod: null, minDuration: null, maxDuration: null };
+
+    function choose(tree: unknown, label: string, value: string): void {
+      (field(tree, label)!.onChange as (e: { target: { value: string } }) => void)({ target: { value } });
+    }
+
+    function blsMode(m: LightCurveModel): unknown {
+      choose(render(m), "method", "bls");
+      return render(m);
+    }
+
+    async function blsSearched(m: LightCurveModel, result: BlsResult = BLS): Promise<unknown> {
+      blsMode(m);
+      backend.bls.mockResolvedValueOnce(result);
+      click(searchButton(render(m)));
+      await settle();
+      return render(m);
+    }
+
+    function automaticLines(tree: unknown): [string, string][] {
+      return marked(tree, "data-automatic").map((e) => [String(e.props["data-automatic"]), textOf(e.props.children)]);
+    }
+
+    function row(tree: unknown, name: string): string {
+      return textOf(all(tree).find((e) => e.props["data-row"] === name));
+    }
+
+    it("the method choice shows the BLS inputs with the automatic values of the series and sends what is typed", () => {
+      const m = model();
+      let tree = render(m);
+      expect(field(tree, "method")!.value).toBe("lomb_scargle");
+      expect(field(tree, "shortest duration d")).toBeUndefined();
+      tree = blsMode(m);
+      expect(field(tree, "method")!.value).toBe("bls");
+      const automatic = blsAutomaticInputs(seriesSpan(periodogramInput(m).time)!, AUTOMATIC);
+      expect(automatic).toEqual({ minPeriod: 0.6, maxPeriod: (DOC.time[39] - DOC.time[0]) / 2, minDuration: 0.3, maxDuration: 0.3 });
+      for (const label of ["shortest period d", "longest period d", "shortest duration d", "longest duration d"]) {
+        expect(field(tree, label)!.placeholder).toBe("automatic");
+      }
+      expect(automaticLines(tree)).toEqual([
+        ["shortest period d", "automatic 0.6 d"],
+        ["longest period d", "automatic 7.215 d"],
+        ["shortest duration d", "automatic 0.3 d"],
+        ["longest duration d", "automatic 0.3 d"],
+      ]);
+      expect(field(tree, "objective")!.value).toBe("likelihood");
+      backend.bls.mockReturnValue(new Promise(() => {}));
+      click(searchButton(tree));
+      expect(backend.search).not.toHaveBeenCalled();
+      const input = periodogramInput(m);
+      expect(backend.bls.mock.calls[0]).toEqual([input.time, input.value, input.err, { ...AUTOMATIC, objective: "likelihood" }]);
+
+      hooks.mount();
+      tree = blsMode(m);
+      type(tree, "shortest period d", "0.5");
+      tree = render(m);
+      type(tree, "longest duration d", "0.2");
+      tree = render(m);
+      choose(tree, "objective", "snr");
+      tree = render(m);
+      expect(automaticLines(tree)).toEqual([
+        ["longest period d", "automatic 7.215 d"],
+        ["shortest duration d", "automatic 0.2 d"],
+      ]);
+      click(searchButton(tree));
+      expect(backend.bls.mock.calls[1][3]).toEqual({ minPeriod: 0.5, maxPeriod: null, minDuration: null, maxDuration: 0.2, objective: "snr" });
+
+      type(tree, "longest duration d", "0.6");
+      tree = render(m);
+      const refused = "the longest duration must be below the shortest period";
+      expect(searchButton(tree).disabled).toBe(true);
+      expect(searchButton(tree).title).toBe(refused);
+      expect(markedText(tree, "data-search-hint")).toBe(refused);
+    });
+
+    it("keeps the labels of a row level when one field of the row is typed and its automatic line hides", () => {
+      const m = model();
+      function linesAbove(tree: unknown, label: string): number {
+        const container = all(tree).find(
+          (e) => e.type === "div" && Array.isArray(e.props.children) && (e.props.children as unknown[]).some(
+            (child) => child !== null && typeof child === "object" && (child as ReactElement<Props>).type === "label" && textOf((child as ReactElement<Props>).props.children) === label,
+          ),
+        );
+        return (container!.props.children as unknown[]).filter(Boolean).length;
+      }
+      let tree = blsMode(m);
+      expect(linesAbove(tree, "shortest period d")).toBe(linesAbove(tree, "longest period d"));
+      type(tree, "longest period d", "5");
+      tree = render(m);
+      type(tree, "shortest duration d", "0.1");
+      tree = render(m);
+      expect(automaticLines(tree).map(([label]) => label)).toEqual(["shortest period d", "longest duration d"]);
+      expect(linesAbove(tree, "longest period d")).toBe(linesAbove(tree, "shortest period d"));
+      expect(linesAbove(tree, "shortest duration d")).toBe(linesAbove(tree, "longest duration d"));
+    });
+
+    it("the result is drawn against period and the best box is printed as a table", async () => {
+      const m = model();
+      const tree = await blsSearched(m);
+      const drawn = plots(tree);
+      expect(drawn).toHaveLength(1);
+      expect(drawn[0].xLabel).toBe("period (d)");
+      expect(drawn[0].yLabel).toBe("power (log likelihood)");
+      expect(drawn[0].series).toEqual([{ x: BLS.period, y: BLS.power, color: "#67e8f9", label: "power", mode: "line" }]);
+      expect(drawn[0].referenceLines).toEqual([{ axis: "x", value: 2, label: "P = 2 d", labelAt: "top" }]);
+      expect(drawn[0].legend).toBe("none");
+      expect(drawn[0].csvName).toBe("lightcurve_bls");
+      expect(markedText(tree, "data-bls-range")).toBe(blsRangeText(BLS));
+      expect(row(tree, "period")).toBe("period2 d");
+      expect(row(tree, "mid-transit")).toBe(`mid-transit time (${m.xLabel})${Number((BLS.best_transit_time - m.offset).toFixed(6))}`);
+      expect(row(tree, "duration")).toBe("duration0.12 d (2.88 h)");
+      expect(row(tree, "depth")).toBe(`depth${formatWithUncertainty(0.0101, 0.00042)}`);
+      expect(row(tree, "snr")).toBe("signal to noise24.1");
+      expect(row(tree, "transits")).toBe("transits6 with points, 36 points in transit");
+      expect(row(tree, "odd-even")).toBe(
+        `odd / even depth${formatWithUncertainty(0.0102, 0.0006)} / ${formatWithUncertainty(0.01, 0.0006)}, ${formatSignificant(0.24, 2)} sigma apart`,
+      );
+      const warnings = marked(tree, "data-bls-warning");
+      expect(warnings.map((e) => textOf(e.props.children))).toEqual(["bls warning"]);
+      const elements = all(tree);
+      expect(elements.indexOf(warnings[0])).toBeLessThan(elements.findIndex((e) => e.type === ProfilePlot));
+      const notes = marked(tree, "data-bls-notes")[0];
+      expect(elementsOf<Props>(notes).filter((e) => e.type === "li").map((e) => textOf(e.props.children))).toEqual(["bls note"]);
+      for (const label of ["Fold at this period", "Log period search", "Save CSV"]) expect(button(tree, label)).toBeDefined();
+      expect(all(tree).find((e) => e.props.label === "Copy CSV")).toBeDefined();
+      expect(marked(tree, "data-stale-search")).toHaveLength(0);
+
+      hooks.mount();
+      const plain = await blsSearched(m, { ...BLS, objective: "snr", depth_odd: null, depth_odd_err: null, odd_even_mismatch_sigma: null });
+      expect(plots(plain)[0].yLabel).toBe("power (depth signal to noise)");
+      expect(row(plain, "odd-even")).toBe("odd / even depth--");
+    });
+
+    it("Fold at this period uses the best period with the mid-transit time as epoch", async () => {
+      const tree = await blsSearched(model());
+      click(button(tree, "Fold at this period"));
+      expect(lightCurveStore.getView(G).fold).toEqual({ periodDays: 2, t0: 2460310.37 });
+    });
+
+    it("Log period search appends the BLS entry with the typed inputs", async () => {
+      const m = model();
+      blsMode(m);
+      type(render(m), "longest period d", "2.1");
+      const tree = await blsSearched(m);
+      click(button(tree, "Log period search"));
+      expect(measurementLog.append).toHaveBeenCalledWith(
+        blsEntry({ doc: m.doc, valueName: m.yLabel, result: BLS, typed: { ...AUTOMATIC, maxPeriod: 2.1 }, fold: null }),
+      );
+    });
+
+    it("Save CSV and Copy CSV give the power per period with its provenance", async () => {
+      const m = model();
+      backend.save.mockResolvedValueOnce("C:/out/v_bls.csv");
+      let tree = await blsSearched(m);
+      click(button(tree, "Save CSV"));
+      await settle();
+      expect(backend.save).toHaveBeenCalledTimes(1);
+      const [text, name, title] = backend.save.mock.calls[0] as [string, string, string];
+      expect(name).toBe("lightcurve_bls.csv");
+      expect(title).toBe("Save the period search");
+      expect(text.split("\r\n").slice(1, 3)).toEqual([expect.stringMatching(/^# exported_utc: /), "# file: v.csv"]);
+      expect(text).toContain("# method: box least squares\r\n");
+      expect(text).toContain("period_d,power\r\n1.9,10.5\r\n2,120.25\r\n2.1,9.75\r\n");
+      tree = render(m);
+      expect(markedText(tree, "data-bls-saved")).toBe("Saved C:/out/v_bls.csv");
+      const copied = (all(tree).find((e) => e.props.label === "Copy CSV")!.props.text as () => string)();
+      expect(copied).toContain("# best_period_d: 2\r\n");
+    });
+
+    it("the result is marked stale when the curve or an input changes, and each method keeps its own result", async () => {
+      const m = model();
+      let tree = await blsSearched(m);
+      lightCurveStore.patchView(G, { excluded: [3] });
+      tree = render(model());
+      expect(markedText(tree, "data-stale-search")).toBe("The curve changed since this search; search again.");
+      lightCurveStore.patchView(G, { excluded: [] });
+      tree = render(model());
+      expect(marked(tree, "data-stale-search")).toHaveLength(0);
+      type(tree, "longest duration d", "0.25");
+      tree = render(model());
+      expect(markedText(tree, "data-stale-search")).toBe("The inputs changed since this search; search again.");
+      choose(tree, "method", "lomb_scargle");
+      tree = render(model());
+      expect(plots(tree)).toHaveLength(0);
+      expect(field(tree, "shortest period d")!.placeholder).toBe("automatic");
+      expect(marked(tree, "data-automatic")).toHaveLength(0);
+      choose(tree, "method", "bls");
+      tree = render(model());
+      expect(plots(tree)).toHaveLength(1);
+    });
+
+    it("Use in transit fit fills the starting values of the transit fit from the best box, keeps the free flags and fits nothing", async () => {
+      const before: TransitFitSetup = { ...DEFAULT_TRANSIT_FIT_SETUP, rp: { text: "", free: false }, baselineOrder: 2 };
+      transitFitStore.setSetup(G, "v", before);
+      const m = model();
+      let tree = await blsSearched(m);
+      expect(marked(tree, "data-handoff")).toHaveLength(0);
+      const use = button(tree, "Use in transit fit")!;
+      expect(use.disabled).toBe(false);
+      expect(use.title).toBe(
+        "Fill the period, mid-transit time, Rp/Rs from the depth and a/Rs from the duration in the transit fit; nothing is fitted until Fit is pressed there",
+      );
+      click(use);
+      const input = periodogramInput(m);
+      const expected = setupFromPeriodSearch(before, blsStart(BLS, { quantity: "flux", normalised: false, value: input.value }), m.offset);
+      const record = transitFitStore.get(G, "v");
+      expect(record.setup).toEqual(expected);
+      expect(record.setup.period).toBe("2");
+      expect(record.setup.t0.text).toBe("0.37");
+      expect(record.setup.rp.free).toBe(false);
+      expect(record.setup.baselineOrder).toBe(2);
+      expect(record.result).toBeNull();
+      expect(record.request).toBeNull();
+      tree = render(m);
+      expect(markedText(tree, "data-handoff")).toBe(
+        `Sent to the transit fit: period 2 d, mid-transit time 0.37, Rp/Rs ${expected.rp.text}, a/Rs ${expected.a_rs.text}, impact parameter b 0.3. Nothing is fitted until Fit is pressed there.`,
+      );
+
+      lightCurveStore.patchView(G, { excluded: [3] });
+      tree = render(model());
+      expect(button(tree, "Use in transit fit")!.disabled).toBe(true);
+      expect(button(tree, "Use in transit fit")!.title).toBe("The curve changed since this search; search again.");
+      transitFitStore.removeGroup(G);
+    });
+
+    it("Use in transit fit and Fold at this period send the period rounded once, the same number in the line and the fields", async () => {
+      transitFitStore.setSetup(G, "v", DEFAULT_TRANSIT_FIT_SETUP);
+      const noisy: BlsResult = { ...BLS, best_period: 2.3449958522389136, frequency_step: 0.000001 };
+      const m = model();
+      let tree = await blsSearched(m, noisy);
+      click(button(tree, "Use in transit fit"));
+      expect(transitFitStore.get(G, "v").setup.period).toBe("2.34499585");
+      tree = render(m);
+      expect(markedText(tree, "data-handoff")!.startsWith("Sent to the transit fit: period 2.34499585 d, mid-transit time 0.37,")).toBe(true);
+      click(button(tree, "Fold at this period"));
+      expect(lightCurveStore.getView(G).fold).toEqual({ periodDays: 2.34499585, t0: 2460310.37 });
+      render(model());
+      tree = render(model());
+      expect(field(tree, "fold period d")!.value).toBe("2.34499585");
+      transitFitStore.removeGroup(G);
+    });
+
+    it("Use in transit fit sends only the period when the curve is in magnitudes", async () => {
+      const mag: LightCurveDoc = { ...DOC, quantity: "diff_mag", unit: "mag" };
+      lightCurveStore.put(G, [mag]);
+      const m = lightCurveModel(mag, lightCurveStore.getView(G));
+      const tree = await blsSearched(m);
+      const use = button(tree, "Use in transit fit")!;
+      expect(use.title).toBe(
+        "Fill the period of the transit fit; the box of a curve in magnitudes is not a dip in flux, so its time, depth and duration are not sent",
+      );
+      click(use);
+      expect(transitFitStore.get(G, "v").setup).toEqual({ ...DEFAULT_TRANSIT_FIT_SETUP, period: "2" });
+      expect(markedText(render(m), "data-handoff")).toBe("Sent to the transit fit: period 2 d. Nothing is fitted until Fit is pressed there.");
+      transitFitStore.removeGroup(G);
+    });
+
+    it("an error of the BLS command is shown", async () => {
+      const m = model();
+      blsMode(m);
+      backend.bls.mockReturnValueOnce(Promise.reject(new Error("the longest duration 0.6 d must be shorter than the shortest period 0.5 d")));
+      click(searchButton(render(m)));
+      await settle();
+      const tree = render(m);
+      expect(alertMessage(tree)).toBe("the longest duration 0.6 d must be shorter than the shortest period 0.5 d");
+      expect(plots(tree)).toHaveLength(0);
+    });
   });
 });

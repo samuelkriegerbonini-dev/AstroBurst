@@ -325,8 +325,9 @@ pub fn stack_copies(config: &StackConfig) -> bool {
 fn companion_pixels(paths: &[String], sizes: &[FrameSize]) -> (u64, u64) {
     paths.iter().zip(sizes).fold((0u64, 0u64), |(sigma, masked), (path, size)| {
         let kinds = companion_kinds(path);
+        let float_planes = u64::from(kinds.sigma) + u64::from(kinds.weight);
         (
-            sigma.saturating_add(if kinds.sigma { size.pixels() } else { 0 }),
+            sigma.saturating_add(size.pixels().saturating_mul(float_planes)),
             masked.saturating_add(if kinds.mask { size.pixels() } else { 0 }),
         )
     })

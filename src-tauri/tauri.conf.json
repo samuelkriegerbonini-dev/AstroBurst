@@ -1,6 +1,6 @@
 {
   "productName": "AstroBurst",
-  "version": "0.9.7",
+  "version": "0.9.8",
   "identifier": "com.astroburst.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -44,5 +44,14 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ1QTFCN0EwODBGNjBBM0YKUldRL0N2YUFvTGVoUmZSdjZmK2dJZ3lnYXRyMkFOUzdtQ3NBZDM1QnFNaVV3UXZVQmc5T0dweVgK",
+      "endpoints": ["https://github.com/samuelkriegerbonini-dev/AstroBurst/releases/latest/download/latest.json"],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

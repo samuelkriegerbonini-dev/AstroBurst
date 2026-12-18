@@ -22,9 +22,9 @@ use crate::core::stacking::calibration::stack_from_paths_cancellable;
 use crate::core::stacking::calibration::CalibratedFrame;
 use crate::core::stacking::drizzle::drizzle_wcs_updates;
 use crate::core::stacking::memory::MemoryInfo;
-use crate::core::stacking::{CancelCheck, StageCallback, STAGE_CALIBRATE};
+use crate::core::stacking::{CancelCheck, StageCallback};
 use crate::types::constants::{
-    HEADER_BUNIT, STAGE_RENDER, STAGE_SAVE,
+    DEFAULT_DRIZZLE_PIXFRAC, DEFAULT_DRIZZLE_SCALE, HEADER_BUNIT, STAGE_RENDER, STAGE_SAVE,
     RES_CONFIDENCE, RES_DARK_SCALE, RES_DIMENSIONS, RES_DX, RES_DY, RES_ELAPSED_MS, RES_FITS_PATH, RES_FRAME_COUNT,
     RES_HAS_BIAS, RES_HAS_DARK, RES_HAS_FLAT, RES_HAS_FLAT_DARK, RES_MAX, RES_MEAN, RES_METHOD_USED, RES_MIN,
     RES_OFFSETS, RES_PATH, RES_PNG_PATH, RES_REJECTED_PIXELS, RES_SCALE, RES_SIGMA, RES_STAR_MATCH_REJECTION,
@@ -390,7 +390,7 @@ pub struct CalibrateRequest {
     pub dark_exposure_ratio: Option<f32>,
 }
 
-pub const CALIBRATE_TICK_TOTAL: u64 = 4;
+pub const CALIBRATE_TICK_TOTAL: u64 = 2;
 
 pub fn calibrate(request: &CalibrateRequest, on_stage: StageCallback, preview: PreviewWriter) -> anyhow::Result<serde_json::Value> {
     let t0 = Instant::now();
@@ -402,7 +402,6 @@ pub fn calibrate(request: &CalibrateRequest, on_stage: StageCallback, preview: P
         flat: request.flat_paths.as_deref(),
         flat_dark: request.flat_dark_paths.as_deref(),
     };
-    on_stage(STAGE_CALIBRATE);
     let calibrated = calibrate_from_paths(
         &request.science_path,
         inputs.bias,
@@ -416,6 +415,7 @@ pub fn calibrate(request: &CalibrateRequest, on_stage: StageCallback, preview: P
 
     preview(&calibrated.image, &preview_path(&request.output_dir, &calibrated_stem(&request.science_path)))?;
     let (png_path, fits_path) = save_calibrated(&calibrated.image, &request.science_path, &request.output_dir)?;
+    on_stage(STAGE_SAVE);
 
     Ok(calibrate_json(&calibrated, &inputs, png_path, fits_path, t0.elapsed().as_millis() as u64))
 }
@@ -579,8 +579,8 @@ impl DrizzleRequest {
     pub fn config(&self) -> anyhow::Result<DrizzleConfig> {
         let defaults = DrizzleConfig::default();
         Ok(DrizzleConfig {
-            scale: self.scale.unwrap_or(2.0),
-            pixfrac: self.pixfrac.unwrap_or(0.7),
+            scale: self.scale.unwrap_or(DEFAULT_DRIZZLE_SCALE),
+            pixfrac: self.pixfrac.unwrap_or(DEFAULT_DRIZZLE_PIXFRAC),
             kernel: parse::parse_drizzle_kernel(self.kernel.as_deref())?,
             align: self.align.unwrap_or(true),
             rejection: parse::parse_rejection_method(self.rejection.as_deref())?,
@@ -797,6 +797,30 @@ mod tests {
     ) -> anyhow::Result<CalibratedFrame> {
         let some = |paths: &[String]| (!paths.is_empty()).then(|| paths.to_vec());
         calibrate_from_paths(science, some(bias).as_deref(), some(darks).as_deref(), None, None, ratio)
+    }
+
+    #[test]
+    fn the_drizzle_request_and_the_engine_share_one_pair_of_defaults() {
+        let request = DrizzleRequest::default().config().unwrap();
+        let engine = DrizzleConfig::default();
+        assert_eq!((request.scale, request.pixfrac), (DEFAULT_DRIZZLE_SCALE, DEFAULT_DRIZZLE_PIXFRAC));
+        assert_eq!((engine.scale, engine.pixfrac), (DEFAULT_DRIZZLE_SCALE, DEFAULT_DRIZZLE_PIXFRAC));
+        assert_eq!((DEFAULT_DRIZZLE_SCALE, DEFAULT_DRIZZLE_PIXFRAC), (2.0, 0.7));
+    }
+
+    #[test]
+    fn calibrate_marks_every_step_its_progress_announces() {
+        let dir = tempfile::tempdir().unwrap();
+        let output_dir = dir.path().to_str().unwrap().replace('\\', "/");
+        let science_path = write_frame(&dir, "science.fits", 100.0, &solved_header("3.5"));
+        let marked = std::sync::Mutex::new(Vec::new());
+        let on_stage = |stage: &str| marked.lock().unwrap().push(stage.to_string());
+        let request = CalibrateRequest { science_path, output_dir, ..CalibrateRequest::default() };
+
+        super::calibrate(&request, &on_stage, &|_, _| Ok(())).unwrap();
+
+        let marked = marked.into_inner().unwrap();
+        assert_eq!(marked.len() as u64, CALIBRATE_TICK_TOTAL, "the progress bar announces {CALIBRATE_TICK_TOTAL} steps and Calibrate marks {marked:?}");
     }
 
     #[test]
@@ -1099,7 +1123,7 @@ mod tests {
     ];
 
     #[test]
-    #[ignore]
+    #[ignore = "reads the WFPC2 mosaics at C:/astrokit/exampleFits/sample-data"]
     fn real_data_wfpc2_stack_writes_ncombine_and_totexp() {
         if WFPC2_MOSAICS.iter().any(|p| !std::path::Path::new(p).exists()) {
             return;

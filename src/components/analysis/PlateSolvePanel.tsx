@@ -129,6 +129,7 @@ import {
   solveSummaryLine,
   type SolveCentre,
 } from "../../utils/coordFormat";
+import StaleResultNote from "./StaleResultNote";
 
 export interface Star {
   x: number;
@@ -553,9 +554,9 @@ const REFINE_TONES = {
   refused: "text-amber-300",
 } as const;
 
-export function GaiaRefineResultBlock({ result }: { result: GaiaRefineResult }) {
+export function GaiaRefineResultBlock({ result, stale = false }: { result: GaiaRefineResult; stale?: boolean }) {
   return (
-    <div data-gaia-refine-result={result.decision} className="grid grid-cols-2 gap-1.5 text-[10px]">
+    <div data-gaia-refine-result={result.decision} className={`grid grid-cols-2 gap-1.5 text-[10px] transition-opacity ${stale ? "opacity-60" : ""}`}>
       <div className={`col-span-2 font-medium ${REFINE_TONES[result.decision] ?? "text-zinc-300"}`}>{gaiaRefineHeading(result)}</div>
       {result.reason && (
         <div data-gaia-refine-reason className="col-span-2 text-amber-200 break-words">
@@ -587,6 +588,7 @@ interface GaiaRefineBlockProps {
   progressText?: string | null;
   onCancel?: () => void;
   note?: string | null;
+  stale?: boolean;
 }
 
 export function GaiaRefineBlock({
@@ -603,6 +605,7 @@ export function GaiaRefineBlock({
   progressText = null,
   onCancel,
   note = null,
+  stale = false,
 }: GaiaRefineBlockProps) {
   const epochId = useId();
   const refineButtonRef = useRef<HTMLButtonElement>(null);
@@ -687,7 +690,8 @@ export function GaiaRefineBlock({
           {error}
         </div>
       )}
-      {result && <GaiaRefineResultBlock result={result} />}
+      {result && stale && <StaleResultNote />}
+      {result && <GaiaRefineResultBlock result={result} stale={stale} />}
     </div>
   );
 }
@@ -819,6 +823,7 @@ function PlateSolvePanel({
   const [refineError, setRefineError] = useState<string | null>(null);
   const [refineNote, setRefineNote] = useState<string | null>(null);
   const [epochText, setEpochText] = useState("");
+  const [refinedEpoch, setRefinedEpoch] = useState<number | null>(null);
   const refineSeqRef = useRef(0);
   const refineLoadingRef = useRef(false);
   const refineProgress = useProgress(GAIA_REFINE_PROGRESS_EVENT);
@@ -1196,6 +1201,7 @@ function PlateSolvePanel({
       });
       if (refineSeqRef.current !== seq) return;
       setRefineResult(result);
+      setRefinedEpoch(epochInput.value);
       if (appliedRefinement(result)) {
         wcsSeqRef.current++;
         setWcsWriting(false);
@@ -1717,6 +1723,7 @@ function PlateSolvePanel({
             progressText={refineProgressText}
             onCancel={handleCancelRefine}
             note={refineNote}
+            stale={refineResult !== null && (epochInput.error !== null || epochInput.value !== refinedEpoch)}
           />
 
           <button

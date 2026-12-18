@@ -249,6 +249,17 @@ export function isStale(resultKey: string | null, plan: ForcedRequestPlan): bool
   return plan.request === null || requestKey(plan.request) !== resultKey;
 }
 
+export function forcedBandsKey(
+  bands: readonly { path: string }[],
+  files: readonly { path: string; measureKey: string | null }[],
+): string {
+  return JSON.stringify(bands.map((band) => files.find((f) => f.path === band.path)?.measureKey ?? band.path));
+}
+
+export function bandsRewritten(resultBandsKey: string | null, currentBandsKey: string): boolean {
+  return resultBandsKey !== null && resultBandsKey !== currentBandsKey;
+}
+
 export function noiseFactorOffer(
   depth: DepthNoise | null | undefined,
   radius: number | null,

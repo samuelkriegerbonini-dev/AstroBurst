@@ -9,8 +9,12 @@ import type { TransitFitResult, TransitFittedParameter, TransitParameterName } f
 import { lightCurveModel, type LightCurveModel } from "../lightCurveViewModel";
 import {
   DEFAULT_TRANSIT_FIT_SETUP,
+  blsStart,
+  boxFractionalDepth,
   fittedError,
+  searchedPeriod,
   fittedValue,
+  setupFromPeriodSearch,
   setupWithPeriod,
   setupWithStart,
   transitDraftLabel,
@@ -431,7 +435,9 @@ describe("transit fit setup", () => {
       flux_ratio: { text: "0.001", free: true },
       baselineOrder: 1,
       scaleErrors: false,
+      trends: [],
     });
+    expect(Object.isFrozen(DEFAULT_TRANSIT_FIT_SETUP.trends)).toBe(true);
     expect(Object.isFrozen(DEFAULT_TRANSIT_FIT_SETUP)).toBe(true);
     for (const name of ["t0", "rp", "a_rs", "b", "u1", "u2", "flux_ratio"] as const) {
       expect(Object.isFrozen(DEFAULT_TRANSIT_FIT_SETUP[name]), name).toBe(true);
@@ -509,5 +515,138 @@ describe("transit fit setup", () => {
     expect(setupWithPeriod(frozenSetup({ ...SETUP, period: "" }), 2).period).toEqual("2");
     expect(setupWithPeriod(DEFAULT_TRANSIT_FIT_SETUP, 2).period).toEqual("2");
     expect(setup).toEqual(SETUP);
+  });
+});
+
+describe("starting values from the period search", () => {
+  const BOX = { transitTime: 2460310.37, duration: 0.12, depth: 0.0101 };
+  const START = { period: 3.2, box: BOX };
+
+  function number(text: string): number {
+    const value = Number(text);
+    expect(Number.isFinite(value), text).toBe(true);
+    return value;
+  }
+
+  function modelDuration(setup: TransitFitSetup): number {
+    const period = number(setup.period);
+    const rp = number(setup.rp.text);
+    const aRs = number(setup.a_rs.text);
+    const b = number(setup.b.text);
+    const separation = (t: number) => Math.hypot(aRs * Math.sin((2 * Math.PI * t) / period), b * Math.cos((2 * Math.PI * t) / period));
+    let inside = 0;
+    let outside = period / 4;
+    expect(separation(inside)).toBeLessThan(1 + rp);
+    expect(separation(outside)).toBeGreaterThan(1 + rp);
+    for (let k = 0; k < 200; k++) {
+      const middle = (inside + outside) / 2;
+      if (separation(middle) < 1 + rp) inside = middle;
+      else outside = middle;
+    }
+    return 2 * inside;
+  }
+
+  it("fills the period, t0, Rp/Rs and a/Rs of a transit, keeps the free flags, and its model lasts the box duration", () => {
+    const setup: TransitFitSetup = {
+      ...DEFAULT_TRANSIT_FIT_SETUP,
+      t0: { text: "", free: false },
+      rp: { text: "0.2", free: true },
+      a_rs: { text: "", free: false },
+      b: { text: "", free: true },
+    };
+    const filled = setupFromPeriodSearch(setup, START, OFFSET);
+    expect(filled.period).toBe("3.2");
+    expect(filled.t0).toEqual({ text: "0.37", free: false });
+    expect(filled.rp).toEqual({ text: "0.100499", free: true });
+    expect(filled.b).toEqual({ text: "0.3", free: true });
+    expect(filled.a_rs.free).toBe(false);
+    const k = Math.sqrt(0.0101);
+    const sine = Math.sin((Math.PI * 0.12) / 3.2);
+    expect(number(filled.a_rs.text)).toBeCloseTo(Math.sqrt(0.09 + ((1 + k) ** 2 - 0.09) / sine ** 2), 4);
+    expect(Math.abs(modelDuration(filled) - 0.12) / 0.12).toBeLessThan(1e-5);
+    expect({ ...filled, period: setup.period, t0: setup.t0, rp: setup.rp, a_rs: setup.a_rs, b: setup.b }).toEqual(setup);
+    expect(transitFitRequest({ time: [1, 2, 3, 4, 5, 6, 7, 8, 9], flux: Array(9).fill(1), err: null, pointIndex: [] }, filled, OFFSET).error).toBeNull();
+  });
+
+  it("keeps a typed impact parameter, so a fixed b = 0 gives the central transit, and starts a free b of 0 at 0.3", () => {
+    const k = Math.sqrt(0.0101);
+    const sine = Math.sin((Math.PI * 0.12) / 3.2);
+    const central = setupFromPeriodSearch({ ...DEFAULT_TRANSIT_FIT_SETUP, b: { text: "0", free: false } }, START, OFFSET);
+    expect(central.b).toEqual({ text: "0", free: false });
+    expect(number(central.a_rs.text)).toBeCloseTo((1 + k) / sine, 4);
+    expect(Math.abs(modelDuration(central) - 0.12) / 0.12).toBeLessThan(1e-5);
+
+    const typed = setupFromPeriodSearch({ ...DEFAULT_TRANSIT_FIT_SETUP, b: { text: "0.6", free: true } }, START, OFFSET);
+    expect(typed.b).toEqual({ text: "0.6", free: true });
+    expect(Math.abs(modelDuration(typed) - 0.12) / 0.12).toBeLessThan(1e-5);
+
+    for (const text of ["0", "", "abc", "1.2", "-0.1"]) {
+      const started = setupFromPeriodSearch({ ...DEFAULT_TRANSIT_FIT_SETUP, b: { text, free: true } }, START, OFFSET);
+      expect(started.b, text).toEqual({ text: "0.3", free: true });
+      expect(Math.abs(modelDuration(started) - 0.12) / 0.12, text).toBeLessThan(1e-5);
+    }
+  });
+
+  it("fills an eclipse with its time, period and flux ratio and leaves the shape of the transit fit alone", () => {
+    const setup: TransitFitSetup = { ...SETUP, kind: "eclipse", flux_ratio: { text: "0.001", free: false } };
+    const filled = setupFromPeriodSearch(setup, START, OFFSET);
+    expect(filled.period).toBe("3.2");
+    expect(filled.t0).toEqual({ text: "0.37", free: setup.t0.free });
+    expect(filled.flux_ratio).toEqual({ text: "0.0102", free: false });
+    expect([filled.rp, filled.a_rs, filled.b]).toEqual([setup.rp, setup.a_rs, setup.b]);
+  });
+
+  it("sends only the period without a box, and keeps a/Rs when the box is too long for the period", () => {
+    const setup: TransitFitSetup = { ...SETUP, period: "5" };
+    expect(setupFromPeriodSearch(setup, { period: 2.895261402175141, box: null }, OFFSET)).toEqual({ ...setup, period: "2.895261402175141" });
+    const long = setupFromPeriodSearch(setup, { period: 0.2, box: { ...BOX, duration: 0.1 } }, OFFSET);
+    expect(long.a_rs).toEqual(setup.a_rs);
+    expect(long.rp.text).toBe("0.100499");
+    expect(long.t0.text).toBe("0.37");
+  });
+
+  it("reads the depth as a fraction of the flux, and gives none for magnitudes or a depth that is not a dip", () => {
+    const flux = [2000, 2010, 1990, 1980, 2020];
+    expect(boxFractionalDepth(0.0101, { quantity: "flux", normalised: true, value: [1, 0.99, 1.01] })).toBe(0.0101);
+    expect(boxFractionalDepth(20, { quantity: "flux", normalised: false, value: flux })).toBe(0.01);
+    expect(boxFractionalDepth(0.002, { quantity: "rel_flux", normalised: false, value: [0.4, 0.5, 0.6] })).toBeCloseTo(0.004, 15);
+    expect(boxFractionalDepth(0.01, { quantity: "diff_mag", normalised: false, value: [1.5, 1.51] })).toBeNull();
+    expect(boxFractionalDepth(0.01, { quantity: "diff_mag", normalised: true, value: [1, 0.99] })).toBe(0.01);
+    expect(boxFractionalDepth(0, { quantity: "flux", normalised: true, value: [1] })).toBeNull();
+    expect(boxFractionalDepth(-0.01, { quantity: "flux", normalised: true, value: [1] })).toBeNull();
+    expect(boxFractionalDepth(1, { quantity: "flux", normalised: true, value: [1] })).toBeNull();
+    expect(boxFractionalDepth(0.01, { quantity: "flux", normalised: false, value: [-1, -2, -3] })).toBeNull();
+    expect(boxFractionalDepth(0.01, { quantity: "flux", normalised: false, value: [] })).toBeNull();
+
+    const result = { best_period: 3.2, best_transit_time: 2460310.37, best_duration: 0.12, best_depth: 20, frequency_step: 0.0001 };
+    expect(blsStart(result, { quantity: "flux", normalised: false, value: flux })).toEqual({
+      period: 3.2,
+      box: { transitTime: 2460310.37, duration: 0.12, depth: 0.01 },
+    });
+    expect(blsStart(result, { quantity: "diff_mag", normalised: false, value: [1.5] })).toEqual({ period: 3.2, box: null });
+    const noisy = { ...result, best_period: 2.3449958522389136, frequency_step: 0.000001 };
+    expect(blsStart(noisy, { quantity: "flux", normalised: false, value: flux }).period).toBe(2.34499585);
+  });
+
+  it("rounds a searched period to 7 significant digits or to a hundredth of the period step of the grid, whichever keeps more", () => {
+    expect(searchedPeriod(0.03806874844114582, 0.2)).toBe(0.03806875);
+    expect(searchedPeriod(0.035372212093231305, 0.5)).toBe(0.03537221);
+    expect(searchedPeriod(2.895261402175141, 0.013815678256184037)).toBe(2.895261);
+    expect(searchedPeriod(2.3449958522389136, 0.000001)).toBe(2.34499585);
+    expect(searchedPeriod(2.3449958522389136, 0.0000000001)).toBe(2.344995852239);
+    expect(searchedPeriod(2.3449958522389136, 0)).toBe(2.344996);
+    expect(searchedPeriod(2.3449958522389136, Number.NaN)).toBe(2.344996);
+    expect(searchedPeriod(1234.5678912345, 0.001)).toBe(1234.568);
+    for (const [period, step] of [
+      [0.03806874844114582, 0.2],
+      [2.3449958522389136, 0.000001],
+      [7.123456789012345, 0.0003],
+      [0.5123456789012345, 0.00002],
+    ]) {
+      const rounded = searchedPeriod(period, step);
+      expect(Math.abs(rounded - period)).toBeLessThanOrEqual((period * period * step) / 200);
+      expect(String(rounded).replace(/^0\.0*|\./g, "").length).toBeLessThanOrEqual(15);
+      expect(Number(String(rounded))).toBe(rounded);
+    }
   });
 });

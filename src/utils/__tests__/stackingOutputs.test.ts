@@ -498,8 +498,28 @@ describe("companionPlanesLine", () => {
       ["weights_ivar", "sum of frame weight times inverse variance"],
       ["overlap", "sum of drop overlap areas"],
       ["overlap_ivar", "sum of drop overlap times inverse variance"],
+      ["relative", "sum of relative weights"],
+      ["weights_relative", "sum of frame weight times relative weight"],
+      ["overlap_relative", "sum of drop overlap times relative weight"],
       ["mixed", "differs between channels"],
     ];
     for (const [kind, text] of kinds) expect(companionPlanesLine(planes({ weight_kind: kind }))).toContain(`(WHT: ${text})`);
+  });
+
+  it("counts the WHT planes of frames that carry one", () => {
+    expect(companionPlanesLine(planes({ weight_kind: "relative", dq_frames: 2, error_frames: 2, weight_frames: 2, excluded_pixels: 18 }))).toBe(
+      "ERR and WHT extensions written (WHT: sum of relative weights). 18 flagged pixels left out; DQ planes in 2 frames, error planes in 2, weight planes in 2.",
+    );
+  });
+
+  it("says frame, not frames, when one frame has a DQ plane", () => {
+    expect(companionPlanesLine(planes({ dq_frames: 1, error_frames: 1, weight_frames: 1 }))).toBe(
+      "ERR and WHT extensions written (WHT: frames per pixel). 12 flagged pixels left out; DQ planes in 1 frame, error planes in 1, weight planes in 1.",
+    );
+  });
+
+  it("keeps frames for no frame and for several frames with a DQ plane", () => {
+    expect(companionPlanesLine(planes({ dq_frames: 0 }))).toContain("DQ planes in 0 frames, error planes in 4");
+    expect(companionPlanesLine(planes({ dq_frames: 3 }))).toContain("DQ planes in 3 frames, error planes in 4");
   });
 });

@@ -2205,7 +2205,7 @@ mod tests {
         r"C:\astrokit\exampleFits\sample-data\heavyTest\jw02739-o001_t001_nircam_clear-f200w_i2d.fits";
 
     #[test]
-    #[ignore]
+    #[ignore = "reads the f200w i2d at C:/astrokit/exampleFits/sample-data/heavyTest (not in git)"]
     fn real_data_f200w_wcs_center_is_unchanged() {
         if !std::path::Path::new(HEAVY_F200W_I2D).exists() {
             return;

@@ -184,13 +184,13 @@ export function summaryView(input: {
   };
 }
 
-function userLevelLabel(filters: MastFilterValues, preset: MastPreset | null): string | null {
-  return presetLevel(preset) === null ? levelChipLabel(filters.level) : null;
+function userLevelLabel(filters: MastFilterValues, preset: MastPreset | null, mission?: MastMissionId): string | null {
+  return presetLevel(preset) === null ? levelChipLabel(filters.level, mission) : null;
 }
 
-export function filterSummary(filters: MastFilterValues, groups: readonly MastFilterGroup[] = [], preset: MastPreset | null = null): string {
+export function filterSummary(filters: MastFilterValues, groups: readonly MastFilterGroup[] = [], preset: MastPreset | null = null, mission?: MastMissionId): string {
   const parts: string[] = [];
-  const level = userLevelLabel(filters, preset);
+  const level = userLevelLabel(filters, preset, mission);
   if (level) parts.push(level);
   if (filters.instrument) parts.push(filters.instrument);
   if (filters.filter) parts.push(`filter ${filters.filter}`);
@@ -208,6 +208,7 @@ function since(now: number, start: number): string | null {
 
 interface ProgressContext {
   missionLabel: string;
+  missionId?: MastMissionId;
   radiusText: string;
   filters: MastFilterValues;
   now: number;
@@ -217,7 +218,7 @@ interface ProgressContext {
 
 function searchLine(run: RunLike, ctx: ProgressContext): ProgressLine {
   const where = run.kind === "programme" ? `programme ${run.text}` : run.kind === "dataset" ? `dataset ${run.text}` : `r ${ctx.radiusText.trim().replace(/'$/, "")}'`;
-  const filters = filterSummary(ctx.filters, ctx.groups, ctx.preset ?? null);
+  const filters = filterSummary(ctx.filters, ctx.groups, ctx.preset ?? null, ctx.missionId);
   const text = [`Searching ${ctx.missionLabel}`, where, filters].filter(Boolean).join(" ");
   return { key: "search", text, elapsed: since(ctx.now, run.searchStartedAt) };
 }
@@ -239,9 +240,9 @@ export function searchProgress(run: RunLike, ctx: ProgressContext): SearchProgre
   return { lines, slowNote: ctx.now - run.startedAt >= SLOW_AFTER_MS ? SLOW_NOTE : null };
 }
 
-function chipsOf(filters: MastFilterValues, groups: readonly MastFilterGroup[], preset: MastPreset | null): FilterChip[] {
+function chipsOf(filters: MastFilterValues, groups: readonly MastFilterGroup[], preset: MastPreset | null, mission?: MastMissionId): FilterChip[] {
   const chips: FilterChip[] = [];
-  const level = userLevelLabel(filters, preset);
+  const level = userLevelLabel(filters, preset, mission);
   if (level) chips.push({ id: "level", label: level });
   if (filters.instrument) chips.push({ id: "instrument", label: filters.instrument });
   if (filters.filter) chips.push({ id: "filter", label: `Filter ${filters.filter}` });
@@ -288,7 +289,7 @@ export function emptyView(input: { query: MastQuery | null; results: ResultSet; 
   }
   const filters = query?.filters ?? {};
   const preset = presetById(input.presets ?? [], query?.preset);
-  const chips = chipsOf(filters, mission.filterGroups, preset);
+  const chips = chipsOf(filters, mission.filterGroups, preset, mission.id);
   const objects = objectLabels(filters, mission.filterGroups);
   return {
     title: objects.length ? `${title} with ${objects.join(", ")}` : title,

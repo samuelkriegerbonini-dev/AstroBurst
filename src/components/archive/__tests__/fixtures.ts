@@ -101,7 +101,15 @@ export const MISSIONS: MastMission[] = [
   mission("iue", "IUE", "open", { search: true, images: false, products: false }, [], IUE_GROUPS),
   mission("classy", "CLASSY", "open", { search: true, images: false, products: false }),
   mission("ullyses", "ULLYSES", "open", { search: true, images: false, products: false }),
-  { ...mission("roman_cgi", "Roman CGI", "unsupported", { search: false, images: false, products: false }), note: "coronagraphy is not processed by the app" },
+  {
+    ...mission("roman_cgi", "Roman CGI", "open", { search: true, images: false, products: true, downloads: true }, [
+      { id: "level", label: "Level", column: "productLevel", options: ["combined", "all"] },
+      { id: "filter", label: "Filter", column: "cfamname", options: null },
+      { id: "date", label: "Date", column: "visit_start_time_mjd", options: null },
+    ]),
+    note: "products open as plain FITS images, without coronagraphic processing (checked 2026-12-18)",
+    downloadsNote: "MAST hands the file over from the Roman storage bucket (verified live on 2026-12-18); it refused level 3 files to anonymous users that day",
+  },
   mission("roman_spectra", "Roman Spectra", "not_deployed", { search: false, images: false, products: false }),
   mission("tess", "TESS", "not_deployed", { search: false, images: false, products: false }),
   mission("multi_mission", "All missions", "not_deployed", { search: false, images: false, products: false }),

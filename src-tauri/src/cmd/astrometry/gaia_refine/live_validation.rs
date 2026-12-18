@@ -592,7 +592,7 @@ fn j3_sigma_checks(checks: &mut Checks, label: &str, frame: &Frame, input: &Inpu
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs ASTROBURST_MAST_DIR with the jw01476003004 guider2 cal pair and a live VizieR Gaia DR3 query"]
 fn live_c21_fgs_j1_j2_j3() {
     let mut checks = Checks::new();
     let Some(d1) = mast_frame(FGS_D1) else { return };
@@ -734,7 +734,7 @@ fn refused_naming_count(tie: &Tie) -> Option<usize> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs ASTROBURST_MAST_DIR, ASTROBURST_GWCS_DATA_DIR and ASTROBURST_PLATE_SOLVE_DIR: c3, and a live VizieR Gaia DR3 query"]
 fn live_c21_jwst_refusals_and_products_j5_j6() {
     let mut checks = Checks::new();
     let mast = [
@@ -851,7 +851,7 @@ fn d1_checks(checks: &mut Checks, label: &str, name: &str, tie: &Tie, typed: boo
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs ASTROBURST_PLATE_SOLVE_DIR: c1 and a live VizieR Gaia DR3 query"]
 fn live_c21_dss2_d1_header_control() {
     let mut checks = Checks::new();
     if plate_solve_dir().is_none() {
@@ -880,7 +880,7 @@ fn tier_provider(var: &str, spec: TierSpec) -> Option<Box<dyn CatalogProvider>> 
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs ASTROBURST_PLATE_SOLVE_DIR: c1, ASTROBURST_TIER0_PATH or ASTROBURST_TIER1_PATH, and a live VizieR Gaia DR3 query"]
 fn live_c21_dss2_d1_local_solve_then_tie() {
     let mut checks = Checks::new();
     if plate_solve_dir().is_none() {
@@ -951,7 +951,7 @@ fn live_c21_dss2_d1_local_solve_then_tie() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs ASTROBURST_PLATE_SOLVE_DIR: c1 and a live VizieR Gaia DR3 query"]
 fn live_c21_dss2_d2_independent_oracle() {
     let mut checks = Checks::new();
     if plate_solve_dir().is_none() {
@@ -1038,7 +1038,7 @@ fn injection_case(checks: &mut Checks, label: &str, frame: &Frame, first_input: 
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs ASTROBURST_PLATE_SOLVE_DIR: c1 and ASTROBURST_MAST_DIR guider2 cal, and a live VizieR Gaia DR3 query"]
 fn live_c21_d3_injection_on_real_pairs() {
     let mut checks = Checks::new();
     if selected("fov0.25_mid1") {
@@ -1095,7 +1095,7 @@ fn split_halves(detections: &[TieDetection], seed: u64) -> (Vec<TieDetection>, V
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs ASTROBURST_PLATE_SOLVE_DIR: c1 and a live VizieR Gaia DR3 query"]
 fn live_c21_d4_split_halves() {
     let mut checks = Checks::new();
     if plate_solve_dir().is_none() {
@@ -1194,7 +1194,7 @@ fn sources_to_depth(frame: &Frame, unsaturated_target: usize) -> TieSources {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs ASTROBURST_MAST_DIR with the jw01476003004 guider2 cal pair and a live VizieR Gaia DR3 query"]
 fn live_c21_fgs_depth_and_model_experiment() {
     let mut checks = Checks::new();
     let Some(d1) = mast_frame(FGS_D1) else { return };
@@ -1291,7 +1291,7 @@ fn pairs_at_offset(points: &[(f64, f64)], gaia: &[(f64, f64)], offset_arcsec: [f
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs ASTROBURST_MAST_DIR with the jw01476003004 guider2 cal and crf and a live VizieR Gaia DR3 query"]
 fn live_c21_crf_false_peak_diagnostic() {
     let mut checks = Checks::new();
     let Some(cal) = mast_frame(FGS_D1) else { return };
@@ -1346,7 +1346,7 @@ fn live_c21_crf_false_peak_diagnostic() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs ASTROBURST_MAST_DIR with the jw01476003004 guider2 cal and crf and a live VizieR Gaia DR3 query"]
 fn live_c21_j6_crf_tie_is_refused_or_agrees_with_the_cal() {
     let mut checks = Checks::new();
     let Some(cal) = mast_frame(FGS_D1) else { return };
@@ -1373,7 +1373,7 @@ fn live_c21_j6_crf_tie_is_refused_or_agrees_with_the_cal() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs ASTROBURST_MAST_DIR with the jw01476003004 guider2 cal pair and a live VizieR Gaia DR3 query"]
 fn live_c21_j6_deep_detection_lists_are_refused_or_agree_with_the_default_depth() {
     let mut checks = Checks::new();
     for name in [FGS_D1, FGS_D2] {
@@ -1406,7 +1406,7 @@ fn tied_product(path: &Path) -> Option<(Frame, InputWcs, Tie)> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs ASTROBURST_PLATE_SOLVE_DIR: c3/manifest.json and its frames, and a live VizieR Gaia DR3 query"]
 fn live_c21_cross_product_consistency() {
     let mut checks = Checks::new();
     let Some(dir) = plate_solve_dir() else { return };

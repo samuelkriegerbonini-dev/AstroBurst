@@ -441,6 +441,21 @@ describe("mission switch and filters", () => {
     expect(t.svc.search).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ mission: "hst", filters: { instrument: "WFC3", filter: "F502N" } }), false);
   });
 
+  it("keeps the saved JWST level when the Roman CGI level segment or suggestion is picked", async () => {
+    const storage = memoryStorage({ [LEVEL_STORAGE_KEY]: "exposures" });
+    const t = await ready({}, storage);
+    t.ctl.switchMission("roman_cgi");
+    t.ctl.setFilters({ level: "all" });
+    expect(storage.data[LEVEL_STORAGE_KEY]).toBe("exposures");
+    await t.ctl.runSuggestion(SUGGESTIONS.find((s) => s.id === "betcar-cgi")!);
+    expect(t.store.getState().form).toMatchObject({ mission: "roman_cgi", filters: { level: "combined" } });
+    expect(storage.data[LEVEL_STORAGE_KEY]).toBe("exposures");
+    await t.ctl.tryMission("jwst");
+    expect(t.store.getState().form.filters.level).toBe("exposures");
+    await t.ctl.tryMission("roman_cgi");
+    expect(t.store.getState().form.filters.level).toBe("combined");
+  });
+
   it("runs the Roman suggestion on the Roman tab with its instrument and filter", async () => {
     const t = await ready();
     const roman = SUGGESTIONS.find((s) => s.mission === "roman");

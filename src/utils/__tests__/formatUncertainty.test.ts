@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   MISSING_VALUE,
   PLUS_MINUS,
+  formatErrorLikeRow,
   formatFluxDensityJy,
   formatWithUncertainty,
   type UncertaintyFormatOptions,
@@ -110,6 +111,30 @@ const FLUX_DENSITY_CASES: readonly (readonly [number | null, number | null, stri
   [2e-5, Number.NaN, "20.00 uJy"],
   [0, 0, "0 Jy"],
 ];
+
+describe("formatErrorLikeRow", () => {
+  it("writes another error of a row with the exponent and at least the decimals of the row, keeping its own significant digits", () => {
+    const cases: readonly (readonly [number, number, number, UncertaintyFormatOptions | undefined, string, string])[] = [
+      [0.5076926, 0.0000081, 0.000006, undefined, "0.5076926 ± 0.0000081", "0.0000060"],
+      [1.04e6, 754285.5, 558730, undefined, "(1.04 ± 0.75)e6", "0.56e6"],
+      [9e-7, 4.725e-6, 3.5e-6, undefined, "(0.9 ± 4.7)e-6", "3.5e-6"],
+      [0.4999394, 0.0001242, 0.0000828, undefined, "0.49994 ± 0.00012", "0.000083"],
+      [56789, 1234, 800, undefined, "56800 ± 1200", "800"],
+      [56789, 1234, 1100, undefined, "56800 ± 1200", "1100"],
+      [1.23456, 0.0123, 0.009, { errDigits: 1 }, "1.23 ± 0.01", "0.009"],
+      [1e13, 0.5, 0.25, undefined, "1.000e13 ± 5.0e-1", "2.5e-1"],
+      [1.23456, 0.0123, 0.0123, undefined, "1.235 ± 0.012", "0.012"],
+    ];
+    for (const [value, err, other, options, row, text] of cases) {
+      expect(formatWithUncertainty(value, err, options)).toBe(row);
+      expect(formatErrorLikeRow(value, err, other, options)).toBe(text);
+    }
+    expect(formatErrorLikeRow(1, 0.1, null)).toBe(MISSING_VALUE);
+    expect(formatErrorLikeRow(1, 0.1, Number.NaN)).toBe(MISSING_VALUE);
+    expect(formatErrorLikeRow(Number.NaN, 0.1, 0.05)).toBe(MISSING_VALUE);
+    expect(formatErrorLikeRow(1, null, 0.05)).toBe(formatWithUncertainty(0.05, null));
+  });
+});
 
 describe("formatWithUncertainty and formatFluxDensityJy", () => {
   it("formats every pinned value and error as the oracle does", () => {

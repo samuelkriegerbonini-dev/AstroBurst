@@ -284,4 +284,19 @@ mod tests {
         cache.clear_negative();
         assert!(!cache.is_negative("y", start));
     }
+
+    #[tokio::test]
+    #[ignore = "live MAST request"]
+    async fn live_name_lookup_bet_car() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = MastHub::new(crate::infra::mast::settings::MastSettings::default(), dir.path().to_path_buf()).unwrap();
+        let started = Instant::now();
+        let resolved = resolve(&hub, "bet Car").await.unwrap().expect("MAST did not resolve bet Car");
+        eprintln!("live_name_lookup_bet_car resolved {resolved:?} ({} ms)", started.elapsed().as_millis());
+        let (ra, dec) = (138.300_f64, -69.717_f64);
+        let dra = (resolved.ra_deg - ra) * dec.to_radians().cos();
+        let separation_arcmin = dra.hypot(resolved.dec_deg - dec) * 60.0;
+        assert!(separation_arcmin < 1.0, "bet Car resolved {separation_arcmin:.3} arcmin away");
+        assert!(!resolved.resolver.is_empty());
+    }
 }

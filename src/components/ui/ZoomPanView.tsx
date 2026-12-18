@@ -13,6 +13,7 @@ import {
 } from "../../utils/viewerZoom";
 import { viewScaleAttributes } from "../../utils/starOverlay";
 import { DEFAULT_ROW_ORDER, rasterFlip, type RowOrder } from "../../utils/pixelMapping";
+import { useRasterFlip } from "../../hooks/useRasterFlip";
 
 interface ZoomPanViewProps {
   src: string;
@@ -88,9 +89,12 @@ function ZoomPanView({
     onImageLoad?.(img.getAttribute("src") ?? "");
   }, [applyFit, onImageLoad]);
 
+  const imageFlip = useRasterFlip(rasterFlip(rowOrder), src);
+  const flipImageError = imageFlip.onError;
   const handleImgError = useCallback((e: React.SyntheticEvent<HTMLImageElement>) => {
+    flipImageError();
     onImageError?.(e.currentTarget.getAttribute("src") ?? "");
-  }, [onImageError]);
+  }, [flipImageError, onImageError]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -263,7 +267,7 @@ function ZoomPanView({
           draggable={false}
           onLoad={handleImgLoad}
           onError={handleImgError}
-          style={{ imageRendering: imageRenderingFor(scale, screenPixelRatio()), transform: rasterFlip(rowOrder) }}
+          style={{ imageRendering: imageRenderingFor(scale, screenPixelRatio()), transform: imageFlip.transform }}
         />
         {overlayCanvasRef && (
           <canvas

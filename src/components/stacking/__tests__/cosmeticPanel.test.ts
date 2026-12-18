@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ProcessedFile } from "../../../shared/types/fits.types";
@@ -8,10 +8,15 @@ const loaded = vi.hoisted(() => ({ files: [] as ProcessedFile[] }));
 vi.mock("../../../context/PreviewContext", () => ({
   useDoneFilesContext: () => ({ doneFiles: loaded.files }),
 }));
+vi.mock("react", async (importOriginal) => (await import("../../../test/hookRuntime")).reactWithFakeHooks(await importOriginal()));
 vi.mock("../../../services/cosmetic", () => ({ cosmeticCorrect: vi.fn(), cosmeticCorrectBatch: vi.fn(), cosmeticDryRun: vi.fn() }));
 
 import CosmeticPanel, { DryRunPreview } from "../CosmeticPanel";
-import type { CosmeticDryRunResult } from "../../../services/cosmetic";
+import { cosmeticCorrect, cosmeticDryRun, type CosmeticDryRunResult } from "../../../services/cosmetic";
+import type { CosmeticResult } from "../../../shared/types/cosmetic";
+import StaleResultNote from "../../analysis/StaleResultNote";
+import { hooks } from "../../../test/hookRuntime";
+import { findElement } from "../../../test/elementTree";
 
 function frame(name: string, header: Record<string, string>): ProcessedFile {
   return {
@@ -121,5 +126,90 @@ describe("CosmeticPanel dry run", () => {
       createElement(DryRunPreview, { result: { ...result, counts: { ...result.counts, listed: 2 } } }),
     );
     expect(listed).toContain("Red marks: pixels that would be replaced (88 hot, 5 cold, 2 listed)");
+  });
+
+  it("dims the defect preview under the stale note when it is marked stale", () => {
+    const html = renderToStaticMarkup(createElement(DryRunPreview, { result: DRY_RUN, stale: true }));
+    expect(html).toContain("Stale: inputs changed since this result. Run again to update.");
+    expect(html).toMatch(/<div[^>]*data-testid="cosmetic-dry-run"[^>]*class="[^"]*opacity-60/);
+    const fresh = renderToStaticMarkup(createElement(DryRunPreview, { result: DRY_RUN }));
+    expect(fresh).not.toContain("Stale:");
+    expect(fresh).not.toContain("opacity-60");
+  });
+});
+
+const LIGHT = frame("light_120s.fits", {});
+
+const DRY_RUN: CosmeticDryRunResult = {
+  dry_run: true,
+  path: LIGHT.path!,
+  png_path: "C:/out/light_120s_defects.png",
+  dimensions: [256, 256],
+  counts: { flagged: 9, replaced: 0, hot: 9, cold: 0, listed: 0 },
+  defects: [],
+  defects_total: 9,
+  dq_present: false,
+  warning: null,
+  cfa_applied: false,
+  cfa_source: "none",
+  elapsed_ms: 12,
+};
+
+const CORRECTED = {
+  path: LIGHT.path!,
+  png_path: "C:/out/light_120s_cosmetic.png",
+  fits_path: "C:/out/light_120s_cosmetic.fits",
+  dimensions: [256, 256],
+  counts: { flagged: 9, replaced: 9, hot: 9, cold: 0, listed: 0 },
+  dq_present: false,
+  warning: null,
+  elapsed_ms: 15,
+} as unknown as CosmeticResult;
+
+type Props = Record<string, unknown> & { label?: string; className?: string; "data-testid"?: string };
+
+describe("CosmeticPanel results after the options change", () => {
+  const render = () => hooks.render(CosmeticPanel, { selectedFile: LIGHT });
+  const byLabel = (label: string) => findElement<Props>(render(), (el) => el.props.label === label)!.props;
+  const dryRunShown = () => findElement<Props>(render(), (el) => el.type === DryRunPreview)?.props;
+  const resultShown = () => findElement<Props>(render(), (el) => el.props["data-testid"] === "cosmetic-result");
+
+  beforeEach(() => {
+    hooks.mount();
+    vi.mocked(cosmeticDryRun).mockReset().mockResolvedValue(DRY_RUN);
+    vi.mocked(cosmeticCorrect).mockReset().mockResolvedValue(CORRECTED);
+  });
+
+  afterEach(() => hooks.mount());
+
+  function autoDetectOnly(): void {
+    (byLabel("Use master dark").onChange as (v: boolean) => void)(false);
+    (byLabel("Auto detect").onChange as (v: boolean) => void)(true);
+  }
+
+  it("marks the dry run stale when the sigma, a switch or the defect list changes, and fresh again when they are back", async () => {
+    autoDetectOnly();
+    await (byLabel("Dry run").onClick as () => Promise<void>)();
+    expect(dryRunShown()?.stale).toBe(false);
+    (byLabel("Hot sigma").onChange as (v: number) => void)(4.5);
+    expect(dryRunShown()?.stale).toBe(true);
+    (byLabel("Hot sigma").onChange as (v: number) => void)(3.0);
+    expect(dryRunShown()?.stale).toBe(false);
+    (byLabel("Cold pixels").onChange as (v: boolean) => void)(true);
+    expect(dryRunShown()?.stale).toBe(true);
+    (byLabel("Cold pixels").onChange as (v: boolean) => void)(false);
+    (byLabel("Defect list").onChange as (v: boolean) => void)(true);
+    expect(dryRunShown()?.stale).toBe(true);
+  });
+
+  it("dims the correction result with the stale note when the options change after the run", async () => {
+    autoDetectOnly();
+    await (byLabel("Run Cosmetic Correction").onClick as () => Promise<void>)();
+    expect(resultShown()).toBeDefined();
+    expect(findElement(resultShown(), (el) => el.type === StaleResultNote)).toBeUndefined();
+    expect(resultShown()!.props.className).not.toContain("opacity-60");
+    (byLabel("Amount").onChange as (v: number) => void)(0.5);
+    expect(findElement(resultShown(), (el) => el.type === StaleResultNote)).toBeDefined();
+    expect(resultShown()!.props.className).toContain("opacity-60");
   });
 });

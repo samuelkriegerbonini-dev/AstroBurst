@@ -234,6 +234,25 @@ describe("RegionsPanel CSV gated like Log (trust-10)", () => {
     expect(button(html, "Save CSV")).toContain(`title="${PENDING_TITLE}"`);
   });
 
+  it("dims the rows of a moved region, and marks them stale when the recompute failed", () => {
+    const moved: Region = { ...BOX, shape: { shape: "box", x: 60, y: 10, width: 20, height: 20, angle: 0 } };
+    const listbox = (html: string) => html.slice(html.indexOf('role="listbox"'), html.indexOf(">", html.indexOf('role="listbox"')));
+    let html = show(stats());
+    expect(html).not.toContain("data-stale-result");
+    expect(listbox(html)).not.toContain("opacity");
+    live.measured = measuredFor([BOX]);
+    live.regions = [moved];
+    live.loading = true;
+    html = show(stats());
+    expect(listbox(html)).toContain("opacity:0.4");
+    expect(html).not.toContain("data-stale-result");
+    live.loading = false;
+    live.error = "file not found";
+    html = show(stats());
+    expect(listbox(html)).toContain("opacity:0.4");
+    expect(html).toContain("data-stale-result");
+  });
+
   it("disables them while a recompute runs for the same regions", () => {
     live.loading = true;
     const html = show(stats());

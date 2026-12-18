@@ -1318,7 +1318,7 @@ fn siril_astrometric_extract_opens_when_the_env_points_at_it() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "timing bench: cargo test --release --lib cone_over_200_level8 -- --ignored --nocapture"]
 fn cone_over_200_level8_pixels_from_mmap_takes_at_most_10_ms() {
     let (ra0, dec0) = (100.0, 30.0);
     let mut radius = 1.7;

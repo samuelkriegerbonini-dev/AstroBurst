@@ -38,7 +38,7 @@ export default function CrashNotice() {
     <div
       role="alert"
       data-testid="crash-notice"
-      className="fixed bottom-4 right-4 z-[130] max-w-[min(480px,calc(100vw-32px))] rounded-lg p-3 text-xs text-zinc-200 animate-fade-in"
+      className="pointer-events-auto max-w-[min(480px,calc(100vw-32px))] rounded-lg p-3 text-xs text-zinc-200 animate-fade-in"
       style={{ background: "rgba(8,8,18,0.97)", border: "1px solid var(--ab-border-strong)", boxShadow: "0 8px 30px rgba(0,0,0,0.55)" }}
     >
       <p className="font-semibold text-red-300">The previous session ended with an internal error.</p>

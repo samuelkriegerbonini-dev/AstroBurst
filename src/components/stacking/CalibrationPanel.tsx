@@ -1,6 +1,7 @@
 import { useState, useCallback, useMemo } from "react";
 import { CheckCircle2 } from "lucide-react";
 import { ErrorAlert, WarningList } from "../ui";
+import StaleResultNote from "../analysis/StaleResultNote";
 import { useProgress } from "../../hooks/useProgress";
 import { calibrate } from "../../services/stacking";
 import type { CalibrateResult } from "../../shared/types";
@@ -12,6 +13,7 @@ import type { ChannelFile, CalibAssignment } from "../compose/SmartChannelMapper
 import type { ProcessedFile } from "../../shared/types";
 import { displayFilterValue } from "../../utils/channelMapping";
 import { frameKindOf } from "../../utils/frameKind";
+import { rowOrderOf } from "../../utils/pixelMapping";
 import type { RunTarget } from "./StackingTab";
 
 export interface CalibrationMasters {
@@ -42,6 +44,7 @@ function toChannelFiles(files: ProcessedFile[]): ChannelFile[] {
     exptime: f.result?.header?.EXPTIME as number | undefined,
     previewUrl: f.result?.previewUrl,
     frameKind: frameKindOf(f.result?.header),
+    rowOrder: rowOrderOf(f.result?.header),
   }));
 }
 
@@ -52,6 +55,17 @@ function calibrationMastersOf(assignment: CalibAssignment): CalibrationMasters {
     biasPaths: assignment.bias.map((f) => f.path),
     flatDarkPaths: assignment.flatdark.map((f) => f.path),
   };
+}
+
+function calibrationRunKey(assignment: CalibAssignment): string {
+  return JSON.stringify({ science: assignment.science?.path ?? null, ...calibrationMastersOf(assignment) });
+}
+
+interface CalibrationRun {
+  result: CalibrateResult;
+  key: string;
+  lightName: string;
+  lightPath: string;
 }
 
 function hasCalibrationFrames(masters: CalibrationMasters): boolean {
@@ -98,7 +112,7 @@ export function CalibrationResultLines({ result }: { result: CalibrateResult }) 
 
 export default function CalibrationPanel({ files = [], runTarget = null, onCalibrationDone, onUseInPipeline }: CalibrationPanelProps) {
   const [isCalibrating, setIsCalibrating] = useState(false);
-  const [result, setResult] = useState<CalibrateResult | null>(null);
+  const [finished, setFinished] = useState<CalibrationRun | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [assignment, setAssignment] = useState<CalibAssignment>(NO_CALIB_FRAMES);
   const progress = useProgress(CALIBRATE_PROGRESS_EVENT);
@@ -106,6 +120,7 @@ export default function CalibrationPanel({ files = [], runTarget = null, onCalib
 
   const channelFiles = useMemo(() => toChannelFiles(files), [files]);
   const assignedMasters = useMemo(() => calibrationMastersOf(assignment), [assignment]);
+  const resultStale = finished !== null && finished.key !== calibrationRunKey(assignment);
   const handoff = useMemo(
     () => <PipelineHandoff masters={assignedMasters} onUse={onUseInPipeline} />,
     [assignedMasters, onUseInPipeline],
@@ -114,10 +129,12 @@ export default function CalibrationPanel({ files = [], runTarget = null, onCalib
   const handleCalibrate = useCallback(async (assignments: CalibAssignment) => {
     if (!assignments.science) return;
     const target = runTarget;
-    const sciencePath = assignments.science.path;
+    const science = assignments.science;
+    const sciencePath = science.path;
+    const key = calibrationRunKey(assignments);
     setIsCalibrating(true);
     setError(null);
-    setResult(null);
+    setFinished(null);
     resetProgress();
     const masters = calibrationMastersOf(assignments);
     try {
@@ -127,7 +144,7 @@ export default function CalibrationPanel({ files = [], runTarget = null, onCalib
         flatPaths: masters.flatPaths.length > 0 ? masters.flatPaths : undefined,
         flatDarkPaths: masters.flatDarkPaths,
       });
-      setResult(res);
+      setFinished({ result: res, key, lightName: science.name, lightPath: sciencePath });
       onCalibrationDone?.(res, masters, sciencePath, target);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -165,15 +182,22 @@ export default function CalibrationPanel({ files = [], runTarget = null, onCalib
         <ErrorAlert message={error} />
       </div>
 
-      {result && (
-        <div className="mx-4 flex flex-col gap-2 animate-fade-in bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-3 py-2.5">
+      {finished && (
+        <div
+          data-testid="calibration-result"
+          className={`mx-4 flex flex-col gap-2 animate-fade-in bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-3 py-2.5 transition-opacity ${resultStale ? "opacity-60" : ""}`}
+        >
           <div className="flex items-center gap-1.5 text-xs text-emerald-300 font-medium">
             <CheckCircle2 size={12} />
             Calibration Complete
           </div>
-          <CalibrationResultLines result={result} />
+          <div data-testid="calibration-light" title={finished.lightPath} className="truncate text-[10px] font-mono text-zinc-300">
+            {finished.lightName}
+          </div>
+          {resultStale && <StaleResultNote />}
+          <CalibrationResultLines result={finished.result} />
           <div data-testid="calibration-warnings" className="flex flex-col gap-1.5 empty:hidden">
-            <WarningList warnings={result.warnings} />
+            <WarningList warnings={finished.result.warnings} />
           </div>
         </div>
       )}

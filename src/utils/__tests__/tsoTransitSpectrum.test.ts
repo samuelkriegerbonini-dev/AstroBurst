@@ -11,6 +11,7 @@ import {
   QUICK_SERIES_LABEL,
   TRANSIT_FIT_LABEL,
   draftFromWhiteLight,
+  enlargedDepthErrorsLine,
   fitFromDraft,
   fitPlotSeries,
   fitTableRows,
@@ -557,6 +558,38 @@ describe("tsoTransitSpectrum", () => {
 
     expect(fitTableRows({ bins: [bin(1, 3), bin(1.5, 2.5), bin(0.5, 1)] }, null).map((row) => row.key)).toEqual(["fit:2", "fit:0", "fit:1"]);
     expect(fitTableRows({ bins: [] }, quick)).toEqual([]);
+  });
+
+  it("quotes the depth and Rp/Rs errors enlarged by beta where the factor of a bin is above 1, and keeps the formal ones beside them", () => {
+    const red = bin(1, 2, { depth: 0.0102, depth_err: 0.0002, depth_err_beta: 0.000656, beta_error_factor: 3.28, rp_err_beta: 0.00328 });
+    const white = bin(0.6, 1, { depth: 0.0098, depth_err: 0.00021, depth_err_beta: 0.00021, beta_error_factor: 1, rp_err_beta: 0.001 });
+    const unfitted = failed(2, 3, "x");
+    const bins = [red, white, { ...unfitted, depth_err_beta: null, beta_error_factor: null }];
+    expect(fitPlotSeries({ bins })?.yErr).toEqual([0.00021, 0.000656]);
+    const rows = fitTableRows({ bins }, null);
+    expect(rows.map((row) => [row.depthErr, row.formalErr, row.rpErr, row.rpFormalErr, row.beta])).toEqual([
+      ["0.00021", undefined, "0.001", undefined, undefined],
+      ["0.00066", "0.0002", "0.0033", "0.001", "3.28"],
+      ["--", undefined, "--", undefined, undefined],
+    ]);
+    expect(enlargedDepthErrorsLine({ bins })).toBe(
+      "Errors of (Rp/Rs)^2 and Rp/Rs in 1 of 2 fitted bins multiplied by their beta for correlated noise (time-averaging test): the error columns and the plot quote them. The formal errors and beta of each bin are in the last three columns.",
+    );
+    expect(enlargedDepthErrorsLine({ bins: [white, unfitted] })).toBeNull();
+    expect(enlargedDepthErrorsLine({ bins: [bin(1, 2)] })).toBeNull();
+    expect(fitPlotSeries({ bins: [bin(1, 2)] })?.yErr).toEqual([0.0002]);
+    expect(fitTableRows({ bins: [bin(1, 2)] }, null)[0]).not.toHaveProperty("formalErr");
+    const withoutEnlarged = bin(1, 2, { beta_error_factor: 2, depth_err_beta: null });
+    expect(fitTableRows({ bins: [withoutEnlarged] }, null)[0].depthErr).toBe("0.0002");
+    expect(fitTableRows({ bins: [withoutEnlarged] }, null)[0].rpErr).toBe("0.001");
+    const withoutEnlargedRp = bin(1, 2, { depth_err_beta: 0.0004, beta_error_factor: 2 });
+    const [rpNotEnlarged] = fitTableRows({ bins: [withoutEnlargedRp] }, null);
+    expect([rpNotEnlarged.depthErr, rpNotEnlarged.formalErr, rpNotEnlarged.rpErr, rpNotEnlarged.rpFormalErr]).toEqual(["0.0004", "0.0002", "0.001", undefined]);
+    expect(fitPlotSeries({ bins: [withoutEnlarged] })?.yErr).toEqual([0.0002]);
+    const both = [red, bin(2, 3, { depth_err_beta: 0.0004, beta_error_factor: 2 })];
+    expect(enlargedDepthErrorsLine({ bins: both })).toBe(
+      "Errors of (Rp/Rs)^2 and Rp/Rs in 2 of 2 fitted bins multiplied by their beta for correlated noise (time-averaging test): the error columns and the plot quote them. The formal errors and beta of each bin are in the last three columns.",
+    );
   });
 
   it("says what was fixed in every bin", () => {

@@ -1760,19 +1760,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn roman_cgi_is_unsupported_without_a_request() {
-        let server = serve_routes(vec![Route::post("/search/").json(fixture("jwst_m16_l3.json"))]).await;
+    async fn roman_cgi_search_products_and_probe_go_out_anonymously_and_ask_for_no_image() {
+        const DATASET: &str = "cgi_0116302001001001001_20261113t0100303";
+        let server = serve_routes(vec![
+            Route::post("/search/roman_cgi/api/v0.1/search").json(fixture("roman_cgi_search_bet_car.json")),
+            Route::post("/search/roman_cgi/api/v0.1/post_list_products").json(fixture("roman_cgi_products_bet_car.json")),
+        ])
+        .await;
         let dir = tempfile::tempdir().unwrap();
         let hub = hub_for(&server, dir.path());
         let probed = probe_mission(&hub, MastMissionId::RomanCgi).await.unwrap();
-        assert_eq!(probed.availability, MastAvailability::Unsupported);
-        assert!(!probed.capabilities.search && !probed.capabilities.images && !probed.capabilities.products && !probed.capabilities.downloads);
-        assert_eq!(probed.note.as_deref(), Some("coronagraphy is not processed by the app"));
-        let listed = missions(&hub).into_iter().find(|m| m.id == MastMissionId::RomanCgi).unwrap();
-        assert_eq!(listed.availability, MastAvailability::Unsupported);
-        let error = products(&hub, "g1:products", MastMissionId::RomanCgi, &["x1".to_owned()], false).await.unwrap_err();
+        assert_eq!(probed.availability, MastAvailability::Open);
+        assert_eq!(
+            (probed.capabilities.search, probed.capabilities.images, probed.capabilities.products, probed.capabilities.downloads),
+            (true, false, true, true)
+        );
+        assert!(probed.note.as_deref().unwrap().contains("without coronagraphic processing"));
+        let mut bet_car = m16(MastMissionId::RomanCgi);
+        bet_car.where_ = MastWhere::Name { name: "bet Car".into(), radius_arcmin: 3.0 };
+        bet_car.filters.level = Some(LevelFilter::Combined);
+        let page = search(&hub, "g1:search", &bet_car, false).await.unwrap();
+        assert_eq!((page.mission, page.rows.len(), page.total_reported), (MastMissionId::RomanCgi, 3, Some(220)));
+        assert_eq!(page.rows[0].dataset_id, DATASET);
+        assert_eq!(page.rows[0].date_obs.as_deref(), Some("2026-11-13T01:00:18.894"));
+        assert_eq!((page.rows[2].ra_deg, page.rows[2].s_region.as_deref()), (None, None));
+        assert_eq!(page.request_body["conditions"], json!([{"productLevel": "*3*"}]));
+        assert_eq!(page.request_body["target"], json!(["bet Car"]));
+        assert!(page.request_body.get("select_cols").is_none());
+        let list = products(&hub, "g1:products", MastMissionId::RomanCgi, &[DATASET.to_owned()], false).await.unwrap();
+        assert_eq!(list.total_count, 4);
+        assert!(list.products.iter().all(|p| p.cls == MastProductClass::Image && p.opens_as == Some(OpensAs::Image)));
+        assert!(list.products.iter().all(|p| p.mast_uri == format!("mast:ROMAN/product/{}", p.filename)));
+        assert!(list.products.iter().all(|p| p.calibration.is_none()));
+        let cached = products(&hub, "g1:products", MastMissionId::RomanCgi, &[DATASET.to_owned()], false).await.unwrap();
+        assert!(cached.from_cache);
+        assert!(dir.path().join("lists").join("roman_cgi").join(format!("{DATASET}.products.json")).is_file());
+        let error = image_list(&hub, MastMissionId::RomanCgi, DATASET).await.unwrap_err();
         assert_eq!(error.code, MastErrorCode::NotDeployed);
-        assert!(server.requests().is_empty());
+        let requests = server.requests();
+        assert_eq!(server.count("/search/roman_cgi/api/v0.1/search"), 2);
+        assert_eq!(server.count("/search/roman_cgi/api/v0.1/post_list_products"), 1);
+        assert_eq!(requests.len(), 3, "{requests:?}");
+        assert!(requests.iter().all(|r| !r.target.contains("image")), "{requests:?}");
+        assert!(requests.iter().all(carries_no_credentials), "{requests:?}");
     }
 
     #[tokio::test]
@@ -3431,7 +3461,7 @@ mod tests {
             assert_eq!(server.requests().len(), expected_requests, "{id:?}");
         }
         hub.record_probe(MastMissionId::Tess, ProbeResult { availability: MastAvailability::Open, checked_on: "2026-10-16".into() });
-        for id in [MastMissionId::RomanCgi, MastMissionId::RomanSpectra, MastMissionId::Tess, MastMissionId::MultiMission] {
+        for id in [MastMissionId::RomanSpectra, MastMissionId::Tess, MastMissionId::MultiMission] {
             let error = products(&hub, "g1:products", id, &["x1".to_owned()], false).await.unwrap_err();
             assert_eq!(error.code, MastErrorCode::NotDeployed, "{id:?}");
             assert_eq!(error.context.mission, Some(id));
@@ -3935,5 +3965,66 @@ mod tests {
             .unwrap();
         eprintln!("live_roman download: {} {} bytes of {} listed ({} ms)", small.filename, bytes.len(), small.size_bytes, elapsed_ms(started));
         assert_eq!(bytes.len() as u64, small.size_bytes);
+    }
+
+    #[tokio::test]
+    #[ignore = "live MAST request"]
+    async fn live_roman_cgi_search_products_and_download_without_a_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = live_hub(dir.path());
+        let probed = probe_mission(&hub, MastMissionId::RomanCgi).await.unwrap();
+        eprintln!("live_roman_cgi probe: {:?} checked {}", probed.availability, probed.checked_on);
+        assert_eq!(probed.availability, MastAvailability::Open);
+        let mut bet_car = m16(MastMissionId::RomanCgi);
+        bet_car.where_ = MastWhere::Name { name: "bet Car".into(), radius_arcmin: 3.0 };
+        bet_car.filters.level = Some(LevelFilter::Combined);
+        bet_car.filters.filter = Some("1F".into());
+        bet_car.filters.date_from = Some("2026-11-13".into());
+        bet_car.filters.date_to = Some("2026-11-13".into());
+        let page = search(&hub, "live:cgi:search", &bet_car, false).await.unwrap();
+        eprintln!(
+            "live_roman_cgi search: rows {} total {:?} applied {:?} dropped {:?} messages {:?} ({} ms)",
+            page.rows.len(),
+            page.total_reported,
+            page.applied.conditions,
+            page.dropped_conditions,
+            page.messages,
+            page.elapsed_ms
+        );
+        let row = page.rows.first().expect("Roman CGI rows around bet Car");
+        eprintln!(
+            "live_roman_cgi first row: {} levels {:?} {:?} {:?} visit {:?} programme {:?} date {:?} at {:?} {:?}",
+            row.dataset_id, row.level, row.instrument, row.filter, row.exp_type, row.program, row.date_obs, row.ra_deg, row.dec_deg
+        );
+        assert!(validate_dataset_id(&row.dataset_id).is_ok());
+        assert!(page.rows.iter().all(|row| row.filter.as_deref() == Some("1F")));
+        assert!(page.rows.iter().all(|row| row.level.as_deref().is_some_and(|levels| levels.contains('3'))));
+        assert!(page.rows.iter().all(|row| row.date_obs.as_deref().is_some_and(|date| date.starts_with("2026-11-13T"))));
+        assert!(row.ra_deg.is_some() && row.dec_deg.is_some());
+        let dataset = row.dataset_id.clone();
+        let error = image_list(&hub, MastMissionId::RomanCgi, &dataset).await.unwrap_err();
+        assert_eq!(error.code, MastErrorCode::NotDeployed);
+        let list = products(&hub, "live:cgi:products", MastMissionId::RomanCgi, std::slice::from_ref(&dataset), false).await.unwrap();
+        for product in &list.products {
+            eprintln!("live_roman_cgi product: {} {} bytes {:?} opens {:?} {} access {}", product.filename, product.size_bytes, product.cls, product.opens_as, product.mast_uri, product.access);
+        }
+        assert!(list.products.iter().all(|product| product.mast_uri == format!("mast:ROMAN/product/{}", product.filename)));
+        assert!(list.products.iter().all(|product| product.opens_as == Some(OpensAs::Image)));
+        let client = hub.anon_client(OpKind::Thumbnail);
+        for product in list.products.iter().filter(|product| product.suffix == "l3") {
+            let refused = client.get_bytes(crate::infra::mast::transfer::DOWNLOAD_FILE_PATH, &[("uri", product.mast_uri.as_str())]).await;
+            eprintln!("live_roman_cgi level 3 download: {} -> {:?}", product.filename, refused.as_ref().map(Vec::len).map_err(ToString::to_string));
+        }
+        let small = list
+            .products
+            .iter()
+            .filter(|product| product.suffix != "l3" && product.size_bytes > 0)
+            .min_by_key(|product| product.size_bytes)
+            .expect("a level 1 or 2 frame");
+        let started = Instant::now();
+        let bytes = client.get_bytes(crate::infra::mast::transfer::DOWNLOAD_FILE_PATH, &[("uri", small.mast_uri.as_str())]).await.unwrap();
+        eprintln!("live_roman_cgi download: {} {} bytes of {} listed ({} ms)", small.filename, bytes.len(), small.size_bytes, elapsed_ms(started));
+        assert_eq!(bytes.len() as u64, small.size_bytes);
+        assert!(bytes.starts_with(b"SIMPLE  ="));
     }
 }

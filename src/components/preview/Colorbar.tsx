@@ -25,6 +25,7 @@ function Colorbar({ transfer, lut, unit, pending, centre }: ColorbarProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [width, setWidth] = useState(0);
   const [hoverFrac, setHoverFrac] = useState<number | null>(null);
+  const [pixelRatio, setPixelRatio] = useState(devicePixelRatioOrOne);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -37,15 +38,23 @@ function Colorbar({ transfer, lut, unit, pending, centre }: ColorbarProps) {
   }, []);
 
   useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia(`(resolution: ${pixelRatio}dppx)`);
+    const follow = () => setPixelRatio(devicePixelRatioOrOne());
+    query.addEventListener("change", follow);
+    return () => query.removeEventListener("change", follow);
+  }, [pixelRatio]);
+
+  useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || width < 1) return;
-    const ctx = sizeCanvas(canvas, width, COLORBAR_HEIGHT_PX, devicePixelRatioOrOne());
+    const ctx = sizeCanvas(canvas, width, COLORBAR_HEIGHT_PX, pixelRatio);
     if (!ctx) return;
     const row = colorbarPixels(lut, canvas.width, transfer.invert);
     const img = ctx.createImageData(canvas.width, canvas.height);
     for (let y = 0; y < canvas.height; y++) img.data.set(row, y * row.length);
     ctx.putImageData(img, 0, 0);
-  }, [lut, width, transfer.invert]);
+  }, [lut, width, transfer.invert, pixelRatio]);
 
   const ticks = useMemo(() => colorbarTicks(transfer, width, centre), [transfer, width, centre]);
   const [nr, ng, nb] = lutNodataRgb(lut);

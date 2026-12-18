@@ -8,8 +8,8 @@ use rayon::prelude::*;
 use crate::core::alignment::pair;
 use crate::core::imaging::stats::is_valid_pixel;
 use crate::core::stacking::planes::{
-    check_planes, cropped_plane, plan_planes, planes_in_use, resampled_sigma, typical_inverse_variance,
-    without_excluded, FramePlanes,
+    check_planes, cropped_plane, plan_planes, plane_weight, planes_in_use, resampled_sigma, resampled_weight,
+    typical_inverse_variance, typical_weight, without_excluded, FramePlanes,
 };
 use crate::core::stacking::{
     never_cancelled, no_stage, stop_if_cancelled, CancelCheck, StageCallback, STAGE_ALIGN, STAGE_COMBINE,
@@ -816,6 +816,7 @@ pub(crate) fn rejection_rescaling(
 
 struct PlaneRows<'a> {
     sigmas: Vec<Option<&'a [f32]>>,
+    weights: Vec<Option<&'a [f32]>>,
     sigma_scales: Vec<f64>,
     frame_factors: Vec<f64>,
     weighted: bool,
@@ -829,6 +830,9 @@ impl PlaneRows<'_> {
     }
 
     fn pixel_weight(&self, frame: usize, idx: usize) -> f64 {
+        if let Some(weight) = self.weights[frame] {
+            return plane_weight(weight[idx], self.sigma_scales[frame], self.frame_factors[frame], self.weight_unit);
+        }
         let sigma = self.sigma_at(frame, idx);
         if sigma.is_finite() && sigma > 0.0 {
             self.frame_factors[frame] / (sigma * sigma * self.weight_unit)
@@ -1005,18 +1009,22 @@ pub fn stack_images_with_planes(
         .collect();
     let sigma_plane =
         |i: usize| planes.get(i).and_then(|frame| frame.sigma.as_ref()).map(|sigma| cropped_plane(sigma, min_rows, min_cols));
+    let frame_weight_plane =
+        |i: usize| planes.get(i).and_then(|frame| frame.weight.as_ref()).map(|weight| cropped_plane(weight, min_rows, min_cols));
 
     let ref_cropped = crop_to(frames[0].as_ref(), min_rows, min_cols);
     let reference = pair::AlignReference::new(ref_cropped.as_ref());
 
     let mut aligned: Vec<Cow<Array2<f32>>> = Vec::with_capacity(n);
     let mut sigmas: Vec<Option<Cow<Array2<f32>>>> = Vec::with_capacity(n);
+    let mut weight_planes: Vec<Option<Cow<Array2<f32>>>> = Vec::with_capacity(n);
     let mut members: Vec<usize> = Vec::with_capacity(n);
     let mut offsets: Vec<(i32, i32)> = vec![(0, 0); n];
     let mut alignment: Vec<FrameAlignment> = Vec::with_capacity(n);
 
     aligned.push(Cow::Borrowed(ref_cropped.as_ref()));
     sigmas.push(sigma_plane(0));
+    weight_planes.push(frame_weight_plane(0));
     members.push(0);
     alignment.push(FrameAlignment::reference());
 
@@ -1027,6 +1035,7 @@ pub fn stack_images_with_planes(
         if !config.align {
             aligned.push(cropped);
             sigmas.push(sigma_plane(i));
+            weight_planes.push(frame_weight_plane(i));
             members.push(i);
             alignment.push(FrameAlignment::unaligned());
             continue;
@@ -1054,6 +1063,9 @@ pub fn stack_images_with_planes(
             sigmas.push(sigma_plane(i).map(|sigma| {
                 Cow::Owned(resampled_sigma(cropped.as_ref(), sigma.as_ref(), &transform, min_rows, min_cols))
             }));
+            weight_planes.push(
+                frame_weight_plane(i).map(|weight| Cow::Owned(resampled_weight(weight.as_ref(), &result.aligned, &transform))),
+            );
             aligned.push(Cow::Owned(result.aligned));
             members.push(i);
             if let Some(reason) = result.rejection.as_deref() {
@@ -1203,9 +1215,15 @@ pub fn stack_images_with_planes(
             .iter()
             .map(|sigma| sigma.as_ref().map(|sigma| sigma.as_slice().expect("contiguous")))
             .collect();
-        let weight_unit = match sigma_slices[0].filter(|_| plan.weighted) {
-            Some(sigma) => typical_inverse_variance(sigma, sigma_scales[0]),
-            None => 1.0,
+        let weight_slices: Vec<Option<&[f32]>> = weight_planes
+            .iter()
+            .map(|weight| weight.as_ref().map(|weight| weight.as_slice().expect("contiguous")))
+            .collect();
+        let weight_unit = match (weight_slices[0], sigma_slices[0]) {
+            _ if !plan.weighted => 1.0,
+            (Some(weight), _) => typical_weight(weight, sigma_scales[0]),
+            (None, Some(sigma)) => typical_inverse_variance(sigma, sigma_scales[0]),
+            (None, None) => 1.0,
         };
         PlaneRows {
             frame_factors: match config.weights.as_ref() {
@@ -1213,6 +1231,7 @@ pub fn stack_images_with_planes(
                 None => vec![1.0; m],
             },
             sigmas: sigma_slices,
+            weights: weight_slices,
             sigma_scales,
             weighted: plan.weighted,
             weight_unit,
@@ -1303,7 +1322,11 @@ pub fn stack_images_with_planes(
         Some(plan) => {
             let error = Array2::from_shape_vec((rows, cols), error_plane).context("Failed to reshape the error plane")?;
             let weight = Array2::from_shape_vec((rows, cols), weight_plane).context("Failed to reshape the weight plane")?;
-            let weight_kind = if plan.weighted && weights.is_some() {
+            let weight_kind = if plan.relative && weights.is_some() {
+                WeightKind::FrameWeightsRelative
+            } else if plan.relative {
+                WeightKind::Relative
+            } else if plan.weighted && weights.is_some() {
                 WeightKind::FrameWeightsInverseVariance
             } else if plan.weighted {
                 WeightKind::InverseVariance

@@ -52,6 +52,7 @@ export interface PlotReferenceLine {
   label?: string;
   color?: string;
   dashed?: boolean;
+  labelAt?: "top" | "bottom";
 }
 
 export interface PlotBand {
@@ -496,9 +497,10 @@ function drawBase(
         ctx.fillStyle = color;
         ctx.font = HALO_FONT;
         const fits = px + 3 + ctx.measureText(ref.label).width <= right;
+        const atTop = ref.labelAt === "top";
         ctx.textAlign = fits ? "left" : "right";
-        ctx.textBaseline = "bottom";
-        haloText(ctx, ref.label, fits ? px + 3 : px - 3, bottom - 2);
+        ctx.textBaseline = atTop ? "top" : "bottom";
+        haloText(ctx, ref.label, fits ? px + 3 : px - 3, atTop ? top + 2 : bottom - 2);
       }
     } else {
       const py = Math.round(sy(ref.value)) + 0.5;

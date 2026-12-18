@@ -790,7 +790,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "timing bench: cargo test --release --lib gwcs_bench_sip_fit -- --ignored --nocapture"]
     fn gwcs_bench_sip_fit_cost() {
         let p = fixture_pipeline("wcs_jwst_nircam_cal300.asdf");
         let start = std::time::Instant::now();

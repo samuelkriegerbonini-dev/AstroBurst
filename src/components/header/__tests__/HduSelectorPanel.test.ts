@@ -352,6 +352,14 @@ describe("HduSelectorPanel shell", () => {
     expect(cssRule(".ab-header-card-row:focus-within")).toContain("background: var(--ab-bg-hover)");
   });
 
+  it("leaves the row chevron hidden while the workspace layer behind the archive is hidden", async () => {
+    const tree = await loaded({ activePlane: BASE });
+    const chevrons = elements(tree).filter((e) => e.type === "span" && typeof (e.props.style as Record<string, unknown> | undefined)?.transform === "string");
+    expect(chevrons).toHaveLength(AFW.length);
+    for (const chevron of chevrons) expect((chevron.props.style as Record<string, unknown>).visibility).not.toBe("visible");
+    expect(markup(tree)).not.toMatch(/visibility:\s*visible/);
+  });
+
   it("colours the HDU type chips from the shared token palette", async () => {
     const tree = await loaded({ activePlane: BASE });
     const chip = (index: number, label: string) =>

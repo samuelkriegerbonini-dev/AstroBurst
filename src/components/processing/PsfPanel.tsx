@@ -5,6 +5,8 @@ import { getOutputDir } from "../../infrastructure/tauri";
 import { useProcessingRun } from "../../hooks/useProcessingRun";
 import { useCompositeChain } from "../../hooks/useCompositeChain";
 import { useWcsPixelScale } from "../../hooks/useResolutionSettings";
+import { useSelectedRowOrder } from "../../context/PreviewContext";
+import { rasterFlip } from "../../utils/pixelMapping";
 import { SIGMA_MAD_TITLE } from "../../utils/analysisLabels";
 import { robustWidth } from "../../utils/resolutionText";
 import { COMPOSITE_RUN_KEY } from "../../utils/compositeChain";
@@ -49,6 +51,7 @@ export default function PsfPanel({ selectedFile, onPsfReady, onCompositePsfReady
   const canRun = compositeMode ? compositeInput !== null : !!selectedFile;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const scale = useWcsPixelScale(compositeMode ? null : selectedFile?.path ?? null);
+  const rowOrder = useSelectedRowOrder();
   const starScatter = result ? robustWidth(result.stars_used.map((s) => s.fwhm))?.scatter ?? null : null;
 
   const [numStars, setNumStars] = useState(30);
@@ -181,7 +184,7 @@ export default function PsfPanel({ selectedFile, onPsfReady, onCompositePsfReady
             <canvas
               ref={canvasRef}
               className="rounded border border-zinc-700 flex-shrink-0"
-              style={{ width: 100, height: 100, imageRendering: "pixelated" }}
+              style={{ width: 100, height: 100, imageRendering: "pixelated", transform: rasterFlip(rowOrder) }}
             />
             <div className="flex flex-col gap-1.5">
               <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
@@ -315,7 +318,7 @@ export default function PsfPanel({ selectedFile, onPsfReady, onCompositePsfReady
             />
           </div>
           <ErrorAlert message={recipeError} />
-          {recipeResult && <EmpiricalPsfResult report={recipeResult} />}
+          {recipeResult && <EmpiricalPsfResult report={recipeResult} rowOrder={rowOrder} />}
         </div>
       )}
     </div>

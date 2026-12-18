@@ -14,6 +14,7 @@ describe("AppConfig", () => {
       | "output_max_size_mb"
       | "data_dir_override"
       | "mast_quota_gb"
+      | "updater_auto_check"
     >();
     expectTypeOf<AppConfig["data_dir_override"]>().toEqualTypeOf<string | null>();
     expectTypeOf<AppConfig["mast_quota_gb"]>().toEqualTypeOf<number | null>();

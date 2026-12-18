@@ -3,8 +3,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Instant, SystemTime};
 
 use anyhow::{bail, Context, Result};
@@ -1072,9 +1072,25 @@ fn written_by_a_run(name: &str, is_dir: bool) -> bool {
     name == RECIPE_FILE || name == FAILURE_FILE || name.starts_with(RUN_LOCK) || name.starts_with(STAGING_PREFIX) || name.ends_with(PARTIAL_SUFFIX)
 }
 
+fn orphan_claim(folder: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(folder).ok()?.flatten().find_map(|entry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let closer: u32 = name.strip_prefix(RUN_LOCK)?.strip_prefix('.')?.strip_suffix(STALE_LOCK_SUFFIX)?.parse().ok()?;
+        (!process_exists(closer)).then(|| entry.path())
+    })
+}
+
+fn run_lock_of(folder: &Path) -> Option<PathBuf> {
+    let lock = folder.join(RUN_LOCK);
+    if lock.is_file() {
+        return Some(lock);
+    }
+    orphan_claim(folder)
+}
+
 fn clear_abandoned_run(dir: &Path) -> Result<String> {
     let not_empty = || anyhow::anyhow!("the output folder {} is not empty; give a new or empty folder", dir.display());
-    let lock = dir.join(RUN_LOCK);
+    let lock = run_lock_of(dir).ok_or_else(not_empty)?;
     let holder: Value = std::fs::read_to_string(&lock).ok().and_then(|text| serde_json::from_str(&text).ok()).ok_or_else(not_empty)?;
     if dir.join(RESULT_FILE).exists() {
         return Err(not_empty());
@@ -1114,8 +1130,8 @@ fn clear_abandoned_run(dir: &Path) -> Result<String> {
     let stale = dir.join(format!("{RUN_LOCK}.{}{STALE_LOCK_SUFFIX}", std::process::id()));
     std::fs::rename(&lock, &stale).context("Another preparation is using this output folder")?;
     leftovers.sort();
-    for (name, path, is_dir) in &leftovers {
-        if name == RUN_LOCK {
+    for (_, path, is_dir) in &leftovers {
+        if *path == lock {
             continue;
         }
         let removed = if *is_dir { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
@@ -1159,8 +1175,16 @@ fn temporary_products(folder: &Path) -> Vec<PathBuf> {
     found
 }
 
+fn kept_marker(folder: &Path) -> String {
+    let code = std::fs::read_to_string(folder.join(FAILURE_FILE)).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|marker| marker["code"].as_str().map(str::to_string));
+    match code.as_deref() {
+        Some(PANIC) => format!("its {FAILURE_FILE}, written when it ended with an internal error (panic), was kept"),
+        _ => format!("its {FAILURE_FILE} was kept"),
+    }
+}
+
 fn close_abandoned_neighbour(folder: &Path, host: &str) -> Option<String> {
-    let lock = folder.join(RUN_LOCK);
+    let lock = run_lock_of(folder)?;
     let holder: Value = serde_json::from_str(&std::fs::read_to_string(&lock).ok()?).ok()?;
     if holder["host"].as_str() != Some(host) || folder.join(RESULT_FILE).exists() {
         return None;
@@ -1189,10 +1213,10 @@ fn close_abandoned_neighbour(folder: &Path, host: &str) -> Option<String> {
         "ended_at_utc": Value::Null,
         "closed_at_utc": utc_timestamp(SystemTime::now()),
     });
-    let _ = atomic_json(&folder.join(FAILURE_FILE), &marker);
+    let marked = if atomic_json(&folder.join(FAILURE_FILE), &marker).is_ok() { format!("its {FAILURE_FILE} marks it as abandoned") } else { kept_marker(folder) };
     let _ = std::fs::remove_file(&claim);
     Some(format!(
-        "the folder {} beside this run held the remains of a preparation that ended without a result (process {pid} of AstroBurst {version}, started {started}, no longer running); its lock and {removed} temporary files were removed, its finished step products were kept and its {FAILURE_FILE} marks it as abandoned",
+        "the folder {} beside this run held the remains of a preparation that ended without a result (process {pid} of AstroBurst {version}, started {started}, no longer running); its lock and {removed} temporary files were removed, its finished step products were kept and {marked}",
         folder.display()
     ))
 }
@@ -1348,6 +1372,87 @@ impl Drop for RecipeLock {
     fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
 }
 
+struct RunningPreparation {
+    id: u64,
+    thread: std::thread::ThreadId,
+    folder: PathBuf,
+    started_at_utc: String,
+    stage: String,
+    step_index: Option<usize>,
+}
+
+static RUNNING_PREPARATIONS: Mutex<Vec<RunningPreparation>> = Mutex::new(Vec::new());
+static NEXT_RUN_ID: AtomicU64 = AtomicU64::new(0);
+
+fn running_preparations() -> MutexGuard<'static, Vec<RunningPreparation>> {
+    RUNNING_PREPARATIONS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct RunInProgress {
+    id: u64,
+}
+
+impl RunInProgress {
+    fn begin(folder: &Path, started_at_utc: &str) -> Self {
+        let id = NEXT_RUN_ID.fetch_add(1, Ordering::SeqCst);
+        running_preparations().push(RunningPreparation {
+            id,
+            thread: std::thread::current().id(),
+            folder: folder.to_path_buf(),
+            started_at_utc: started_at_utc.to_string(),
+            stage: HASHING_INPUTS.to_string(),
+            step_index: None,
+        });
+        Self { id }
+    }
+
+    fn at(&self, stage: &Stage) {
+        if let Some(run) = running_preparations().iter_mut().find(|run| run.id == self.id) {
+            run.stage.clone_from(&stage.name);
+            run.step_index = stage.step_index;
+        }
+    }
+}
+
+impl Drop for RunInProgress {
+    fn drop(&mut self) {
+        running_preparations().retain(|run| run.id != self.id);
+    }
+}
+
+pub fn mark_runs_ended_by_panic(message: &str) {
+    let runs = match RUNNING_PREPARATIONS.try_lock() {
+        Ok(runs) => runs,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return,
+    };
+    if runs.is_empty() {
+        return;
+    }
+    let panicking = std::thread::current().id();
+    let ended_at_utc = utc_timestamp(SystemTime::now());
+    for run in runs.iter().filter(|run| cfg!(panic = "abort") || run.thread == panicking) {
+        if run.folder.join(RESULT_FILE).exists() {
+            continue;
+        }
+        let marker = json!({
+            "schema_version": 1,
+            "status": "failed",
+            "stage": run.stage,
+            "step_index": run.step_index,
+            "code": PANIC,
+            "message": format!("the run panicked: {message}"),
+            "hint": Value::Null,
+            "warnings": [],
+            "published": false,
+            "software_version": env!("CARGO_PKG_VERSION"),
+            "started_at_utc": run.started_at_utc,
+            "ended_at_utc": ended_at_utc,
+        });
+        let _ = atomic_json(&run.folder.join(FAILURE_FILE), &marker);
+    }
+}
+
 struct Stage {
     name: String,
     step_index: Option<usize>,
@@ -1425,6 +1530,7 @@ pub fn run_recipe(recipe: &Recipe, out_dir: &Path, progress: &ProgressHandle) ->
     warnings.extend(prepare_output_dir(out_dir)?);
     warnings.extend(close_abandoned_neighbours(out_dir));
     let _lock = RecipeLock::acquire(out_dir, &started_at_utc)?;
+    let running = RunInProgress::begin(out_dir, &started_at_utc);
     let _stems = RunStems::begin();
     let total = recipe.steps.len() as u64;
     let half_steps = 2 * total;
@@ -1445,6 +1551,7 @@ pub fn run_recipe(recipe: &Recipe, out_dir: &Path, progress: &ProgressHandle) ->
         for (index, step) in recipe.steps.iter().enumerate() {
             let directory = step_folder(index, step);
             stage = Stage { name: directory.clone(), step_index: Some(index + 1) };
+            running.at(&stage);
             check_cancelled(progress)?;
             progress.report(index as u64, total, &directory);
             let dir = out_dir.join(&directory);
@@ -1464,11 +1571,13 @@ pub fn run_recipe(recipe: &Recipe, out_dir: &Path, progress: &ProgressHandle) ->
             });
         }
         stage = Stage::named(VERIFYING_INPUTS);
+        running.at(&stage);
         let verifying = progress.part(half_steps.saturating_sub(2), half_steps);
         if dependencies(recipe, &verifying, VERIFYING_INPUTS)? != initial_dependencies || serde_json::to_value(filter_registry().entries())? != initial_registry {
             return Err(coded("input_changed", "A recipe dependency or filter registry changed during execution", Some("Keep inputs unchanged and run again in a new output folder".into())).into());
         }
         stage = Stage::named(HASHING_PRODUCTS);
+        running.at(&stage);
         let files = files_under(out_dir, &progress.part(half_steps.saturating_sub(1), half_steps), HASHING_PRODUCTS)?;
         let recipe_sha256 = files.iter().find(|file| file.path == RECIPE_FILE).context("The saved recipe is missing")?.sha256.clone();
         let report = RecipeReport {
@@ -1500,6 +1609,7 @@ pub fn run_recipe(recipe: &Recipe, out_dir: &Path, progress: &ProgressHandle) ->
             },
         };
         stage = Stage::named(PUBLISHING);
+        running.at(&stage);
         check_cancelled(progress)?;
         atomic_json(&out_dir.join(RESULT_FILE), &report)?;
         progress.report(total, total, "done");
@@ -1512,6 +1622,7 @@ pub fn run_recipe(recipe: &Recipe, out_dir: &Path, progress: &ProgressHandle) ->
             Err(error)
         }
         Err(panic) => {
+            let _ = std::fs::remove_file(out_dir.join(FAILURE_FILE));
             let error: anyhow::Error = coded(PANIC, format!("the run panicked: {}", panic_text(panic.as_ref())), None).into();
             write_failure(out_dir, &stage, &error, &warnings, progress, &started_at_utc);
             resume_unwind(panic)
@@ -3052,6 +3163,134 @@ mod tests {
         assert!(files.iter().all(|file| file.exists()), "a process of another computer cannot be seen from here, so its folder is left as it is");
         let error = outcome.expect_err("the folder is refused");
         assert!(format!("{error:#}").contains("another-computer"), "{error:#}");
+    }
+
+    fn closer_died_midway(folder: &Path, closer: u32) -> PathBuf {
+        let claim = folder.join(format!("{RUN_LOCK}.{closer}{STALE_LOCK_SUFFIX}"));
+        std::fs::rename(folder.join(RUN_LOCK), &claim).unwrap();
+        claim
+    }
+
+    #[test]
+    fn a_run_finishes_closing_a_neighbour_whose_closer_died_midway() {
+        let recipe = Recipe::from_value(&d1_recipe()).unwrap().resolved(&fixtures().join("d1"));
+        let out = tempfile::tempdir().unwrap();
+        let gone = finished_process_id();
+        let dead = |holder: &mut Value| holder["pid"] = json!(gone);
+
+        let abandoned = out.path().join("cubeprep-field-1");
+        let [staged, partial, finished, saved, _] = interrupted_run(&abandoned, gone, &dead);
+        let orphan = closer_died_midway(&abandoned, gone);
+        let closing = out.path().join("cubeprep-field-2");
+        let still_closing = interrupted_run(&closing, gone, &dead);
+        let live_claim = closer_died_midway(&closing, std::process::id());
+
+        let report = run_recipe(&recipe, &out.path().join("cubeprep-field-3"), &quiet()).unwrap();
+
+        assert!(!orphan.exists(), "the claim of a closer that died midway stays: {}", orphan.display());
+        assert!(!staged.exists() && !partial.exists(), "the temporary files of the half closed run stay");
+        assert!(finished.exists() && saved.exists(), "its finished step product and its recipe stay");
+        let marker = read_value(&abandoned.join(FAILURE_FILE));
+        assert_eq!((&marker["status"], &marker["code"]), (&json!("failed"), &json!("abandoned")), "{marker}");
+        let told: Vec<&String> = report.warnings.iter().filter(|warning| warning.contains("ended without a result")).collect();
+        assert!(told.len() == 1 && told[0].contains("cubeprep-field-1") && told[0].contains(&format!("process {gone}")), "{:?}", report.warnings);
+        assert!(live_claim.exists() && still_closing[..4].iter().all(|file| file.exists()), "a folder another live run is closing is left to it");
+        assert!(!closing.join(FAILURE_FILE).exists());
+
+        let same = out.path().join("same-folder");
+        interrupted_run(&same, gone, &dead);
+        let orphan = closer_died_midway(&same, gone);
+        run_recipe(&recipe, &same, &quiet()).expect("a folder whose closer died midway does not block a run sent into it");
+        assert!(!orphan.exists() && same.join(RESULT_FILE).exists());
+    }
+
+    #[test]
+    fn a_panic_marks_the_preparations_of_its_thread_with_a_panic_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("run");
+        std::fs::create_dir_all(&folder).unwrap();
+        let run = RunInProgress::begin(&folder, "2026-12-18T10:00:00Z");
+        run.at(&Stage { name: "03_align".to_string(), step_index: Some(3) });
+
+        std::thread::spawn(|| mark_runs_ended_by_panic("caught on another thread")).join().unwrap();
+        assert!(!folder.join(FAILURE_FILE).exists(), "a panic of another thread, which unwinds there, marked a preparation that goes on");
+
+        mark_runs_ended_by_panic("probe failure in 03_align");
+        let marker = read_value(&folder.join(FAILURE_FILE));
+        assert_eq!(
+            (marker["status"].as_str(), marker["stage"].as_str(), marker["step_index"].as_u64(), marker["code"].as_str(), &marker["published"]),
+            (Some("failed"), Some("03_align"), Some(3), Some(PANIC), &json!(false)),
+            "{marker}"
+        );
+        assert_eq!(marker["message"], "the run panicked: probe failure in 03_align");
+        assert_eq!(marker["started_at_utc"], "2026-12-18T10:00:00Z");
+        assert!(marker["ended_at_utc"].as_str().is_some_and(|stamp| stamp.ends_with('Z')), "{marker}");
+        drop(run);
+        std::fs::remove_file(folder.join(FAILURE_FILE)).unwrap();
+        mark_runs_ended_by_panic("after the run ended");
+        assert!(!folder.join(FAILURE_FILE).exists(), "a run that ended is still marked");
+
+        let published = dir.path().join("published");
+        std::fs::create_dir_all(&published).unwrap();
+        std::fs::write(published.join(RESULT_FILE), "{}").unwrap();
+        let _publishing = RunInProgress::begin(&published, "2026-12-18T10:00:00Z");
+        mark_runs_ended_by_panic("after the result");
+        assert!(!published.join(FAILURE_FILE).exists(), "a run that already published its result gets a failure marker");
+    }
+
+    #[cfg(feature = "tauri")]
+    const ABORTING_CHILD_DIR: &str = "ASTROBURST_CUBEPREP_ABORT_CHILD_DIR";
+
+    #[cfg(feature = "tauri")]
+    #[test]
+    #[ignore = "child body of a_preparation_ended_by_a_panic_abort_leaves_a_panic_failure_marker, run by that test"]
+    fn aborting_preparation_child() {
+        let Some(dir) = std::env::var_os(ABORTING_CHILD_DIR) else { return };
+        let dir = PathBuf::from(dir);
+        crate::infra::app_log::install(&dir.join("logs"), true).unwrap();
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            hook(info);
+            std::process::abort();
+        }));
+        let progress = ProgressHandle::with_sink(Arc::new(|event| {
+            if event.stage == "03_align" {
+                panic!("probe abort in 03_align");
+            }
+        }), 1);
+        let recipe = Recipe::from_value(&d1_recipe()).unwrap().resolved(&fixtures().join("d1"));
+        let _ = run_recipe(&recipe, &dir.join("cubeprep-field-1"), &progress);
+    }
+
+    #[cfg(feature = "tauri")]
+    #[test]
+    fn a_preparation_ended_by_a_panic_abort_leaves_a_panic_failure_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "service::cube_preparation::cubeprep_recipe::tests::aborting_preparation_child", "--ignored", "--test-threads=1"])
+            .env(ABORTING_CHILD_DIR, dir.path())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!status.success(), "the preparation did not end in an abort: {status}");
+        let crashed = dir.path().join("cubeprep-field-1");
+        assert!(crashed.join(RUN_LOCK).exists(), "an abort runs no destructor, so the lock stays");
+        let marker = read_value(&crashed.join(FAILURE_FILE));
+        assert_eq!(
+            (marker["status"].as_str(), marker["stage"].as_str(), marker["step_index"].as_u64(), marker["code"].as_str()),
+            (Some("failed"), Some("03_align"), Some(3), Some(PANIC)),
+            "{marker}"
+        );
+        assert!(marker["message"].as_str().is_some_and(|text| text.contains("probe abort in 03_align")), "{marker}");
+        assert!(dir.path().join("logs").join("last-crash.json").exists(), "the crash marker of the session is written too");
+
+        let recipe = Recipe::from_value(&d1_recipe()).unwrap().resolved(&fixtures().join("d1"));
+        let report = run_recipe(&recipe, &dir.path().join("cubeprep-field-2"), &quiet()).unwrap();
+        assert!(!crashed.join(RUN_LOCK).exists(), "the next run beside it closes the folder");
+        assert_eq!(read_value(&crashed.join(FAILURE_FILE))["code"], PANIC, "the next run replaced the panic marker");
+        let told: Vec<&String> = report.warnings.iter().filter(|warning| warning.contains("cubeprep-field-1")).collect();
+        assert!(told.len() == 1 && told[0].contains("panic"), "{:?}", report.warnings);
     }
 
     fn psfs_only_run(step: Value, target: &Path) -> RecipeReport {

@@ -379,7 +379,7 @@ What this server offers (`server/science/endpoints/capabilities.rs`). No session
 
 ## 10. v1 routes
 
-The v1 routes are legacy: they keep answering for existing clients and get security fixes only (the guard of section 4 applies to them), no new behaviour. New clients use the v2 routes of section 11. `POST /sessions/:sid/image/stf` and `POST /sessions/:sid/image/viewport` have no v2 equivalent yet.
+The v1 routes are legacy since 0.9.2 (2026-11-30): they keep answering for existing clients and get security fixes only (the guard of section 4 applies to them), no new behaviour. New clients use the v2 routes of section 11. `POST /sessions/:sid/image/stf` and `POST /sessions/:sid/image/viewport` have no v2 equivalent yet.
 
 ### 10.1 Sessions
 

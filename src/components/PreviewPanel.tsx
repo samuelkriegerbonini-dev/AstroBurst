@@ -55,8 +55,9 @@ import HistoryShortcuts from "./history/HistoryShortcuts";
 import { useHistoryController } from "../hooks/useHistory";
 import DisplayControls from "./preview/DisplayControls";
 import PreviewTab from "./preview/PreviewTab";
-import ViewerFrameStepper, { FRAME_KEYS_GROUP_CLASS, FrameKeysFocusRing } from "./preview/ViewerFrameStepper";
-import { useViewerFrameKeys, useViewerFrameStep } from "./preview/useViewerFrameKeys";
+import ViewerFrameStepper from "./preview/ViewerFrameStepper";
+import { useViewerFrameStep } from "./preview/useViewerFrameKeys";
+import { useShownSource } from "../hooks/useShownSource";
 import "./preview/preview-layout.css";
 import {
   PNG_ONLY_TITLE,
@@ -96,8 +97,8 @@ export default function PreviewPanel({ tableNote = null, onTableAction }: { tabl
   const history = useHistoryController();
   const { histData, histDataPath, stfParams } = useHistContext();
   const displayed = useDisplayedImage();
+  const shownSource = useShownSource();
   const frameStep = useViewerFrameStep();
-  const frameKeys = useViewerFrameKeys(frameStep);
   const processedSourcePath = processed?.fitsPath ?? null;
   const sourceVersion = pixelSourceVersion(file, processedSourcePath, processedVersion);
   const { compositePreviewUrl, compositeVersion, canShowParked } = useCompositePreview();
@@ -172,13 +173,30 @@ export default function PreviewPanel({ tableNote = null, onTableAction }: { tabl
   const shownPixelsKey = shownPixelsPath ? heldPixelsSourceKey(shownPixelsPath, sourceVersion) : null;
   const heldPixelsShown = rawPixels !== null && heldPixelsDrawable(rawPixelsSource, shownPixelsKey, displayed.dimensions);
 
-  const gpuDisplayInput = { hasFile: !!file, rgbView: isRgbView, useGpu, hasRawPixels: heldPixelsShown, previewOnly: displayed.previewOnly, isSpectrum };
+  const spectrumOnScreen = isSpectrum && !displayed.isProcessed;
+  const gpuDisplayInput = { hasFile: !!file, rgbView: isRgbView, useGpu, hasRawPixels: heldPixelsShown, previewOnly: displayed.previewOnly, isSpectrum: spectrumOnScreen };
   const gpuDisplay = gpuDisplayOnScreen(gpuDisplayInput);
   const viewer = previewViewer(gpuDisplayInput);
   const spectrumShown = viewer === "spectrum";
   const openCubeTool = useCallback(() => dockStore.dispatch({ type: "open", tool: "cube" }), []);
   useLayoutEffect(() => gpuDisplayStore.set(gpuDisplay), [gpuDisplay]);
   useLayoutEffect(() => () => gpuDisplayStore.set(false), []);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const focusInViewportRef = useRef(false);
+  const noteViewportFocus = useCallback(() => {
+    focusInViewportRef.current = true;
+  }, []);
+  const noteViewportBlur = useCallback((event: React.FocusEvent<HTMLDivElement>) => {
+    const removedWithItsViewer = event.relatedTarget === null && !(event.target as Node).isConnected;
+    if (!removedWithItsViewer) focusInViewportRef.current = false;
+  }, []);
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    if (!focusInViewportRef.current || !viewport) return;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body && viewport.contains(active)) return;
+    viewport.querySelector<HTMLElement>(".ab-viewer-canvas")?.focus({ preventScroll: true });
+  }, [viewer]);
 
   useCpuStfPreview({
     active:
@@ -488,8 +506,8 @@ export default function PreviewPanel({ tableNote = null, onTableAction }: { tabl
         </div>
         <div className="ab-preview-metadata">
           {metadataLabel && <span className="ab-preview-name text-[10px] font-mono text-zinc-400" title={metadataPath}>{middleEllipsis(metadataLabel, PREVIEW_NAME_MAX)}</span>}
-          {!isCompositeView && displayed.isProcessed && file && (
-            <span className="ab-preview-name text-[9px] font-mono text-zinc-500" title={file.path}>Source: {middleEllipsis(file.name, PREVIEW_NAME_MAX)}</span>
+          {!isCompositeView && displayed.isProcessed && shownSource && (
+            <span className="ab-preview-name text-[9px] font-mono text-zinc-500" title={shownSource.path}>Source: {middleEllipsis(shownSource.name, PREVIEW_NAME_MAX)}</span>
           )}
           {!isCompositeView && displayed.previewOnly && <span className="text-[9px] text-zinc-500" title={PNG_ONLY_TITLE}>PNG</span>}
           {planeBadge && (
@@ -564,7 +582,7 @@ export default function PreviewPanel({ tableNote = null, onTableAction }: { tabl
         </div>
       </div>
 
-      <div data-dock-viewport="" className={`${FRAME_KEYS_GROUP_CLASS} relative flex-1 overflow-hidden min-h-0`} {...frameKeys}>
+      <div data-dock-viewport="" ref={viewportRef} className="relative flex-1 overflow-hidden min-h-0" onFocus={noteViewportFocus} onBlur={noteViewportBlur}>
         {viewer === "empty" ? (
           tableNote ? <TableViewerNote note={tableNote} onAction={onTableAction} /> : <AdvancedImageViewer original={null} processed={null} />
         ) : viewer === "spectrum" ? (
@@ -600,7 +618,6 @@ export default function PreviewPanel({ tableNote = null, onTableAction }: { tabl
             />
           </div>
         )}
-        {frameKeys && <FrameKeysFocusRing />}
       </div>
 
       {file && !spectrumShown && <ViewerStatusStrip />}

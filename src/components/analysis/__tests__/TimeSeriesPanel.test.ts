@@ -381,6 +381,19 @@ describe("TimeSeriesPanel after a run", () => {
     expect(viewOf(tree)?.csvName).toBe("lightcurve");
   });
 
+  it("the differential curve carries the per frame values the transit fit can use as trend terms, the raw fluxes none", async () => {
+    await measured();
+    const docs = storedDocs();
+    expect(docs[0].trendTerms?.map((term) => [term.name, term.values])).toEqual([
+      ["airmass", [1.2, 1.2]],
+      ["x", [10, 10]],
+      ["y", [10, 10]],
+      ["fwhm", [3, 3]],
+      ["sky", [1234.5678, 1234.5678]],
+    ]);
+    expect(docs[1].trendTerms).toBeUndefined();
+  });
+
   it("leaving a comparison star out rebuilds the stored curve on the smaller ensemble", async () => {
     const threeStarRun: TimeSeriesResult = {
       ...RESULT,

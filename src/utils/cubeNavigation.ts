@@ -9,6 +9,7 @@ export const FRAME_STEP = 1;
 export const FRAME_STEP_LARGE = 10;
 export const FRAME_KEY_HINT = "ArrowLeft / ArrowRight step the displayed channel, Shift steps by 10, double-click jumps to a channel";
 export const FRAME_LABEL_VACUUM = "vacuum";
+const CUBE_VIEW_FRAME = 0;
 
 export type PlaybackSpeed = "fast" | "normal" | "slow";
 
@@ -85,7 +86,7 @@ export function displayedChannel(
   filePath: string | null | undefined,
 ): number | null {
   if (!filePath) return null;
-  if (record === null) return 0;
+  if (record === null) return CUBE_VIEW_FRAME;
   if (record.kind !== "cube" || record.inputPath !== filePath) return null;
   const idx = record.frameIndex;
   return typeof idx === "number" && Number.isInteger(idx) && idx >= 0 ? idx : null;
@@ -214,15 +215,25 @@ export interface ViewerFrameStep {
   request: (idx: number) => void;
 }
 
+function shownCubeFrame(
+  record: Pick<ProcessedResult, "kind" | "inputPath" | "frameIndex"> | null,
+  filePath: string | null,
+): { path: string; frame: number } | null {
+  if (record === null) return filePath ? { path: filePath, frame: CUBE_VIEW_FRAME } : null;
+  return record.kind === "cube" && typeof record.frameIndex === "number" ? { path: record.inputPath, frame: record.frameIndex } : null;
+}
+
 export function viewerFrameStep(
   record: Pick<ProcessedResult, "kind" | "inputPath" | "frameIndex"> | null,
   requesters: readonly CubeFrameRequester[],
+  filePath: string | null = null,
 ): ViewerFrameStep | null {
-  if (record === null || record.kind !== "cube" || typeof record.frameIndex !== "number") return null;
-  const requester = requesters.findLast((entry) => entry.filePath === record.inputPath);
+  const shown = shownCubeFrame(record, filePath);
+  if (shown === null) return null;
+  const requester = requesters.findLast((entry) => entry.filePath === shown.path);
   if (requester === undefined || requester.totalFrames <= 1) return null;
   const total = requester.totalFrames;
-  const displayed = clampFrame(record.frameIndex, total);
+  const displayed = clampFrame(shown.frame, total);
   const stalled = requester.failure !== null && requester.failure.idx !== displayed ? requester.failure : null;
   const frame = stalled === null ? displayed : clampFrame(stalled.idx, total);
   return {

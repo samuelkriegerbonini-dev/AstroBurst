@@ -126,18 +126,25 @@ export function planSearch(form: ArchiveForm, available: readonly QuickFilterId[
   return { kind: "resolve", name };
 }
 
-export function loadLevel(storage: KeyValueStorage | null): MastLevel {
+export function levelStorageKey(mission: MastMissionId): string {
+  return mission === "jwst" ? LEVEL_STORAGE_KEY : `${LEVEL_STORAGE_KEY}.${mission}`;
+}
+
+function savedLevel(storage: KeyValueStorage | null, mission: MastMissionId): MastLevel | null {
   try {
-    const value = storage?.getItem?.(LEVEL_STORAGE_KEY);
-    return levelOf(value) ?? "combined";
+    return levelOf(storage?.getItem?.(levelStorageKey(mission)));
   } catch {
-    return "combined";
+    return null;
   }
 }
 
-export function saveLevel(storage: KeyValueStorage | null, level: MastLevel): void {
+export function loadLevel(storage: KeyValueStorage | null, mission: MastMissionId = "jwst"): MastLevel {
+  return savedLevel(storage, mission) ?? "combined";
+}
+
+export function saveLevel(storage: KeyValueStorage | null, level: MastLevel, mission: MastMissionId = "jwst"): void {
   try {
-    storage?.setItem?.(LEVEL_STORAGE_KEY, level);
+    storage?.setItem?.(levelStorageKey(mission), level);
   } catch {
     return;
   }
@@ -171,6 +178,7 @@ export function switchMission(form: ArchiveForm, mission: MastMissionId, storage
   const filters: MastFilterValues = {};
   if (form.filters.dateFrom) filters.dateFrom = form.filters.dateFrom;
   if (form.filters.dateTo) filters.dateTo = form.filters.dateTo;
-  if (mission === "jwst") filters.level = loadLevel(storage);
+  const level = mission === "jwst" ? loadLevel(storage) : savedLevel(storage, mission);
+  if (level !== null) filters.level = level;
   return { mission, text: form.text, kindOverride: form.kindOverride, radiusText: form.radiusText, filters: { ...filters, ...offeredObjectFilters(form.filters, groups) }, preset: null };
 }

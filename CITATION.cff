@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use AstroBurst in your work, please cite it as below, with the version you used."
+type: software
+title: AstroBurst
+abstract: "A desktop viewer and processing app for FITS and ASDF images, with an optional headless REST API."
+authors:
+  - given-names: Samuel
+    family-names: Krieger Bonini
+repository-code: "https://github.com/samuelkriegerbonini-dev/AstroBurst"
+license: AGPL-3.0-or-later
+keywords:
+  - astronomy
+  - FITS
+  - ASDF
+  - JWST
+  - image processing

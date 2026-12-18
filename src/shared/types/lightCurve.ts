@@ -14,6 +14,13 @@ export type LightCurveSource =
     }
   | { kind: "table"; path: string; time_column: string; value_column: string };
 
+export interface LightCurveTrendSeries {
+  name: string;
+  label: string;
+  unit: string;
+  values: (number | null)[];
+}
+
 export interface LightCurveDoc {
   id: string;
   label: string;
@@ -30,6 +37,7 @@ export interface LightCurveDoc {
   timeLabel?: string;
   overlay?: string;
   magErrFactor?: number;
+  trendTerms?: LightCurveTrendSeries[];
 }
 
 export interface LightCurveWindow {

@@ -177,6 +177,7 @@ function MetadataFileItem({ file, displayName, clipStart, isSelected, height, on
           instrument: meta?.instrument,
           exptime: meta?.exptime,
           previewUrl: file.previewUrl,
+          rowOrder: file.rowOrder,
         }),
       );
       e.dataTransfer.effectAllowed = "copy";

@@ -845,7 +845,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs ASTROBURST_NIRSPEC_DIR with the jw01266 G235H s3d"]
     fn nirspec_pa_alpha_matches_the_shipped_fitter_and_the_first_moment() {
         let Some(key) = nirspec_key(G235H) else { return };
         let dir = tempfile::tempdir().unwrap();
@@ -926,7 +926,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs ASTROBURST_NIRSPEC_DIR with the jw01266 G235H s3d"]
     fn nirspec_pa_alpha_and_br_beta_velocities_agree() {
         let Some(key) = nirspec_key(G235H) else { return };
         let pa_cfg = nirspec_cfg(PA_ALPHA_WINDOW, PA_ALPHA_CONTINUUM, PA_ALPHA_UM);
@@ -958,7 +958,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs ASTROBURST_NIRSPEC_DIR with the jw01266 G395H s3d"]
     fn nirspec_br_alpha_counts_gap_fallbacks_and_resolves_the_blue_component() {
         let Some(key) = nirspec_key(G395H) else { return };
         let dir = tempfile::tempdir().unwrap();

@@ -2351,6 +2351,14 @@ describe("SpectroscopyPanel line measurement at a redshift", () => {
     (lineList(pass(props)).onRedshiftChange as (z: number) => void)(0.5);
     expect(lineSection(settledPanel(props)).result).toBeNull();
   });
+
+  it("clears a measurement after the resolving power changes, since the intrinsic width depends on it", async () => {
+    const props = docProps();
+    await brushAndMeasure(props);
+    expect(lineSection(pass(props)).result).not.toBeNull();
+    (lineSection(pass(props)).onResolvingPowerText as (v: string) => void)("2700");
+    expect(lineSection(settledPanel(props)).result).toBeNull();
+  });
 });
 
 describe("SpectroscopyPanel frame navigation before a spectrum", () => {

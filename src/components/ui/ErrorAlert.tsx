@@ -4,6 +4,7 @@ import { SMALL_BUTTON_CLASS } from "./uiClasses";
 export interface ErrorAlertAction {
   label: string;
   onClick: () => void;
+  busy?: boolean;
 }
 
 interface ErrorAlertProps {
@@ -22,7 +23,13 @@ function ErrorAlert({ message, compact = false, className, action }: ErrorAlertP
     return (
       <div className={classes} role="alert">
         <span className="flex-1 min-w-0">{message}</span>
-        <button type="button" className={`${SMALL_BUTTON_CLASS} shrink-0`} onClick={action.onClick}>
+        <button
+          type="button"
+          className={`${SMALL_BUTTON_CLASS} shrink-0 aria-disabled:opacity-60 aria-disabled:cursor-wait`}
+          onClick={action.busy ? undefined : action.onClick}
+          aria-busy={action.busy || undefined}
+          aria-disabled={action.busy || undefined}
+        >
           {action.label}
         </button>
       </div>

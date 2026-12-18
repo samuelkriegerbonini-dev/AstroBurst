@@ -66,6 +66,13 @@ describe("Cube Prep desktop panel", () => {
     });
   });
 
+  it("shows a run that ended without a result in the warning alert of the app, so it stands out from the progress lines", () => {
+    withState({ status: "cancelled", outputDir: "/data/cubeprep-partial" }, () => {
+      const html = render();
+      expect(html).toMatch(/<div[^>]*class="[^"]*bg-amber-500\/10[^"]*"[^>]*><svg[^>]*>.*?<\/svg><span>Cancelled\. Any partial products remain in the run folder\.<\/span><\/div>/);
+    });
+  });
+
   it("says when a cancelled run never created its folder", () => {
     withState({ status: "cancelled", outputDir: null }, () => {
       const html = render();

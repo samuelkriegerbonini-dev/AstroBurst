@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use memmap2::{Mmap, MmapOptions};
 use ndarray::Array2;
 use rayon::prelude::*;
@@ -11,6 +11,7 @@ use crate::core::imaging::asinh::{asinh_refusal, asinh_scale, linearise_plane, m
 use crate::types::constants::BLOCK_SIZE;
 use crate::types::header::{is_commentary_key, parse_fits_float, MAX_FITS_AXES};
 use crate::types::image::IntPlane;
+use crate::types::stacking::{PRODUCT_ERROR_EXTNAME, PRODUCT_WEIGHT_EXTNAME};
 use crate::types::{HduHeader, ImageRef, PlaneSelector};
 
 use crate::infra::fits::band_planes::band_labels;
@@ -384,8 +385,31 @@ pub fn extract_image_planes_by_index(file: &File, hdu_index: usize) -> Result<Ve
         linearise_asinh(hdu, &mut planes)?;
         return Ok(planes);
     }
+    if let Some(overrun) = image_unit_overrun(hdu, view.len()) {
+        return Err(overrun);
+    }
     let planes = usize::try_from(hdu.plane_count).with_context(|| format!("HDU {} declares {} planes", hdu_index, hdu.plane_count))?;
     (0..planes).map(|z| decode_hdu_plane(&view, hdu, z)).collect()
+}
+
+fn image_unit_overrun(hdu: &ScannedHdu, file_len: usize) -> Option<anyhow::Error> {
+    let h = &hdu.header;
+    let naxis = h.get_i64("NAXIS").unwrap_or(0).clamp(0, MAX_FITS_AXES);
+    let bitpix = h.get_i64("BITPIX").unwrap_or(0);
+    let lengths: Vec<(i64, i64)> = (1..=naxis).map(|axis| (axis, h.get_i64(&format!("NAXIS{axis}")).unwrap_or(0))).collect();
+    let needed = lengths
+        .iter()
+        .fold(u128::from(bitpix.unsigned_abs() / 8), |acc, &(_, len)| acc.saturating_mul(u128::try_from(len).unwrap_or(0)));
+    let available = file_len.saturating_sub(hdu.info.data_start);
+    if needed <= available as u128 {
+        return None;
+    }
+    let axes: Vec<String> = lengths.iter().map(|(axis, len)| format!("NAXIS{axis}={len}")).collect();
+    Some(anyhow!(
+        "{}: image data exceeds file size: header declares {needed} bytes of image data ({}, BITPIX={bitpix}) but only {available} bytes follow the header",
+        hdu_label(hdu),
+        axes.join(" x ")
+    ))
 }
 
 pub fn extract_image_plane_by_index(file: &File, hdu_index: usize, plane_index: usize) -> Result<Array2<f32>> {
@@ -952,6 +976,10 @@ fn select_best_image_hdu(hdus: &[ScannedHdu]) -> Option<usize> {
         }
     }
 
+    if is_image_with_product_planes(hdus) {
+        return Some(0);
+    }
+
     for (i, hdu) in hdus.iter().enumerate() {
         if i == 0 {
             continue;
@@ -966,6 +994,20 @@ fn select_best_image_hdu(hdus: &[ScannedHdu]) -> Option<usize> {
     }
 
     None
+}
+
+fn is_image_with_product_planes(hdus: &[ScannedHdu]) -> bool {
+    let Some((primary, extensions)) = hdus.split_first() else {
+        return false;
+    };
+    let images: Vec<&ScannedHdu> = extensions.iter().filter(|hdu| hdu.is_single_plane_image).collect();
+    primary.is_single_plane_image
+        && !images.is_empty()
+        && images.iter().all(|hdu| {
+            hdu.info.extname.as_deref().is_some_and(|name| {
+                [PRODUCT_ERROR_EXTNAME, PRODUCT_WEIGHT_EXTNAME].iter().any(|plane| name.trim().eq_ignore_ascii_case(plane))
+            })
+        })
 }
 
 fn select_auto_image_hdu(hdus: &[ScannedHdu]) -> Result<usize> {
@@ -1301,7 +1343,8 @@ fn decode_hdu_plane(view: &FileView, hdu: &ScannedHdu, plane_index: usize) -> Re
         .checked_add(slice_bytes)
         .context("Image data end overflow")?;
     if data_end > view.len() {
-        bail!("Image data exceeds file size");
+        return Err(image_unit_overrun(hdu, view.len())
+            .unwrap_or_else(|| anyhow!("{}: image data exceeds file size", hdu_label(hdu))));
     }
 
     let (bzero, bscale) = scaling(h)?;
@@ -3522,6 +3565,27 @@ mod tests {
         }
         let err = extract_image_plane_by_index(&file, 1, 3).unwrap_err();
         assert!(format!("{err:#}").contains("plane 3 is out of range"), "{err:#}");
+    }
+
+    #[test]
+    fn a_cube_whose_naxis3_runs_past_the_file_names_the_hdu_and_the_cards() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long_naxis3.fits");
+        let (mut cards, data) = cube_hdu("SCI", 4, 3, 2, &[]);
+        for card in cards.iter_mut().filter(|(key, _)| *key == "NAXIS3") {
+            card.1 = "100".into();
+        }
+        write_raw_hdus(&path, &[(empty_primary_cards(), Vec::new()), (cards, data)]);
+        let file = File::open(&path).unwrap();
+        let expected = "HDU 1 (SCI): image data exceeds file size: header declares 4800 bytes of image data \
+                        (NAXIS1=4 x NAXIS2=3 x NAXIS3=100, BITPIX=-32) but only 2880 bytes follow the header";
+
+        let whole = format!("{:#}", extract_image_planes_by_index(&file, 1).unwrap_err());
+        let last = format!("{:#}", extract_image_plane_by_index(&file, 1, 99).unwrap_err());
+
+        assert_eq!(whole, expected);
+        assert_eq!(last, expected);
+        assert_eq!(extract_image_plane_by_index(&file, 1, 0).unwrap().dim(), (3, 4));
     }
 
     #[test]

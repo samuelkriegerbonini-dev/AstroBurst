@@ -9,7 +9,7 @@ import {
 import { formatSignificant } from "./formatSignificant";
 
 export const ORIENTATION_TITLE =
-  "How many degrees east of north the image's up direction (FITS +y) points, in astrometry.net's convention; (mirrored) marks a flipped parity. The WCS readout's rot is the header CROTA2 angle, which has the opposite sign";
+  "How many degrees east of north the image's up direction (FITS +y) points, in astrometry.net's convention; (mirrored) marks a flipped parity. The WCS readout's rot is the header rotation, atan2(-CD1_2, CD2_2), plus the turn of north when LONPOLE or LATPOLE are not the default, and has the opposite sign";
 
 export const SIP_RESIDUAL_TITLE =
   "SIPMXERR: the largest gap between the written SIP cards and the solver's distortion fit over the image. It is not the error on the sky; RMS is the fit's error at the matched stars";

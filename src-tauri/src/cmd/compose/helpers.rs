@@ -12,8 +12,6 @@ use crate::infra::cache::{ImageEntry, GLOBAL_IMAGE_CACHE};
 use crate::types::compose::AlignMethod;
 use crate::types::constants::{
     ALIGN_METHOD_AFFINE, ALIGN_METHOD_PHASE,
-    DEFAULT_SCNR_AMOUNT,
-    SCNR_METHOD_MAXIMUM,
     COMPOSITE_KEY_R, COMPOSITE_KEY_G, COMPOSITE_KEY_B,
     COMPOSITE_ORIG_R, COMPOSITE_ORIG_G, COMPOSITE_ORIG_B,
     COMPOSITE_STRETCHED_R, COMPOSITE_STRETCHED_G, COMPOSITE_STRETCHED_B,
@@ -21,40 +19,9 @@ use crate::types::constants::{
     RES_MIN, RES_MAX, RES_MEAN, RES_SIGMA, RES_MEDIAN, RES_MAD,
     RES_SHADOW, RES_MIDTONE, RES_HIGHLIGHT,
 };
-use crate::types::image::{ImageStats, ScnrConfig, ScnrMethod, StfParams};
+use crate::types::image::{ImageStats, StfParams};
 
-pub(crate) fn parse_scnr_config(
-    enabled: Option<bool>,
-    method: Option<&str>,
-    amount: Option<f64>,
-    preserve_luminance: Option<bool>,
-) -> Option<ScnrConfig> {
-    if !enabled.unwrap_or(false) {
-        return None;
-    }
-    let m = match method {
-        Some(SCNR_METHOD_MAXIMUM) => ScnrMethod::MaximumNeutral,
-        _ => ScnrMethod::AverageNeutral,
-    };
-    Some(ScnrConfig {
-        method: m,
-        amount: amount.unwrap_or(DEFAULT_SCNR_AMOUNT as f64) as f32,
-        preserve_luminance: preserve_luminance.unwrap_or(false),
-    })
-}
-
-pub(crate) fn parse_align_method_checked(method: Option<&str>) -> anyhow::Result<AlignMethod> {
-    let Some(name) = method else {
-        return Ok(AlignMethod::default());
-    };
-    match name.trim().to_ascii_lowercase().as_str() {
-        ALIGN_METHOD_PHASE => Ok(AlignMethod::PhaseCorrelation),
-        ALIGN_METHOD_AFFINE => Ok(AlignMethod::Affine),
-        other => anyhow::bail!(
-            "unknown align method '{other}' (supported: {ALIGN_METHOD_PHASE}, {ALIGN_METHOD_AFFINE})"
-        ),
-    }
-}
+pub(crate) use crate::service::stacking::parse::{parse_align_method_checked, parse_scnr_config};
 
 pub(crate) fn align_method_str(method: AlignMethod) -> &'static str {
     match method {

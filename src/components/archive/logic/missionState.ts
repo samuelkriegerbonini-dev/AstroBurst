@@ -31,6 +31,7 @@ export const STATUS_OPEN = "open";
 export const STATUS_AUTHORIZED_ONLY = "authorized users only";
 export const STATUS_NOT_SERVED = "not served by MAST";
 export const STATUS_UNSUPPORTED = "not in AstroBurst";
+const NOTE_IN_MENU: readonly MastMissionId[] = ["roman_cgi"];
 
 const ACCENTS: Partial<Record<MastMissionId, MissionAccent>> = { jwst: "amber", hst: "sky", roman: "violet" };
 
@@ -140,7 +141,9 @@ function moreEntry(entry: MissionEntry, mission: MastMission | undefined, probe:
   const notDeployed = mission?.availability === "not_deployed";
   const check = notDeployed ? (probe?.stage === "checking" ? "checking" : "idle") : null;
   const reason = notDeployed && probe?.stage === "done" ? `not deployed by MAST (HTTP ${NOT_DEPLOYED_STATUS}, checked ${checkedText(probe.at, now)})` : entry.reason;
-  const note = probe?.stage === "failed" && probe.error ? `Could not check again (${errorView(probe.error, { surface: "search", hasResults: true }).short})` : null;
+  const failed = probe?.stage === "failed" && probe.error ? `Could not check again (${errorView(probe.error, { surface: "search", hasResults: true }).short})` : null;
+  const told = entry.enabled && NOTE_IN_MENU.includes(entry.id) ? mission?.note?.trim() || null : null;
+  const note = failed ?? told;
   return { ...entry, reason, current: entry.id === current, check, note };
 }
 

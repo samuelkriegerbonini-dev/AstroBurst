@@ -972,7 +972,7 @@ fn a_hint_one_field_off_is_found_on_the_spiral() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "timing: the 3 s budget is for the release profile, cargo test --release --lib a_hint_2_5_degrees_off -- --ignored"]
 fn a_hint_2_5_degrees_off_is_found_on_the_spiral_within_3_s() {
     if cfg!(debug_assertions) {
         panic!("the 3 s budget is for the release profile: cargo test --release --lib -- --ignored a_hint_2_5_degrees_off");

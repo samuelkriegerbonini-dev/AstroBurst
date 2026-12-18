@@ -141,6 +141,19 @@ const REQ: TransitFitRequest = {
   scale_errors: false,
 };
 
+const REQ_SETUP: TransitFitSetup = {
+  ...DEFAULT_TRANSIT_FIT_SETUP,
+  period: "3",
+  t0: { text: "0.5", free: true },
+  rp: { text: "0.1", free: true },
+  a_rs: { text: "9", free: false },
+  b: { text: "0.3", free: false },
+  u1: { text: "0.4", free: false },
+  u2: { text: "0.25", free: false },
+};
+
+const STALE_INPUTS = "The inputs of the fit changed since this fit; fit again.";
+
 const section = (TransitFitSection as unknown as { type: (p: TransitFitSectionProps) => unknown }).type;
 
 function model(view: Partial<LightCurveViewState> = {}, doc: LightCurveDoc = DOC): LightCurveModel {
@@ -236,6 +249,11 @@ function deferred<T>() {
   });
   return { promise, resolve, reject };
 }
+
+const TREND_INPUT_DOC: LightCurveDoc = {
+  ...DOC,
+  trendTerms: [{ name: "airmass", label: "airmass", unit: "airmass", values: Array.from({ length: 40 }, (_, i) => 1.1 + 0.01 * i) }],
+};
 
 describe("TransitFitSection", () => {
   beforeEach(() => {
@@ -414,6 +432,7 @@ describe("TransitFitSection", () => {
 
   it("the model is drawn over the data and the residuals below", () => {
     const m = model();
+    store(REQ_SETUP);
     transitFitStore.setResult(G, "white", { request: REQ, result: RES, signature: transitFitSignature(transitFitInput(m)), fittedUtc: "t" });
     const tree = render(m);
     const drawn = plots(tree);
@@ -455,6 +474,50 @@ describe("TransitFitSection", () => {
     const warnings = marked(tree, "data-fit-warning");
     expect(warnings).toHaveLength(1);
     expect(textOf(warnings[0].props.children)).toBe("warn b");
+  });
+
+  it("a shown fit is marked when any input of the fit changed after it, and unmarked when the inputs are back", async () => {
+    lightCurveStore.put(G, [TREND_INPUT_DOC]);
+    const m = model({}, TREND_INPUT_DOC);
+    store(FULL);
+    backend.fit.mockResolvedValueOnce(RES);
+    (fitButton(render(m)).onClick as () => void)();
+    await settle();
+    expect(transitFitStore.get(G, "white").result).toBe(RES);
+    expect(marked(render(m), "data-stale-fit")).toHaveLength(0);
+    const scaleToggle = (tree: unknown) => all(tree).find((e) => e.props.label === "Scale errors by sqrt(reduced chi2)")!.props;
+    const trendToggle = (tree: unknown) => all(tree).find((e) => e.props.label === "airmass")!.props;
+    const edits: [string, (tree: unknown) => void][] = [
+      ["a trend term ticked", (tree) => flip(trendToggle(tree))],
+      ["the baseline order", (tree) => choose(tree, "baseline", "2")],
+      ["a free flag", (tree) => flip(rowToggle(tree, "b"))],
+      ["a starting value", (tree) => (rowField(tree, "rp").onChange as (text: string) => void)("0.12")],
+      ["the mid-transit time", (tree) => (rowField(tree, "t0").onChange as (text: string) => void)("0.21")],
+      ["a value cleared", (tree) => (rowField(tree, "a_rs").onChange as (text: string) => void)("")],
+      ["the error scaling", (tree) => flip(scaleToggle(tree))],
+      ["the kind", (tree) => choose(tree, "fit", "eclipse")],
+      ["the period", (tree) => (field(tree, "period d")!.onChange as (text: string) => void)("3.1")],
+    ];
+    for (const [what, edit] of edits) {
+      store(FULL);
+      expect(marked(render(m), "data-stale-fit"), `${what}, before`).toHaveLength(0);
+      edit(render(m));
+      expect(transitFitStore.get(G, "white").setup, what).not.toEqual(FULL);
+      expect(markedText(render(m), "data-stale-fit"), what).toBe(STALE_INPUTS);
+    }
+    store({ ...FULL, period: "3.0", rp: { text: "0.10", free: true } });
+    expect(marked(render(m), "data-stale-fit")).toHaveLength(0);
+    store({ ...FULL, u1: { text: "0.3", free: true }, kind: "transit" });
+    expect(markedText(render(m), "data-stale-fit")).toBe(STALE_INPUTS);
+    store({ ...FULL, kind: "eclipse", flux_ratio: { text: "0.002", free: false } });
+    expect(markedText(render(m), "data-stale-fit")).toBe(STALE_INPUTS);
+    store({ ...FULL, flux_ratio: { text: "0.002", free: false } });
+    expect(marked(render(m), "data-stale-fit")).toHaveLength(0);
+    store({ ...FULL, baselineOrder: 0 });
+    const moved = model({ excluded: [3] }, TREND_INPUT_DOC);
+    expect(marked(render(moved), "data-stale-fit").map((e) => textOf(e.props.children))).toEqual([
+      "The curve or its kept points changed since this fit; fit again.",
+    ]);
   });
 
   it("an error of the command is shown and a late result of an older click is dropped", async () => {
@@ -691,7 +754,7 @@ describe("TransitFitSection", () => {
       ["2", "2.88", "120", "190", "192.2", "0.989"],
     ]);
     expect(textOf(block)).toContain(
-      "Residuals binned by 1, 2, 4, ... points. White noise falls as 1 / sqrt(points); a ratio well above 1 at long bins is correlated noise that the errors of the fit do not include.",
+      "Residuals binned by 1, 2, 4, ... points. White noise falls as 1 / sqrt(points); a ratio above 1 at long bins is correlated noise, and the largest ratio (beta) multiplies the errors of the fit.",
     );
 
     hooks.mount();
@@ -850,5 +913,178 @@ describe("TransitFitSection", () => {
       expect(button(tree, text)).toBeUndefined();
     }
     expect(all(tree).filter((e) => e.type === CopyCsvButton)).toHaveLength(0);
+  });
+
+  const TREND_DOC: LightCurveDoc = {
+    ...DOC,
+    trendTerms: [
+      { name: "airmass", label: "airmass", unit: "airmass", values: Array.from({ length: 40 }, (_, i) => 1.1 + 0.01 * i) },
+      { name: "x", label: "x position", unit: "px", values: Array.from({ length: 40 }, (_, i) => 512 + Math.sin(i)) },
+      { name: "fwhm", label: "FWHM", unit: "px", values: Array.from({ length: 40 }, () => 3.2) },
+      { name: "sky", label: "sky", unit: "sky unit", values: Array.from({ length: 40 }, (_, i) => (i === 7 ? null : 150 + i)) },
+    ],
+  };
+
+  const ENLARGED: TransitFitResult = {
+    ...RES,
+    parameters: RES.parameters.map((p) => ({ ...p, err_beta: p.err === null ? null : p.err * 1.5 })),
+    baseline: { ...RES.baseline, errors_beta: [0.039, 0.435] },
+    depth_err_beta: 0.0001425,
+    derived: { ...RES.derived, inclination_err_beta: null, duration_t14_err_beta: 0.00075, duration_t23_err_beta: null, stellar_density_err_beta: null },
+    time_averaging: { ...RES.time_averaging, beta: 1.5 },
+    beta_error_factor: 1.5,
+    trends: [],
+    bic: 228.18,
+    bic_basis: "chi2 + k ln(n) with the errors as given, k = 6 fitted parameters and n = 240 points",
+  };
+
+  function trendToggles(tree: unknown): Props[] {
+    const block = marked(tree, "data-fit-trends")[0];
+    return block === undefined ? [] : elementsOf<Props>(block).filter((e) => typeof e.props.label === "string" && typeof e.props.checked === "boolean").map((e) => e.props);
+  }
+
+  it("a curve without per frame values shows no trend term", () => {
+    const tree = render(model());
+    expect(marked(tree, "data-fit-trends")).toHaveLength(0);
+    expect(trendToggles(tree)).toEqual([]);
+  });
+
+  it("a curve from frames offers one switch per usable trend term, off until ticked", () => {
+    lightCurveStore.put(G, [TREND_DOC]);
+    store(FULL);
+    const m = model({}, TREND_DOC);
+    let tree = render(m);
+    const block = marked(tree, "data-fit-trends")[0];
+    expect(textOf(block)).toContain("Trend terms in the baseline");
+    expect(textOf(block)).toContain("Each ticked term adds one coefficient times the term, centred on its mean, to the baseline. Compare the BIC with and without it.");
+    expect(trendToggles(tree).map((toggle) => [toggle.label, toggle.checked])).toEqual([
+      ["airmass", false],
+      ["x position", false],
+    ]);
+    expect(markedText(tree, "data-fit-label")).toBe(`Fit: ${TRANSIT_FIT_LABEL}`);
+
+    flip(trendToggles(tree)[1]);
+    expect(transitFitStore.get(G, "white").setup.trends).toEqual(["x"]);
+    tree = render(m);
+    expect(trendToggles(tree).map((toggle) => toggle.checked)).toEqual([false, true]);
+    expect(markedText(tree, "data-fit-label")).toBe(
+      "Fit: transit model fit (least squares): limb darkening as typed or fitted, not from a stellar model; no systematics model beyond the baseline polynomial and the linear trend terms (x position); no MCMC",
+    );
+
+    backend.fit.mockReturnValueOnce(deferred<TransitFitResult>().promise);
+    (fitButton(tree).onClick as () => void)();
+    const sent = backend.fit.mock.calls[0][0] as TransitFitRequest;
+    expect(sent.trends).toEqual([{ name: "x", values: TREND_DOC.trendTerms![1].values }]);
+
+    hooks.mount();
+    flip(trendToggles(render(m))[1]);
+    expect(transitFitStore.get(G, "white").setup.trends).toEqual([]);
+  });
+
+  it("a ticked term that lost a value stays visible and Fit says why it is refused", () => {
+    lightCurveStore.put(G, [TREND_DOC]);
+    store({ ...FULL, trends: ["sky"] });
+    const m = model({}, TREND_DOC);
+    const tree = render(m);
+    expect(trendToggles(tree).map((toggle) => [toggle.label, toggle.checked])).toEqual([
+      ["airmass", false],
+      ["x position", false],
+      ["sky", true],
+    ]);
+    expect(fitButton(tree).disabled).toBe(true);
+    expect(markedText(tree, "data-fit-hint")).toBe("sky has no value at 1 of the 40 kept points: untick the trend term or leave those points out");
+
+    hooks.mount();
+    const withoutThePoint = model({ excluded: [7] }, TREND_DOC);
+    const allowed = render(withoutThePoint);
+    expect(fitButton(allowed).disabled).toBe(false);
+    expect(marked(allowed, "data-fit-hint")).toHaveLength(0);
+  });
+
+  it("with beta above 1 the result quotes the enlarged errors and shows the formal ones in a last column", () => {
+    const m = model();
+    stored(m, ENLARGED);
+    const tree = render(m);
+    const table = marked(tree, "data-fit-results")[0];
+    expect(cellTexts(table, "th")).toEqual(["quantity", "value", "unit", "fit", "formal err"]);
+    const expected = transitResultRows(ENLARGED, 2460310, "BJD_TDB - 2460310", "Jy");
+    expect(bodyRows(table)).toEqual(expected.map((r) => [r.label, r.value, r.unit, r.fit, r.formal ?? ""]));
+    expect(bodyRows(table)[1]).toEqual(["Rp/Rs", formatWithUncertainty(0.09982, 0.00072), "", "free", "0.00048"]);
+    expect(bodyRows(table)[2]).toEqual(["a/Rs", "9", "", "fixed", ""]);
+    expect(markedText(tree, "data-fit-enlarged")).toBe(
+      "Errors multiplied by beta = 1.5 for correlated noise (time-averaging test). The formal error of each value is in the last column.",
+    );
+    const depth = card(tree, "fit-depth");
+    expect(depth).toContain(formatWithUncertainty(0.009964, 0.0001425));
+    expect(depth).toContain("enlarged by beta = 1.5; formal error 0.000095");
+    expect(depth).not.toContain("errors multiplied");
+
+    hooks.mount();
+    stored(m);
+    const plain = render(m);
+    expect(marked(plain, "data-fit-enlarged")).toHaveLength(0);
+    expect(cellTexts(marked(plain, "data-fit-results")[0], "th")).toEqual(["quantity", "value", "unit", "fit"]);
+    expect(card(plain, "fit-depth")).not.toContain("enlarged by beta");
+  });
+
+  it("the BIC has its card with the error scale it was computed on", () => {
+    const m = model();
+    stored(m, ENLARGED);
+    let tree = render(m);
+    const bic = card(tree, "fit-bic");
+    expect(bic).toContain("BIC");
+    expect(bic).toContain("228.18");
+    expect(bic).toContain("chi2 + k ln(n) with the errors as given, k = 6 fitted parameters and n = 240 points");
+    expect(bic).toContain("lower is better between fits of the same points");
+
+    hooks.mount();
+    stored(m);
+    tree = render(m);
+    expect(all(tree).filter((e) => e.props["data-card"] === "fit-bic")).toHaveLength(0);
+
+    hooks.mount();
+    stored(m, { ...ENLARGED, bic: null });
+    expect(card(render(m), "fit-bic")).toContain("--");
+  });
+
+  it("a fit with trend terms is drawn detrended and says so", () => {
+    const m = model();
+    const withTrend: TransitFitResult = { ...ENLARGED, trends: [{ name: "airmass", coefficient: -7.53, err: 0.29, err_beta: 0.435, mean: 1.2 }] };
+    stored(m, withTrend);
+    let tree = render(m);
+    const [fit] = plots(tree);
+    expect((fit.series as Props[])[0].label).toBe("data / baseline, detrended");
+    expect(fit.yLabel).toBe("flux / fitted baseline, trend terms included");
+    expect(markedText(tree, "data-fit-detrended")).toBe(
+      "The trend terms have no value between the points, so the data and the model are both divided by the fitted baseline, trend terms included.",
+    );
+    const shown = bodyRows(marked(tree, "data-fit-results")[0]);
+    expect(shown[shown.length - 1]).toEqual(["Trend airmass", formatWithUncertainty(-7.53, 0.435), "Jy / airmass", "free", "0.29"]);
+
+    hooks.mount();
+    stored(m);
+    tree = render(m);
+    expect(marked(tree, "data-fit-detrended")).toHaveLength(0);
+    expect((plots(tree)[0].series as Props[])[0].label).toBe("data / baseline");
+    expect(plots(tree)[0].yLabel).toBe("flux / fitted baseline");
+  });
+
+  it("the saved CSV of a fit with trend terms carries their values", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(NOW));
+    const m = model();
+    const withTrend: TransitFitResult = { ...ENLARGED, trends: [{ name: "airmass", coefficient: -7.53, err: 0.29, err_beta: 0.435, mean: 1.2 }] };
+    const request: TransitFitRequest = { ...REQ, trends: [{ name: "airmass", values: [1.1, 1.2, 1.3] }] };
+    transitFitStore.setResult(G, "white", { request, result: withTrend, signature: transitFitSignature(transitFitInput(m)), fittedUtc: "t" });
+    backend.save.mockResolvedValueOnce(SAVED_PATH);
+    const tree = render(m);
+    (button(tree, "Save fit CSV")!.onClick as () => void)();
+    await settle();
+    const text = backend.save.mock.calls[0][0];
+    const lines = text.split("\n");
+    expect(lines).toContain("bjd_tdb,flux,flux_err,baseline,model,residual,norm_flux,norm_model,residual_ppm,trend_airmass");
+    expect(lines).toContain("# trend_airmass: -7.53");
+    expect(lines).toContain("# fit_at_bound:");
+    expect(lines[lines.length - 2].endsWith(",1.3")).toBe(true);
   });
 });

@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState, memo } from "react";
 import { ZoomIn, ZoomOut, Maximize, Move, Crosshair, Eye } from "lucide-react";
-import { VIEWER_KEY_SHORTCUTS, useViewerTransform, ZOOM_PRESETS } from "../../hooks/useViewerTransform";
-import { useViewerFrameKeys, useViewerFrameStep } from "../preview/useViewerFrameKeys";
+import { useViewerTransform, ZOOM_PRESETS } from "../../hooks/useViewerTransform";
+import { useViewerFrameKeys, useViewerFrameStep, viewerKeyShortcuts } from "../preview/useViewerFrameKeys";
 import { DEFAULT_ROW_ORDER, rasterFlip, screenToImagePixel, type RowOrder } from "../../utils/pixelMapping";
 import { imageRenderingFor, previewTextureBadge, screenPixelRatio } from "../../utils/viewerZoom";
 import { CANVAS_HINT_CLASS, previewTextureTitle, viewerClickRoute } from "../../utils/previewShell";
@@ -277,7 +277,7 @@ function GpuViewport({
         tabIndex={0}
         role="group"
         aria-label="Image viewer"
-        aria-keyshortcuts={VIEWER_KEY_SHORTCUTS}
+        aria-keyshortcuts={viewerKeyShortcuts(frameKeys)}
         onKeyDown={handleKeyDown}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}

@@ -1093,7 +1093,7 @@ fn solve_locally(
                 let catalog_host = provider.answering_host();
                 if let Some(host) = catalog_host.as_deref().filter(|host| is_vizier_mirror(host)) {
                     warnings.push(format!(
-                        "the Gaia DR3 stars came from the VizieR mirror {host}, because the main VizieR server could not be reached"
+                        "the Gaia DR3 stars came from the VizieR mirror {host}, because the main VizieR server did not return them"
                     ));
                 }
                 let result = SolveResult {
@@ -3390,7 +3390,12 @@ mod tests {
             assert_eq!(solved["catalog"], TIER2_LABEL, "{solved}");
             assert_eq!(solved["catalog_host"], VIZIER_MIRROR_HOST, "{solved}");
             let warnings: Vec<String> = serde_json::from_value(solved["warnings"].clone()).unwrap();
-            assert!(warnings.iter().any(|w| w.contains("mirror") && w.contains(VIZIER_MIRROR_HOST)), "{warnings:?}");
+            assert!(
+                warnings.iter().any(|w| w
+                    == "the Gaia DR3 stars came from the VizieR mirror vizier.cfa.harvard.edu, because the main VizieR server did not return them"),
+                "{warnings:?}"
+            );
+            assert!(!warnings.iter().any(|w| w.contains("could not be reached")), "{warnings:?}");
         }
 
         #[tokio::test]
@@ -4051,7 +4056,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore]
+        #[ignore = "needs ASTROBURST_GWCS_DATA_DIR with jw02739001001_02105_00001_nrca1_cal.fits"]
         async fn gwcs_real_nrca1_cal_info_and_points() {
             let Some(path) = real_file(real_data_dir(), "jw02739001001_02105_00001_nrca1_cal.fits") else { return };
             let info = super::super::get_wcs_info(path.clone()).await.unwrap();
@@ -4085,7 +4090,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore]
+        #[ignore = "needs ASTROBURST_GWCS_DATA_DIR with jw02739002001_02101_00001_mirimage_cal.fits"]
         async fn gwcs_real_mirimage_cal_points_and_exact_inverse() {
             let Some(path) = real_file(real_data_dir(), "jw02739002001_02101_00001_mirimage_cal.fits") else { return };
             let got = points_of(&path, &[(0.0, 0.0), (515.0, 511.0)]).await;
@@ -4098,7 +4103,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore]
+        #[ignore = "needs ASTROBURST_GWCS_DATA_DIR with r9999901001001001001_0001_wfi01_f129_cal.asdf"]
         async fn gwcs_real_roman_cal_info_points_inverse_and_grid() {
             let Some(path) = real_file(real_data_dir(), "r9999901001001001001_0001_wfi01_f129_cal.asdf") else { return };
             let info = super::super::get_wcs_info(path.clone()).await.unwrap();
@@ -4156,7 +4161,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore]
+        #[ignore = "reads the jw02739 i2d files in exampleFits/sample-data/heavyTest (not in git) and ASTROBURST_MAST_DIR"]
         async fn gwcs_real_i2d_products_stay_in_header_mode() {
             let heavy = i2d_files(&heavy_test_dir());
             let mast = i2d_files(&mast_dir());
@@ -4191,7 +4196,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore]
+        #[ignore = "needs ASTROBURST_DOCUMENTS_FITS_DIR with the jw01266005001 nrs1 s3d and rate"]
         async fn gwcs_real_rate_and_s3d_keep_their_header_result() {
             if let Some(s3d) = real_file(documents_fits_dir(), "jw01266005001_02103_00001_nrs1_s3d.fits") {
                 assert!(matches!(gwcs_for_path(&s3d), Ok(None)));
@@ -4214,7 +4219,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore]
+        #[ignore = "needs ASTROBURST_MAST_DIR with jw01475001001_02101_00001_nrca1_o001_crf.fits"]
         async fn gwcs_real_crf_reference_exposure_uses_its_gwcs() {
             let Some(path) = real_file(mast_dir(), "jw01475001001_02101_00001_nrca1_o001_crf.fits") else { return };
             let info = super::super::get_wcs_info(path.clone()).await.unwrap();

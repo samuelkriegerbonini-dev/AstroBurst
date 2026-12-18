@@ -6,8 +6,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.8] - 2026-12-18
+
+### Added
+- Updates: AstroBurst checks GitHub for a new release when it starts (at most once a day) or on demand, shows its notes and installs it on a click. Downloads are verified against the key built into the app; copies that cannot replace themselves get a link to the release page.
+- Archive: Roman CGI (the Roman Coronagraph Instrument) in the More menu, with search, quick filters, product lists and downloads. Frames open as plain FITS images.
+- Time series: a box least squares transit search in Period search and fold, with CSV export, a measurement log entry and "Use in transit fit".
+- Transit fit: trend terms for curves measured from frames (airmass, x, y, FWHM, sky), the Bayesian information criterion and the list of parameters that ended on a limit.
+- Transit fit and JWST depth spectrum: errors enlarged by beta when the noise is correlated, in new `_err_beta` fields. The existing fields keep the formal errors.
+- Stacking: `WHTTYPE` values `relative`, `weights_relative` and `overlap_relative` for products weighted by relative weight planes.
+- Releases: each one carries `SHA256SUMS-<target>.txt`, and signed update files with `latest.json` when the signing secrets are set.
+- Repository: SECURITY.md lists every outbound connection of the app; `CITATION.cff`, issue templates, Dependabot, a weekly dependency audit and ADRs 0003 to 0005.
+- Tests: seeded sweeps feed malformed FITS, ASDF and ZIP files to the readers in every test run.
+
+### Changed
+- Stack, Drizzle and Drizzle RGB read the `WHT` plane of the input frames as a weight. `WHTTYPE` or `RESWHT` says which kind; a file that says nothing is taken as a relative weight, with a warning. Results change for frames that carry `WHT`; frames without it give the same products as before.
+- Transit fit: with correlated noise (beta above 1) the quoted errors are the formal errors times beta, and a last column keeps the formal error.
+- Viewer: on a cube just selected, the frame stepper shows at once and the arrow keys step frames from channel 0.
+- Interface: Header Explorer shows a failed read as one alert with Retry, Cube Prep shows a cancelled run as a warning, and the rotation tooltips say how the angle is computed.
+
 ### Fixed
-- Stacking, drizzle and calibration with alignment no longer stop responding on a machine with few cores. While the stars of the reference frame were detected, two frame registrations could wait for each other for ever.
+- Stacking, drizzle and calibration with alignment no longer stop responding on a machine with few cores.
+- Gaia DR3 catalogue queries use the VizieR mirror also when the main server answers with an HTTP error or a web page, not only when it cannot be reached.
+- A Stack or Drizzle product with `ERR` and `WHT` extensions opens on its image; it opened on its `ERR` plane.
+- Viewer: the Retry button on "Preview failed to load" works with the mouse in Pan mode.
+- Results dim and say they are stale when an input changes after the run (photometry, region statistics, Gaia DR3 refinement, Mosaic, Drizzle, Calibrate, Cosmetic correction, transit fit). Cards that fade in now dim as well.
+- Display orientation: PSF stamps, Pipeline previews and the Calibrate mapper thumbnails show row 0 at the bottom like the viewer, and a picture that fails to load no longer shows mirrored text.
+- Preview: a result shown while another file is selected keeps the row order of the light it came from and names it as Source; the status line describes the image on screen.
+- Before and after previews say which picture failed to load instead of drawing two broken pictures on top of each other.
+- Mosaic: a file opened after the panels were chosen is listed unchecked.
+- Archive: each mission keeps its own level choice, the filter example follows the mission, and the HDU list no longer shows through the detail pane.
+- Stacking: the Calibrate progress bar no longer jumps from 50 % to done, the Pipeline channel previews use the auto stretch, and the Compose Stack step names the ERR and WHT planes.
+- Cube Prep: a preparation that ends with an internal error leaves `failure.json`, and the next one beside it says so.
+- Crash notice: each extra window writes its own log.
+- Plate solving with astrometry.net follows redirects only over HTTPS to the configured host, so the API key cannot reach another host.
+- A cube whose header declares more planes than the file holds gets an error that names the HDU and the sizes.
+- Viewer: a cube frame takes one Tab stop and announces its keys, and the colorbar redraws when the display scaling changes.
+- Period search: the best-period label is drawn clear of the power curve.
+
+### Limitations
+- Updates: 0.9.7 has no updater, so this release is installed by hand and updating from inside the app starts with the next one. The release steps that publish the signed update files and `SHA256SUMS` run for the first time with this release.
+- Not seen in the running app: the install step of an update, the colorbar after a real change of display scale and a screen reader session.
+- Roman CGI: on 2026-12-18 MAST refused level 3 files to anonymous users. There are no preview images, the frames open without a sky solution and the app does no coronagraphic processing.
+- Box least squares: the power differs from the fast method of astropy at some periods (it matches the slow method). Without point errors the scatter of the values is used as the error.
+- Transit fit: trend terms are offered only for curves measured from frames.
 
 ## [0.9.7] - 2026-12-18
 

@@ -23,6 +23,7 @@ import {
   solveTierLabel,
   solvingText,
 } from "../plateSolveResult";
+import { ROTATION_TITLE } from "../wcsOrientation";
 
 const LOCAL_RESULT: PlateSolveResult = {
   center_ra: 274.70012,
@@ -110,8 +111,12 @@ describe("orientationText (UX-17)", () => {
     expect(ORIENTATION_TITLE).toMatch(/FITS \+y/);
   });
 
-  it("tells the reader that the WCS readout's CROTA2 rotation has the opposite sign", () => {
-    expect(ORIENTATION_TITLE).toMatch(/CROTA2/);
+  it("tells the reader what the WCS readout's rot is, in the words of the readout tooltip, and that it has the opposite sign", () => {
+    expect(ORIENTATION_TITLE).not.toMatch(/CROTA2/);
+    expect(ORIENTATION_TITLE).toContain(
+      "The WCS readout's rot is the header rotation, atan2(-CD1_2, CD2_2), plus the turn of north when LONPOLE or LATPOLE are not the default",
+    );
+    expect(ROTATION_TITLE).toContain("the header rotation, atan2(-CD1_2, CD2_2), plus the turn of north when LONPOLE or LATPOLE are not the default");
     expect(ORIENTATION_TITLE).toMatch(/opposite sign/);
   });
 });

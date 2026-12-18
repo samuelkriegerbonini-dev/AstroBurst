@@ -1158,7 +1158,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs ASTROBURST_GWCS_DATA_DIR with jw02739001001_02105_00001_nrca1_cal.fits"]
     fn gwcs_real_nrca1_cal_hdu_layout_and_wcsinfo() {
         let path = real_data_dir().join("jw02739001001_02105_00001_nrca1_cal.fits");
         if skip_if_absent(&path) {
@@ -1177,7 +1177,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs ASTROBURST_GWCS_DATA_DIR with jw02739002001_02101_00001_mirimage_cal.fits"]
     fn gwcs_real_mirimage_cal_has_ten_stored_inverses() {
         let path = real_data_dir().join("jw02739002001_02101_00001_mirimage_cal.fits");
         if skip_if_absent(&path) {
@@ -1192,7 +1192,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs ASTROBURST_MAST_DIR with jw01475001001_02101_00001_nrcb3_cal.fits"]
     fn gwcs_real_mast_nrcb3_cal_cell_length() {
         let path = mast_dir().join("jw01475001001_02101_00001_nrcb3_cal.fits");
         if skip_if_absent(&path) {
@@ -1205,7 +1205,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs ASTROBURST_GWCS_DATA_DIR with the Roman wfi01 f129 cal and wcs sidecar"]
     fn gwcs_real_roman_cal_and_wcs_sidecar() {
         let cal = real_data_dir().join("r9999901001001001001_0001_wfi01_f129_cal.asdf");
         let sidecar = real_data_dir().join("r9999901001001001001_0001_wfi01_f129_wcs.asdf");
@@ -1228,7 +1228,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "reads the f200w i2d in exampleFits/sample-data/heavyTest (not in git), ASTROBURST_DOCUMENTS_FITS_DIR and ASTROBURST_MAST_DIR"]
     fn gwcs_real_classification_of_i2d_s3d_rate_and_crf() {
         let i2d = heavy_test_dir().join("jw02739-o001_t001_nircam_clear-f200w_i2d.fits");
         let s3d = documents_fits_dir().join("jw01266005001_02103_00001_nrs1_s3d.fits");

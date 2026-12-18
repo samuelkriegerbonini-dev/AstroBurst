@@ -1396,7 +1396,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore]
+    #[ignore = "reads the nrca1 cal file named by ASTROBURST_MAST_PEEK_SAMPLE"]
     async fn jwst_nrca1_cal_peek_over_http_reads_one_range_inside_262144_bytes() {
         let Some(path) = std::env::var_os("ASTROBURST_MAST_PEEK_SAMPLE") else {
             eprintln!(
@@ -1426,7 +1426,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore]
+    #[ignore = "live MAST request, only with ASTROBURST_MAST_LIVE_PEEK set"]
     async fn live_hst_flc_peeks_report_two_chips_inside_the_budget() {
         if std::env::var_os("ASTROBURST_MAST_LIVE_PEEK").is_none() {
             eprintln!("SKIPPED: ASTROBURST_MAST_LIVE_PEEK unset, no live MAST request was made");

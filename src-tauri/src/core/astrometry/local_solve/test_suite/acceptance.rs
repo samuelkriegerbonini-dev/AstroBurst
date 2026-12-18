@@ -907,7 +907,7 @@ fn c1_verdict(label: &str, eligible: &[&Outcome]) -> Vec<String> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "reads the solve corpus from ASTROBURST_SOLVE_CORPUS and the tier 1 named by ASTROBURST_TIER1_PATH"]
 fn corpus_c1_tier1_hinted_solves_95_percent_within_max_2_arcsec_1_px_median_1_arcsec() {
     let run = tier_run(Tier::One);
     let eligible: Vec<&Outcome> = run
@@ -920,7 +920,7 @@ fn corpus_c1_tier1_hinted_solves_95_percent_within_max_2_arcsec_1_px_median_1_ar
 }
 
 #[test]
-#[ignore]
+#[ignore = "reads the solve corpus from ASTROBURST_SOLVE_CORPUS and the tier 0 named by ASTROBURST_TIER0_PATH"]
 fn corpus_c1_tier0_only_solves_95_percent_at_1_deg_low_latitude_and_2_deg_everywhere() {
     let run = tier_run(Tier::Zero);
     let c1: Vec<&Outcome> = run.outcomes.iter().filter(|o| o.set == "c1").collect();
@@ -975,7 +975,7 @@ fn catalogue_window(
 }
 
 #[test]
-#[ignore]
+#[ignore = "diagnostic print: reads ASTROBURST_SOLVE_CORPUS and ASTROBURST_TIER0_PATH or ASTROBURST_TIER1_PATH"]
 fn corpus_frame_diagnostics_print_detection_and_catalogue_counts() {
     let root = corpus_root();
     let params = LocalSolveParams::default();
@@ -1056,7 +1056,7 @@ fn shipped_chain_tier(fov_deg: f64, aspect: f64) -> Tier {
 }
 
 #[test]
-#[ignore]
+#[ignore = "release timing on the solve corpus from ASTROBURST_SOLVE_CORPUS: c1, with ASTROBURST_TIER0_PATH or ASTROBURST_TIER1_PATH"]
 fn corpus_c1_1_deg_fields_solve_within_3_s_with_the_hint_2_5_deg_off() {
     let root = corpus_root();
     let dir = root.join("c1");
@@ -1118,7 +1118,7 @@ fn corpus_c1_1_deg_fields_solve_within_3_s_with_the_hint_2_5_deg_off() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "reads the solve corpus from ASTROBURST_SOLVE_CORPUS: c2, with ASTROBURST_TIER0_PATH or ASTROBURST_TIER1_PATH"]
 fn corpus_c2_tess_matches_the_header_sip_within_0_3_px_rms_and_2_px_worst_corner() {
     let tier = shipped_chain_tier(12.0, 1.0);
     let run = tier_run(tier);
@@ -1156,7 +1156,7 @@ fn corpus_c2_tess_matches_the_header_sip_within_0_3_px_rms_and_2_px_worst_corner
 }
 
 #[test]
-#[ignore]
+#[ignore = "reads the solve corpus from ASTROBURST_SOLVE_CORPUS and ASTROBURST_TIER0_PATH or ASTROBURST_TIER1_PATH"]
 fn corpus_c1_to_c4_have_zero_false_positives() {
     let tiers: Vec<Tier> = [(ENV_TIER0, Tier::Zero), (ENV_TIER1, Tier::One)]
         .into_iter()
@@ -1189,7 +1189,7 @@ fn corpus_c1_to_c4_have_zero_false_positives() {
 const UNEVEN_MATCH_FRAME: &str = "fov30_low1.fits";
 
 #[test]
-#[ignore]
+#[ignore = "reads the solve corpus from ASTROBURST_SOLVE_CORPUS: c1, with ASTROBURST_TIER0_PATH or ASTROBURST_TIER1_PATH"]
 fn corpus_fov30_low1_a_plane_field_with_an_uneven_match_fraction_solves_at_its_harness_hint() {
     let dir = corpus_root().join("c1");
     let manifest =
@@ -1581,7 +1581,7 @@ fn stage_report(
 }
 
 #[test]
-#[ignore]
+#[ignore = "diagnostic print for the one frame named by ASTROBURST_SOLVE_FRAME"]
 fn corpus_single_frame_stage_diagnostics() {
     let path = PathBuf::from(
         std::env::var_os(ENV_FRAME).unwrap_or_else(|| panic!("set {ENV_FRAME}")),
@@ -1818,7 +1818,7 @@ fn hints_with_bias(
 }
 
 #[test]
-#[ignore]
+#[ignore = "long Monte Carlo over ASTROBURST_SOLVE_CORPUS: c1 or c2; run by hand with --ignored --nocapture"]
 fn corpus_hint_monte_carlo_counts_solves_and_false_positives() {
     let root = corpus_root();
     let set = std::env::var(ENV_MC_SET).unwrap_or_else(|_| "c2".to_string());

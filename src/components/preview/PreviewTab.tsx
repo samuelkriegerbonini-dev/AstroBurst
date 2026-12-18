@@ -18,6 +18,7 @@ import { cubeSpectrumHint, cubeSpectrumHintShown, histogramOnPath, sameGrid } fr
 import { emitPixelClick, pixelFromRect, setMousePixel } from "../../hooks/useMousePixelStore";
 import { rowOrderOf } from "../../utils/pixelMapping";
 import { dockStore } from "../../hooks/useDockLayout";
+import { useShownSource } from "../../hooks/useShownSource";
 
 import ZoomPanView from "../ui/ZoomPanView";
 import GpuViewport, { type ViewportOriginal } from "../render/GpuViewport";
@@ -96,7 +97,9 @@ function PreviewTabInner({ useGpu, activeBunit, rawPixels, rgbRawPixels, onCubeP
   const overlayLayerKey = rgbView?.kind === "composite" ? COMPOSITE_RUN_KEY : null;
 
   const fileDims = file?.result?.dimensions ?? null;
-  const rowOrder = rowOrderOf(file?.result?.header);
+  const fileRowOrder = rowOrderOf(file?.result?.header);
+  const shownRowOrder = useShownSource()?.rowOrder ?? fileRowOrder;
+  const rowOrder = rgbView?.kind === "composite" ? fileRowOrder : shownRowOrder;
   const wizardCompositeDims = useWizardCompositeDims();
   const displayedDims = displayed.dimensions;
   const compositeDims = isRgbResult ? displayedDims : isFileRgbView ? fileDims : wizardCompositeDims;

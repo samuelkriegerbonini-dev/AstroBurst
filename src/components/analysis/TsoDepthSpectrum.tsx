@@ -23,6 +23,7 @@ import {
   QUICK_SERIES_LABEL,
   TRANSIT_FIT_LABEL,
   draftFromWhiteLight,
+  enlargedDepthErrorsLine,
   fitFromDraft,
   fitPlotSeries,
   fitTableRows,
@@ -210,6 +211,7 @@ function TsoDepthSpectrum({ group, paths, set, series }: TsoSectionProps) {
   const yLabel = drawQuick ? (drawFit ? BOTH_Y_LABEL : QUICK_Y_LABEL) : FIT_Y_LABEL;
   const showBands = quick !== null || drawFit;
   const fitTable = current ? fitTableRows(current, quick) : [];
+  const enlargedLine = current ? enlargedDepthErrorsLine(current) : null;
   const warningLines = fitTable.flatMap((row) => row.warnings.map((warning) => `${row.band}: ${warning}`));
   const bins = bandBins(marks);
   const hasDepth = spectrum.white?.depth != null || spectrum.rows.some((depthRow) => depthRow.depth !== null);
@@ -414,6 +416,11 @@ function TsoDepthSpectrum({ group, paths, set, series }: TsoSectionProps) {
                 {fixedLine(current)}
               </div>
               <WarningList warnings={current.warnings} />
+              {enlargedLine !== null && (
+                <div className={AMBER_LINE_CLASS} data-tso-fit-enlarged>
+                  {enlargedLine}
+                </div>
+              )}
               <div className="overflow-x-auto" data-tso-fit-table>
                 <table className="w-full text-[9px] font-mono">
                   <thead className="text-zinc-500">
@@ -427,6 +434,9 @@ function TsoDepthSpectrum({ group, paths, set, series }: TsoSectionProps) {
                       <th className={CELL_CLASS}>in transit / points</th>
                       <th className={CELL_CLASS}>quick look</th>
                       <th className={REMARK_CLASS}>remark</th>
+                      {enlargedLine !== null && <th className={CELL_CLASS}>formal error</th>}
+                      {enlargedLine !== null && <th className={CELL_CLASS}>formal Rp/Rs error</th>}
+                      {enlargedLine !== null && <th className={CELL_CLASS}>beta</th>}
                     </tr>
                   </thead>
                   <tbody className="text-zinc-300">
@@ -441,6 +451,9 @@ function TsoDepthSpectrum({ group, paths, set, series }: TsoSectionProps) {
                         <td className={CELL_CLASS}>{row.points}</td>
                         <td className={CELL_CLASS}>{row.quick}</td>
                         <td className={row.flagged || row.failed ? FLAGGED_REMARK_CLASS : REMARK_CLASS}>{row.remark}</td>
+                        {enlargedLine !== null && <td className={CELL_CLASS}>{row.formalErr ?? ""}</td>}
+                        {enlargedLine !== null && <td className={CELL_CLASS}>{row.rpFormalErr ?? ""}</td>}
+                        {enlargedLine !== null && <td className={CELL_CLASS}>{row.beta ?? ""}</td>}
                       </tr>
                     ))}
                   </tbody>

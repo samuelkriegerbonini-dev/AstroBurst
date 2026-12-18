@@ -775,7 +775,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "timing bench: cargo test --release --lib gwcs_bench_forward -- --ignored --nocapture"]
     fn gwcs_bench_forward_and_inverse_cost() {
         use rand::{Rng, SeedableRng};
         use std::time::Instant;
@@ -830,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs ASTROBURST_GWCS_TRUTH_DIR with its inventory.json and the 23 source files it lists"]
     fn gwcs_real_all_23_truth_sources_match() {
         let truth_dir = truth_dir();
         if skip_if_absent(&truth_dir) {
@@ -972,7 +972,7 @@ mod tests {
     const CRF_FRAMES: &str = "detector->v2v3->v2v3vacorr->v2v3corr->world";
 
     #[test]
-    #[ignore]
+    #[ignore = "needs ASTROBURST_MAST_DIR crf files and their truth in ASTROBURST_GWCS_TRUTH_DIR"]
     fn gwcs_real_crf_tweakreg_chains_match_truth() {
         use crate::core::astrometry::wcs::WcsKind;
         use crate::infra::image_source::load_plane_header;
@@ -1063,7 +1063,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs ASTROBURST_GWCS_DATA_DIR with r9999901001001001001_0001_wfi01_f129_cal.asdf"]
     fn gwcs_real_roman_far_sky_point_is_nan_not_a_ghost() {
         let path = real_data_dir().join("r9999901001001001001_0001_wfi01_f129_cal.asdf");
         if skip_if_absent(&path) {

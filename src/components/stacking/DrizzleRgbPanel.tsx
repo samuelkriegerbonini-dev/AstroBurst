@@ -31,6 +31,7 @@ import { openInFiles } from "./resultHandoff";
 import RejectionControls from "./RejectionControls";
 import { stackAlignmentLines } from "./stackAlignment";
 import type { RunTarget } from "./StackingTab";
+import StaleResultNote from "../analysis/StaleResultNote";
 
 type Channel = DrizzleChannel;
 
@@ -78,6 +79,7 @@ export default function DrizzleRgbPanel({ files = [], runTarget = null, onResult
   const [saveFits, setSaveFits] = useState(true);
   const [isRunning, setIsRunning] = useState(false);
   const [finished, setFinished] = useState<FinishedDrizzle | null>(null);
+  const [finishedKey, setFinishedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cancelled, setCancelled] = useState(false);
   const [runEvent, setRunEvent] = useState<string>(DRIZZLE_RGB_PROGRESS_EVENT);
@@ -125,6 +127,27 @@ export default function DrizzleRgbPanel({ files = [], runTarget = null, onResult
   const busyLine = monoChannel ? stackProgressBusyLine(progressHolder, isRunning ? "drizzle" : null) : null;
   const manual = useMemo(() => manualGains({ r: wbRText, g: wbGText, b: wbBText }), [wbRText, wbGText, wbBText]);
   const gainError = wbMode === "manual" && !monoChannel ? manual.error : null;
+  const requestKey = useMemo(() => {
+    const { rejection, sigmaLow, sigmaHigh } = rejectionSettings;
+    const shared = {
+      channels: monoChannel ? { [monoChannel]: culledPaths[monoChannel] } : culledPaths,
+      scale,
+      pixfrac: drizzlePixfracFor(kernel, pixfrac),
+      kernel,
+      align,
+      rejection,
+      sigmas: rejectionUsesSigma(rejection) ? [sigmaLow, sigmaHigh] : null,
+    };
+    if (monoChannel) return JSON.stringify(shared);
+    const colour = {
+      alignmentMethod: align ? alignmentMethod : null,
+      wbMode,
+      gains: wbMode === "manual" ? manual.gains : null,
+      scnr: scnrEnabled ? [scnrAmount, scnrMethod] : null,
+      saveFits,
+    };
+    return JSON.stringify({ ...shared, ...colour });
+  }, [monoChannel, culledPaths, scale, pixfrac, kernel, align, rejectionSettings, alignmentMethod, wbMode, manual.gains, scnrEnabled, scnrAmount, scnrMethod, saveFits]);
 
   const toggleAssignment = useCallback((path: string, ch: Channel) => {
     setAssignments((prev) => {
@@ -149,6 +172,7 @@ export default function DrizzleRgbPanel({ files = [], runTarget = null, onResult
     if (!canRun || (!monoChannel && wbMode === "manual" && gains === null)) return;
     if (monoChannel && !claimStackProgress("drizzle")) return;
     const target = runTarget;
+    const keyAtRun = requestKey;
     const inputs = monoChannel ? [...culledPaths[monoChannel]] : [...culledPaths.r, ...culledPaths.g, ...culledPaths.b];
     const kernelAtRun = kernel;
     const pixfracAtRun = drizzlePixfracFor(kernel, pixfrac);
@@ -174,6 +198,7 @@ export default function DrizzleRgbPanel({ files = [], runTarget = null, onResult
         });
         const label = monoLabel ?? monoChannel.toUpperCase();
         setFinished({ mode: "mono", label, result: res, kernel: kernelAtRun });
+        setFinishedKey(keyAtRun);
         onMonoResult?.(res, inputs, target, label);
       } else {
         const res = await drizzleRgbStack(
@@ -200,6 +225,7 @@ export default function DrizzleRgbPanel({ files = [], runTarget = null, onResult
           },
         );
         setFinished({ mode: "rgb", result: res, kernel: kernelAtRun });
+        setFinishedKey(keyAtRun);
         onResult?.(res, inputs, target);
       }
     } catch (e: unknown) {
@@ -214,7 +240,7 @@ export default function DrizzleRgbPanel({ files = [], runTarget = null, onResult
       resetRunProgress();
       if (monoChannel) releaseStackProgress("drizzle");
     }
-  }, [canRun, monoChannel, monoLabel, culledPaths, scale, pixfrac, kernel, align, alignmentMethod, rejectionSettings, wbMode, manual, scnrEnabled, scnrAmount, scnrMethod, saveFits, resetRgbProgress, resetMonoProgress, runTarget, onResult, onMonoResult]);
+  }, [canRun, monoChannel, monoLabel, culledPaths, scale, pixfrac, kernel, align, alignmentMethod, rejectionSettings, wbMode, manual, scnrEnabled, scnrAmount, scnrMethod, saveFits, resetRgbProgress, resetMonoProgress, runTarget, onResult, onMonoResult, requestKey]);
 
   const totalAssigned = channelPaths.r.length + channelPaths.g.length + channelPaths.b.length;
   const alignmentLines = finished?.mode === "mono" ? stackAlignmentLines(finished.result.alignment) : [];
@@ -473,11 +499,12 @@ export default function DrizzleRgbPanel({ files = [], runTarget = null, onResult
       <ErrorAlert message={error} />
 
       {finished && (
-        <div className="flex flex-col gap-2 animate-fade-in bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-3 py-2.5">
+        <div className={`flex flex-col gap-2 animate-fade-in bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-3 py-2.5 transition-opacity ${finishedKey !== requestKey ? "opacity-60" : ""}`}>
           <div className="flex items-center gap-1.5 text-xs text-emerald-300 font-medium">
             <CheckCircle2 size={12} />
             {finished.mode === "mono" ? `Drizzle ${finished.label} (mono) Complete` : "Drizzle RGB Complete"}
           </div>
+          {finishedKey !== requestKey && <StaleResultNote />}
           <ResultGrid
             columns={3}
             items={finished.mode === "mono"

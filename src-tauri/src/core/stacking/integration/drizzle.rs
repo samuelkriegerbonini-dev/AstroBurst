@@ -13,7 +13,8 @@ use crate::core::stacking::combine::{
     KernelScratch, Sample, FRAME_STATS_MAX_SAMPLES,
 };
 use crate::core::stacking::planes::{
-    check_planes, cropped_plane, plan_planes, planes_in_use, typical_inverse_variance, without_excluded, FramePlanes,
+    check_planes, cropped_plane, plan_planes, plane_weight, planes_in_use, typical_inverse_variance, typical_weight,
+    without_excluded, FramePlanes,
 };
 use crate::core::stacking::{
     never_cancelled, no_stage, stop_if_cancelled, CancelCheck, StageCallback, STAGE_ALIGN, STAGE_DRIZZLE,
@@ -400,6 +401,7 @@ fn scatter_transformed_frame(
 #[derive(Clone, Copy)]
 struct DropPlanes<'a> {
     sigma: Option<&'a [f32]>,
+    weight: Option<&'a [f32]>,
     weight_unit: Option<f64>,
 }
 
@@ -411,10 +413,11 @@ impl DropPlanes<'_> {
         };
         let sigma = planes.sigma.map_or(f64::NAN, |sigma| sigma[index] as f64);
         let variance = sigma * sigma;
-        match planes.weight_unit {
-            Some(unit) if variance.is_finite() && variance > 0.0 => (1.0 / (variance * unit), variance),
-            Some(_) => (0.0, variance),
-            None => (1.0, variance),
+        match (planes.weight_unit, planes.weight) {
+            (Some(unit), Some(weight)) => (plane_weight(weight[index], 1.0, 1.0, unit), variance),
+            (Some(unit), None) if variance.is_finite() && variance > 0.0 => (1.0 / (variance * unit), variance),
+            (Some(_), None) => (0.0, variance),
+            (None, _) => (1.0, variance),
         }
     }
 }
@@ -673,6 +676,7 @@ fn register_frame(
 
 struct PlacedPlanes<'a> {
     sigmas: Vec<Option<&'a [f32]>>,
+    weights: Vec<Option<&'a [f32]>>,
     weight_unit: Option<f64>,
     propagate: bool,
 }
@@ -711,7 +715,11 @@ impl BandJob<'_> {
                 return;
             }
             let keep = self.keep_mask.map(|mask| (mask, i));
-            let planes = self.planes.map(|planes| DropPlanes { sigma: planes.sigmas[i], weight_unit: planes.weight_unit });
+            let planes = self.planes.map(|planes| DropPlanes {
+                sigma: planes.sigmas[i],
+                weight: planes.weights[i],
+                weight_unit: planes.weight_unit,
+            });
             match *placement {
                 Placement::Shift(dx, dy) => accumulator.drizzle_frame(
                     frame, -dx, -dy, self.scale, self.pixfrac, self.kernel,
@@ -1012,11 +1020,21 @@ pub fn drizzle_stack_with_planes(
         .iter()
         .map(|&i| planes.get(i).and_then(|frame| frame.sigma.as_ref()).map(|sigma| cropped_plane(sigma, in_rows, in_cols)))
         .collect();
+    let weight_planes: Vec<Option<Cow<Array2<f32>>>> = members
+        .iter()
+        .map(|&i| planes.get(i).and_then(|frame| frame.weight.as_ref()).map(|weight| cropped_plane(weight, in_rows, in_cols)))
+        .collect();
     let placed = plan.as_ref().map(|plan| {
         let sigmas: Vec<Option<&[f32]>> =
             sigmas.iter().map(|sigma| sigma.as_ref().map(|sigma| sigma.as_slice().expect("contiguous"))).collect();
-        let weight_unit = sigmas[0].filter(|_| plan.weighted).map(|sigma| typical_inverse_variance(sigma, 1.0));
-        PlacedPlanes { sigmas, weight_unit, propagate: plan.propagate }
+        let weights: Vec<Option<&[f32]>> =
+            weight_planes.iter().map(|weight| weight.as_ref().map(|weight| weight.as_slice().expect("contiguous"))).collect();
+        let weight_unit = match (weights[0], sigmas[0]) {
+            _ if !plan.weighted => None,
+            (Some(weight), _) => Some(typical_weight(weight, 1.0)),
+            (None, sigma) => sigma.map(|sigma| typical_inverse_variance(sigma, 1.0)),
+        };
+        PlacedPlanes { sigmas, weights, weight_unit, propagate: plan.propagate }
     });
 
     let rejection = (config.rejection != RejectionMethod::None).then_some(&params);
@@ -1025,7 +1043,11 @@ pub fn drizzle_stack_with_planes(
     )?;
     let product_planes = match (plan, weight) {
         (Some(plan), Some(weight)) => {
-            let weight_kind = if plan.weighted { WeightKind::OverlapInverseVariance } else { WeightKind::Overlap };
+            let weight_kind = match (plan.weighted, plan.relative) {
+                (true, true) => WeightKind::OverlapRelative,
+                (true, false) => WeightKind::OverlapInverseVariance,
+                (false, _) => WeightKind::Overlap,
+            };
             Some(plan.product(error, weight, weight_kind, excluded_pixels))
         }
         _ => None,

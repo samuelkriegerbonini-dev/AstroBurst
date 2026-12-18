@@ -103,8 +103,8 @@ vi.mock("../../context/PreviewContext", () => ({
     state.noFile
       ? { path: null, dimensions: null, isProcessed: false, label: null, previewOnly: false, previewUrl: null }
       : {
-          path: state.spectrum ? null : state.label && state.productPath !== null ? state.productPath ?? "/out/result.fits" : state.filePath ?? "/data/cube_s3d.fits",
-          dimensions: state.spectrum ? null : state.displayedDims,
+          path: state.label && state.productPath !== null ? state.productPath ?? "/out/result.fits" : state.spectrum ? null : state.filePath ?? "/data/cube_s3d.fits",
+          dimensions: state.spectrum && !state.label ? null : state.displayedDims,
           isProcessed: state.label !== null,
           label: state.label,
           previewOnly: state.previewOnly ?? false,
@@ -197,7 +197,6 @@ vi.mock("../preview/PreviewTab", () => ({
 }));
 
 import PreviewPanel from "../PreviewPanel";
-import { FrameKeysFocusRing } from "../preview/ViewerFrameStepper";
 import { hooks } from "../../test/hookRuntime";
 import { cubeFrameRequesters, formatFrameLabel } from "../../utils/cubeNavigation";
 import { beginSpectrum, commitSpectrum, resetSpectrum, useSpectrum, type SpectrumState } from "../../hooks/useSpectrumStore";
@@ -641,7 +640,6 @@ describe("PreviewPanel frame stepper", () => {
   }
 
   const isViewport = (_type: unknown, props: ElementProps) => props["data-dock-viewport"] !== undefined;
-  const isRing = (type: unknown) => type === FrameKeysFocusRing;
 
   function headerActions(html: string): string {
     const at = html.indexOf('class="ab-preview-actions"');
@@ -657,48 +655,79 @@ describe("PreviewPanel frame stepper", () => {
     expect(actions.indexOf('title="Next frame"')).toBeLessThan(actions.indexOf("data-dq-controls"));
   });
 
-  it("shows no frame stepper on the original cube or on a map of it", () => {
-    expect(render({})).not.toContain('title="Previous frame"');
+  it("reads the original cube as ch 0, the channel its frame navigation shows, and shows no frame stepper on a map of it", () => {
+    const actions = headerActions(render({}));
+    expect(actions).toContain(">ch 0 (0–39)</span>");
+    expect(actions).toContain('title="Next frame"');
     expect(render({ label: "Moment 0" })).not.toContain('title="Previous frame"');
+    expect(render({ filePath: "/data/other_s3d.fits" })).not.toContain('title="Previous frame"');
   });
 
-  it("keeps the frame keys on the viewport, which stays mounted when a PNG-first frame swaps the GPU viewer for the CPU viewer", () => {
-    render({ ...FRAME, gpu: true });
-    hooks.mount();
-    const gpu = hooks.render(PreviewPanel, {});
-    tabProps.length = 0;
-    renderToStaticMarkup(gpu as ReturnType<typeof createElement>);
-    expect(tabProps).toHaveLength(1);
-    expect(tabProps[0].frameKeys, "the GPU canvas leaves the page in the swap").toBeUndefined();
-    const onGpu = locate(gpu, isViewport);
-    state.previewOnly = true;
-    const cpu = hooks.render(PreviewPanel, {});
-    viewerProps.length = 0;
-    renderToStaticMarkup(cpu as ReturnType<typeof createElement>);
-    expect(viewerProps).toHaveLength(1);
-    expect(viewerProps[0].frameKeys, "the CPU canvas leaves the page when the FITS arrives").toBeUndefined();
-    const onCpu = locate(cpu, isViewport);
-    expect(onCpu?.type).toBe("div");
-    expect(onCpu?.path, "the same element in both viewers, so focus stays on it").toEqual(onGpu?.path);
-    for (const viewport of [onGpu, onCpu]) {
-      expect(viewport?.props.tabIndex).toBe(0);
-      expect(viewport?.props["aria-keyshortcuts"]).toContain("ArrowRight");
-    }
-    const self = {};
-    (onCpu?.props.onKeyDown as (event: unknown) => void)({ key: "ArrowRight", shiftKey: false, target: self, currentTarget: self, preventDefault: () => {} });
-    expect(request).toHaveBeenCalledWith(6);
-  });
-
-  it("draws the viewport's focus ring as a layer inside it and hands it the viewport's own outline", () => {
+  it("gives a cube frame one Tab stop, the image canvas that answers the frame keys with zoom and pan, and no second stop or ring on the dock viewport", () => {
     render(FRAME);
     hooks.mount();
     const tree = hooks.render(PreviewPanel, {});
     const viewport = locate(tree, isViewport);
-    expect(String(viewport?.props.className).split(" ")).toEqual(expect.arrayContaining(["group/frame-keys", "relative"]));
-    expect(viewport?.props.style).toEqual({ outline: "none" });
-    const ring = locate(tree, isRing);
-    expect(ring?.path.slice(0, viewport?.path.length)).toEqual(viewport?.path);
-    expect(renderToStaticMarkup(tree as ReturnType<typeof createElement>)).toContain("group-focus-visible/frame-keys:block");
+    expect(viewport?.type).toBe("div");
+    expect(viewport?.props.tabIndex).toBeUndefined();
+    expect(viewport?.props.role).toBeUndefined();
+    expect(viewport?.props.onKeyDown).toBeUndefined();
+    expect(viewport?.props["aria-keyshortcuts"]).toBeUndefined();
+    expect(renderToStaticMarkup(tree as ReturnType<typeof createElement>)).not.toContain("group-focus-visible/frame-keys");
+  });
+
+  interface FocusTarget {
+    focus: (options?: FocusOptions) => void;
+  }
+
+  function swapWithFocus(focusInside: (viewport: ElementProps) => void): ReturnType<typeof vi.fn> {
+    const body = {};
+    vi.stubGlobal("document", { body, activeElement: body });
+    const cpuCanvas = { focus: vi.fn() };
+    render({ ...FRAME, gpu: true });
+    hooks.mount();
+    const onGpu = locate(hooks.render(PreviewPanel, {}), isViewport);
+    const ref = onGpu?.props.ref as { current: unknown } | undefined;
+    expect(ref, "the viewport keeps a ref").toBeDefined();
+    ref!.current = { contains: () => false, querySelector: (selector: string): FocusTarget | null => (selector === ".ab-viewer-canvas" ? cpuCanvas : null) };
+    focusInside(onGpu!.props);
+    state.previewOnly = true;
+    hooks.render(PreviewPanel, {});
+    return cpuCanvas.focus;
+  }
+
+  it("hands the keyboard focus to the new canvas when a PNG-first frame swaps the GPU viewer for the CPU viewer, so the next arrow steps again", () => {
+    try {
+      const focus = swapWithFocus((viewport) => (viewport.onFocus as () => void)());
+      expect(focus).toHaveBeenCalledTimes(1);
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("still hands the focus over when the old canvas reports a blur as it leaves the page", () => {
+    try {
+      const focus = swapWithFocus((viewport) => {
+        (viewport.onFocus as () => void)();
+        (viewport.onBlur as (event: unknown) => void)({ relatedTarget: null, target: { isConnected: false } });
+      });
+      expect(focus).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("leaves the focus where it went when it had left the viewer before the swap", () => {
+    try {
+      const focus = swapWithFocus((viewport) => {
+        (viewport.onFocus as () => void)();
+        (viewport.onBlur as (event: unknown) => void)({ relatedTarget: {}, target: { isConnected: true } });
+      });
+      expect(focus).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("makes the viewport no focus stop and draws no ring without a cube frame on screen", () => {
@@ -709,7 +738,7 @@ describe("PreviewPanel frame stepper", () => {
     expect(viewport?.props.tabIndex).toBeUndefined();
     expect(viewport?.props.onKeyDown).toBeUndefined();
     expect(viewport?.props.style).toBeUndefined();
-    expect(locate(tree, isRing)).toBeNull();
+    expect(renderToStaticMarkup(tree as ReturnType<typeof createElement>)).not.toContain("group-focus-visible/frame-keys");
   });
 });
 
@@ -758,6 +787,28 @@ describe("PreviewPanel with a 1D spectrum selected", () => {
     expect(html).not.toContain("data-dq-controls");
     expect(html).not.toContain(GPU_TOGGLE);
     expect(html).not.toContain("data-status-strip");
+  });
+
+  it("gives the viewer to a new processing result, so the body shows what the header describes", () => {
+    spectrumPanelProps.length = 0;
+    viewerProps.length = 0;
+    const html = render({ ...SPECTRUM_VIEW, label: "Drizzle RGB · 6 frames", productPath: null, previewOnly: true, displayedDims: [1600, 1600] });
+    expect(html).toContain("Drizzle RGB · 6 frames");
+    expect(html).toContain("1600×1600");
+    expect(html).not.toContain("data-spectrum-viewer");
+    expect(spectrumPanelProps).toHaveLength(0);
+    const shown = viewerProps.at(-1) as { processed?: { label: string; url: string } | null } | undefined;
+    expect(shown?.processed?.label).toBe("Drizzle RGB · 6 frames · PNG");
+    expect(shown?.processed?.url).toBe("asset://result.png");
+    expect(html).toContain("data-status-strip");
+  });
+
+  it("shows the spectrum panel again once the result is reverted", () => {
+    spectrumPanelProps.length = 0;
+    render({ ...SPECTRUM_VIEW, label: "Drizzle RGB · 6 frames", productPath: null, previewOnly: true, displayedDims: [1600, 1600] });
+    const html = render(SPECTRUM_VIEW);
+    expect(html).toContain(`data-spectrum-viewer="${X1D_NAME}"`);
+    expect(html).not.toContain("Drizzle RGB");
   });
 
   it("keeps the DQ controls, the GPU toggle and the status strip on an image (control)", () => {

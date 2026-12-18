@@ -25,6 +25,8 @@ import type { StackResult } from "../../../shared/types/stacking";
 import DrizzleRgbPanel from "../DrizzleRgbPanel";
 
 type AnyProps = Record<string, unknown> & { children?: ReactNode };
+import StaleResultNote from "../../analysis/StaleResultNote";
+
 const panel = DrizzleRgbPanel as unknown as (props: Parameters<typeof DrizzleRgbPanel>[0]) => ReactNode;
 
 function frame(name: string, header: Record<string, string> | null = null): ProcessedFile {
@@ -100,6 +102,19 @@ describe("DrizzleRgbPanel Open in Files", () => {
     const tree = await drizzled({ fits_path: "C:/out/m42_drizzle.fits" });
     (named(tree, "Open in Files")?.props.onClick as () => void)();
     expect(ingest.showWhenLoaded.mock.calls).toEqual([["C:/out/m42_drizzle.fits"]]);
+  });
+
+  it("dims the result card and says it is stale once the scale or the channels change, and current again when they are back", async () => {
+    await drizzled({ fits_path: "C:/out/m42_drizzle.fits" });
+    const view = () => hooks.render(panel, { files: FRAMES }) as ReactNode;
+    const stale = () => nodes(view()).some((el) => el.type === StaleResultNote);
+    expect(stale()).toBe(false);
+    (labelled(view(), "Scale")?.props.onChange as (v: number) => void)(3);
+    expect(stale()).toBe(true);
+    (labelled(view(), "Scale")?.props.onChange as (v: number) => void)(2);
+    expect(stale()).toBe(false);
+    (named(view(), "Clear")?.props.onClick as () => void)();
+    expect(stale()).toBe(true);
   });
 
   it("offers no Open in Files when the drizzle wrote no FITS", async () => {

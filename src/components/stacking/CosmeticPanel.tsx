@@ -1,6 +1,8 @@
 import { useState, useCallback, useId, useMemo } from "react";
 import { Wand2, Layers, AlertTriangle, CheckCircle2, Eye } from "lucide-react";
 import { Slider, Toggle, RunButton, ResultGrid, CompareView, ErrorAlert, SectionHeader } from "../ui";
+import { useRasterFlip } from "../../hooks/useRasterFlip";
+import StaleResultNote from "../analysis/StaleResultNote";
 import { cosmeticCorrect, cosmeticCorrectBatch, cosmeticDryRun, type CosmeticDryRunResult } from "../../services/cosmetic";
 import { useDoneFilesContext } from "../../context/PreviewContext";
 import { DEFAULT_ROW_ORDER, rasterFlip, rowOrderOf, type RowOrder } from "../../utils/pixelMapping";
@@ -39,9 +41,11 @@ function dryRunCaption({ hot, cold, listed }: CosmeticCounts): string {
   return `Red marks: pixels that would be replaced (${hot} hot, ${cold} cold${listedPart})`;
 }
 
-export function DryRunPreview({ result, rowOrder = DEFAULT_ROW_ORDER }: { result: CosmeticDryRunResult; rowOrder?: RowOrder }) {
+export function DryRunPreview({ result, rowOrder = DEFAULT_ROW_ORDER, stale = false }: { result: CosmeticDryRunResult; rowOrder?: RowOrder; stale?: boolean }) {
+  const defectMapFlip = useRasterFlip(rasterFlip(rowOrder), result.previewUrl);
   return (
-    <div data-testid="cosmetic-dry-run" className="flex flex-col gap-2 animate-fade-in">
+    <div data-testid="cosmetic-dry-run" className={`flex flex-col gap-2 animate-fade-in transition-opacity ${stale ? "opacity-60" : ""}`}>
+      {stale && <StaleResultNote />}
       {result.dq_present && result.warning && (
         <div className="flex items-start gap-2 text-[10px] text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-3 py-2">
           <AlertTriangle size={12} className="shrink-0 mt-0.5" />
@@ -61,7 +65,8 @@ export function DryRunPreview({ result, rowOrder = DEFAULT_ROW_ORDER }: { result
           alt="Defect map of the selected light"
           data-testid="cosmetic-dry-run-preview"
           className="w-full rounded border border-zinc-700"
-          style={{ imageRendering: "pixelated", transform: rasterFlip(rowOrder) }}
+          style={{ imageRendering: "pixelated", transform: defectMapFlip.transform }}
+          onError={defectMapFlip.onError}
         />
       )}
       <p className="text-[10px] text-zinc-400 leading-snug">{dryRunCaption(result.counts)}</p>
@@ -102,6 +107,8 @@ export default function CosmeticPanel({ selectedFile, outputDir = "./output", ru
   const [isDryRunning, setIsDryRunning] = useState(false);
   const [lastResult, setResult] = useState<CosmeticResult | null>(null);
   const [lastDryRun, setDryRun] = useState<CosmeticDryRunResult | null>(null);
+  const [resultOptionsKey, setResultOptionsKey] = useState<string | null>(null);
+  const [dryRunOptionsKey, setDryRunOptionsKey] = useState<string | null>(null);
   const [batchResult, setBatchResult] = useState<CosmeticBatchResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -156,6 +163,7 @@ export default function CosmeticPanel({ selectedFile, outputDir = "./output", ru
     autoEnabled, autoHotEnabled, autoHotSigma, autoColdEnabled, autoColdSigma,
     listEnabled, defectText, cfa, amount, replacement,
   ]);
+  const optionsKey = useMemo(() => JSON.stringify(buildOptions()), [buildOptions]);
 
   const handleRun = useCallback(async () => {
     if (!selectedFile?.path || !canRun) return;
@@ -166,8 +174,10 @@ export default function CosmeticPanel({ selectedFile, outputDir = "./output", ru
     setBatchResult(null);
     setDryRun(null);
     try {
-      const res = await cosmeticCorrect(selectedFile.path, outputDir, buildOptions());
+      const options = buildOptions();
+      const res = await cosmeticCorrect(selectedFile.path, outputDir, options);
       setResult(res.previewUrl ? { ...res, previewUrl: withVersionParam(res.previewUrl, Date.now()) } : res);
+      setResultOptionsKey(JSON.stringify(options));
       onProcessingDone?.(res, target);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -202,8 +212,10 @@ export default function CosmeticPanel({ selectedFile, outputDir = "./output", ru
     setBatchResult(null);
     setDryRun(null);
     try {
-      const res = await cosmeticDryRun(selectedFile.path, outputDir, buildOptions());
+      const options = buildOptions();
+      const res = await cosmeticDryRun(selectedFile.path, outputDir, options);
       setDryRun(res.previewUrl ? { ...res, previewUrl: withVersionParam(res.previewUrl, Date.now()) } : res);
+      setDryRunOptionsKey(JSON.stringify(options));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -213,6 +225,8 @@ export default function CosmeticPanel({ selectedFile, outputDir = "./output", ru
 
   const result = lastResult && selectedFile?.path === lastResult.path ? lastResult : null;
   const dryRun = lastDryRun && selectedFile?.path === lastDryRun.path ? lastDryRun : null;
+  const resultStale = resultOptionsKey !== optionsKey;
+  const dryRunStale = dryRunOptionsKey !== optionsKey;
   const originalUrl = selectedFile?.result?.previewUrl;
   const resultUrl = result?.previewUrl;
   const batchWarnings = batchResult?.results.filter((r) => r.dq_present).length ?? 0;
@@ -356,10 +370,11 @@ export default function CosmeticPanel({ selectedFile, outputDir = "./output", ru
       )}
       <ErrorAlert message={error} />
 
-      {dryRun && <DryRunPreview result={dryRun} rowOrder={rowOrderOf(selectedFile?.result?.header)} />}
+      {dryRun && <DryRunPreview result={dryRun} rowOrder={rowOrderOf(selectedFile?.result?.header)} stale={dryRunStale} />}
 
       {result && (
-        <div className="flex flex-col gap-3 animate-fade-in">
+        <div data-testid="cosmetic-result" className={`flex flex-col gap-3 animate-fade-in transition-opacity ${resultStale ? "opacity-60" : ""}`}>
+          {resultStale && <StaleResultNote />}
           {result.dq_present && result.warning && (
             <div className="flex items-start gap-2 text-[10px] text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-3 py-2">
               <AlertTriangle size={12} className="shrink-0 mt-0.5" />

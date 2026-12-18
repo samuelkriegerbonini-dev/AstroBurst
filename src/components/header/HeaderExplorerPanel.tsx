@@ -10,6 +10,7 @@ import type { ProcessedFile, HeaderData } from "../../shared/types";
 import { assignableChannel } from "../../utils/channelMapping";
 import { groupHeaderCards, headerCardLine, isCommentaryKey } from "../../utils/headerCards";
 import { CHANNEL_TONES, CONFIDENCE_TONES, FAILURE_TEXT, tint } from "./hduPalette";
+import ErrorAlert from "../ui/ErrorAlert";
 import "./header-panels.css";
 
 const COPIED_FEEDBACK_MS = 1500;
@@ -39,11 +40,18 @@ const IMPORTANT_KEYS = new Set([
   "TELESCOP", "INSTRUME", "NAXIS1", "NAXIS2", "BITPIX",
 ]);
 
+export interface HeaderReadFailure {
+  message: string;
+  attempt: number;
+  retrying: boolean;
+}
+
 interface HeaderExplorerPanelProps {
   file: ProcessedFile | null;
   onLoadHeader: (path: string) => Promise<void> | void;
   headerData: HeaderData | null;
   isLoading?: boolean;
+  failure?: HeaderReadFailure | null;
   onAssignChannel?: (channel: string, path: string) => void;
 }
 
@@ -52,6 +60,7 @@ export default function HeaderExplorerPanel({
                                               onLoadHeader,
                                               headerData,
                                               isLoading = false,
+                                              failure = null,
                                               onAssignChannel,
                                             }: HeaderExplorerPanelProps) {
   const [search, setSearch] = useState("");
@@ -65,18 +74,13 @@ export default function HeaderExplorerPanel({
   });
   const [copiedIndex, showCopiedIndex] = useTimedNotice<number>(COPIED_FEEDBACK_MS);
   const [copiedAll, flagCopiedAll] = useTimedFlag(COPIED_ALL_FEEDBACK_MS);
-  const [loadError, setLoadError] = useState(false);
   const onLoadHeaderRef = useRef(onLoadHeader);
   onLoadHeaderRef.current = onLoadHeader;
   const prevPathRef = useRef<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
   const runLoad = useCallback((path: string) => {
-    setLoadError(false);
-    const result = onLoadHeaderRef.current?.(path);
-    if (result && typeof (result as Promise<void>).catch === "function") {
-      (result as Promise<void>).catch(() => setLoadError(true));
-    }
+    void onLoadHeaderRef.current?.(path);
   }, []);
 
   useEffect(() => {
@@ -168,7 +172,7 @@ export default function HeaderExplorerPanel({
         </div>
       </div>
 
-      {isLoading && (
+      {isLoading && !failure && (
         <div className="px-4 py-6 flex flex-col items-center gap-2">
           <div className="relative w-6 h-6">
             <div
@@ -180,23 +184,14 @@ export default function HeaderExplorerPanel({
         </div>
       )}
 
-      {loadError && !isLoading && !headerData && (
-        <div className="px-4 py-6 flex flex-col items-center gap-3">
-          <div
-            className="w-8 h-8 rounded-lg flex items-center justify-center"
-            style={{ background: tint("--ab-rose", 8), border: `1px solid ${tint("--ab-rose", 15)}` }}
-          >
-            <X size={14} style={{ color: FAILURE_TEXT }} />
-          </div>
-          <p className="text-[11px] text-zinc-400">Failed to read header</p>
-          <button
-            onClick={() => runLoad(file.path)}
-            className="text-[10px] font-medium px-4 py-1.5 rounded-md transition-all"
-            style={{ background: "rgba(20,184,166,0.1)", border: "1px solid rgba(20,184,166,0.2)", color: "var(--ab-teal)" }}
-          >
-            Retry
-          </button>
-        </div>
+      {failure && !headerData && (
+        <ErrorAlert
+          key={failure.attempt}
+          compact
+          className="m-2 select-text"
+          message={`Failed to read header: ${failure.message}`}
+          action={{ label: "Retry", onClick: () => runLoad(file.path), busy: failure.retrying }}
+        />
       )}
 
       {headerData && !isLoading && (

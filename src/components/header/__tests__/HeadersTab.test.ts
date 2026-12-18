@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isValidElement, type ReactElement, type ReactNode } from "react";
+import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { HeaderData, ProcessedFile, ProcessResult } from "../../../shared/types";
 import type { ProcessedResult } from "../../../shared/types/preview";
@@ -28,6 +28,7 @@ vi.mock("../../../context/CompositeContext", () => ({ useCompositePreview: () =>
 
 import HeadersTab from "../HeadersTab";
 import HduSelectorPanel from "../HduSelectorPanel";
+import HeaderExplorerPanel from "../HeaderExplorerPanel";
 import { hooks } from "../../../test/hookRuntime";
 
 type Props = Record<string, unknown> & { children?: ReactNode };
@@ -45,6 +46,8 @@ function findAll(node: ReactNode, match: (node: ReactElement<Props>) => boolean)
 }
 const text = (node: ReactNode) => renderToStaticMarkup(node as ReactElement).replace(/<[^>]*>/g, "");
 const explorer = (tree: ReactNode) => find(tree, (node) => "onLoadHeader" in node.props)!;
+const panelOf = (tree: ReactNode) => createElement(HeaderExplorerPanel, explorer(tree).props as unknown as Parameters<typeof HeaderExplorerPanel>[0]);
+const panelMarkup = (tree: ReactNode) => renderToStaticMarkup(panelOf(tree));
 const hdu = (tree: ReactNode) => find(tree, (node) => "filePath" in node.props && "activePath" in node.props)!;
 const load = (tree: ReactNode) => (explorer(tree).props.onLoadHeader as (path: string) => Promise<void>)((explorer(tree).props.file as ProcessedFile).path);
 function clickSource() { (find(render(), (node) => node.type === "button" && node.props.children === "Source input")!.props.onClick as () => void)(); }
@@ -184,50 +187,47 @@ describe("HeadersTab active product and source", () => {
     expect(mocks.header).toHaveBeenCalledTimes(1);
   });
 
-  it("reports a failed header read in one error block and retries it from there", async () => {
+  it("reports a failed header read once, as the Header Explorer's error alert, and retries it from there", async () => {
     mocks.header.mockRejectedValueOnce(new Error("Header is unreadable"));
     await expect(load(render())).resolves.toBeUndefined();
     const failed = render();
-    const alerts = findAll(failed, (node) => node.props.role === "alert");
-    expect(alerts).toHaveLength(1);
-    expect(text(alerts[0])).toContain("Header is unreadable");
-    const retry = find(failed, (node) => node.type === "button" && text(node) === "Retry");
-    expect(retry).toBeDefined();
-    await (retry!.props.onClick as () => Promise<void>)();
+    expect(findAll(failed, (node) => node.props.role === "alert")).toHaveLength(0);
+    const html = panelMarkup(failed);
+    expect(html.match(/role="alert"/g)).toHaveLength(1);
+    expect(text(panelOf(failed))).toContain("Failed to read header: Header is unreadable");
+    expect(html).toMatch(/>Retry<\/button>/);
+    expect(html).not.toContain("Reading FITS header");
+    await load(failed);
     expect(mocks.header).toHaveBeenCalledTimes(2);
     const recovered = render();
-    expect(findAll(recovered, (node) => node.props.role === "alert")).toHaveLength(0);
+    expect(panelMarkup(recovered)).not.toContain('role="alert"');
     expect((explorer(recovered).props.headerData as HeaderData).cards[0].value).toBe("km/s");
   });
 
-  it("keeps the failed-read row and its Retry button mounted and busy while the header is read again, then announces a repeated failure", async () => {
+  it("keeps the Header Explorer's alert and its Retry button mounted and busy while the header is read again, then announces a repeated failure", async () => {
     mocks.header.mockRejectedValueOnce(new Error("Header is unreadable"));
     await load(render());
     const pending = deferred<HeaderData>();
     mocks.header.mockReturnValueOnce(pending.promise);
-    const retryOf = (tree: ReactNode) => find(tree, (node) => node.type === "button" && text(node).startsWith("Retry"));
-    const alertOf = (tree: ReactNode) => find(tree, (node) => node.props.role === "alert");
+    const failureOf = (tree: ReactNode) => explorer(tree).props.failure as { message: string; attempt: number; retrying: boolean } | null;
     const failed = render();
-    const firstAlert = alertOf(failed)!;
-    const retrying = (retryOf(failed)!.props.onClick as () => Promise<void>)();
+    const first = failureOf(failed)!;
+    expect(first).toMatchObject({ message: "Header is unreadable", retrying: false });
+    const retrying = load(failed);
     const busy = render();
-    const busyRetry = retryOf(busy);
-    expect(busyRetry, "Retry stays mounted while the header is read again").toBeDefined();
-    expect(busyRetry!.props["aria-busy"]).toBe(true);
-    expect(busyRetry!.props["aria-disabled"]).toBe(true);
-    expect(busyRetry!.props.disabled).toBeFalsy();
-    (busyRetry!.props.onClick as (() => unknown) | undefined)?.();
-    expect(mocks.header).toHaveBeenCalledTimes(2);
-    expect(text(alertOf(busy)!)).toContain("Header is unreadable");
-    expect(alertOf(busy)!.key).toBe(firstAlert.key);
+    expect(failureOf(busy)).toEqual({ ...first, retrying: true });
+    const busyHtml = panelMarkup(busy);
+    expect(busyHtml).toContain('aria-busy="true"');
+    expect(busyHtml).toContain('aria-disabled="true"');
+    expect(text(panelOf(busy))).toContain("Header is unreadable");
+    expect(busyHtml).not.toContain("Reading FITS header");
     pending.reject(new Error("Header is still unreadable"));
     await retrying;
-    const failedAgain = render();
-    expect(findAll(failedAgain, (node) => node.props.role === "alert")).toHaveLength(1);
-    expect(text(alertOf(failedAgain)!)).toContain("Header is still unreadable");
-    expect(alertOf(failedAgain)!.key).not.toBe(firstAlert.key);
-    expect(retryOf(failedAgain)!.props["aria-busy"]).toBeFalsy();
-    expect(retryOf(failedAgain)!.props["aria-disabled"]).toBeFalsy();
+    const again = failureOf(render())!;
+    expect(again.message).toBe("Header is still unreadable");
+    expect(again.retrying).toBe(false);
+    expect(again.attempt).not.toBe(first.attempt);
+    expect(findAll(render(), (node) => node.props.role === "alert")).toHaveLength(0);
   });
 
   it("marks the source plane as the source of the displayed product in source mode", () => {

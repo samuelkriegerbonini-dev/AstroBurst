@@ -119,3 +119,25 @@ describe("FFTPanel size label", () => {
     expect(await sizeLabel()).toBe("16×8 (from 4096×2048)");
   });
 });
+
+describe("FFTPanel after the file is rewritten under the same path", () => {
+  beforeEach(() => {
+    hooks.mount();
+    compute.mockReset();
+  });
+
+  afterEach(() => hooks.mount());
+
+  const showKeyed = (measureKey: string) =>
+    hooks.render(panel, { filePath: "C:/data/mosaic.fits", measureKey, computeFftSpectrum: compute }) as ReactNode;
+
+  it("drops the spectrum of the earlier version once the measure key moves on, and keeps it while the key stays", async () => {
+    compute.mockResolvedValue(spectrum(1, 1));
+    const analyze = findElement<Props>(showKeyed("v1"), (el) => el.type === "button") as ReactElement<Props>;
+    (analyze.props.onClick as () => void)();
+    await vi.waitFor(() => expect(findElement<Props>(showKeyed("v1"), (el) => el.type === "canvas")).toBeDefined());
+    expect(findElement<Props>(showKeyed("v1"), (el) => el.type === "canvas")).toBeDefined();
+    showKeyed("v2");
+    expect(findElement<Props>(showKeyed("v2"), (el) => el.type === "canvas")).toBeUndefined();
+  });
+});

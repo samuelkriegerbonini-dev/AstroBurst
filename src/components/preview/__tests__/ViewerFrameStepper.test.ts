@@ -2,14 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isValidElement, type ReactNode } from "react";
 import type { ProcessedResult } from "../../../shared/types/preview";
 
-const screen = vi.hoisted(() => ({ processed: null as ProcessedResult | null }));
+const screen = vi.hoisted(() => ({ processed: null as ProcessedResult | null, file: null as { path: string } | null }));
 
 vi.mock("react", async (original) => (await import("../../../test/hookRuntime")).reactWithFakeHooks(await original()));
-vi.mock("../../../context/PreviewContext", () => ({ useRenderContext: () => ({ processed: screen.processed }) }));
+vi.mock("../../../context/PreviewContext", () => ({
+  useRenderContext: () => ({ processed: screen.processed }),
+  useFileContext: () => ({ file: screen.file }),
+}));
 
 import { hooks } from "../../../test/hookRuntime";
 import { cubeFrameRequesters, formatFrameLabel, type CubeFrameRequester } from "../../../utils/cubeNavigation";
-import ViewerFrameStepper, { FrameKeysFocusRing } from "../ViewerFrameStepper";
+import ViewerFrameStepper from "../ViewerFrameStepper";
 import { useViewerFrameKeys, useViewerFrameStep } from "../useViewerFrameKeys";
 
 type Props = Record<string, unknown> & { children?: ReactNode };
@@ -24,12 +27,6 @@ function elements(node: ReactNode): Props[] {
   if (Array.isArray(node)) return node.flatMap(elements);
   if (!isValidElement<Props>(node)) return [];
   return [node.props, ...elements(node.props.children)];
-}
-
-function textOf(node: ReactNode): string {
-  if (typeof node === "string" || typeof node === "number") return String(node);
-  if (Array.isArray(node)) return node.map(textOf).join("");
-  return isValidElement<Props>(node) ? textOf(node.props.children) : "";
 }
 
 function cubeFrame(frameIndex: number | undefined, inputPath = CUBE, kind: ProcessedResult["kind"] = "cube"): ProcessedResult {
@@ -81,6 +78,7 @@ beforeEach(() => {
   hooks.mount();
   request.mockReset();
   screen.processed = null;
+  screen.file = null;
 });
 
 afterEach(() => {
@@ -141,6 +139,26 @@ describe("ViewerFrameStepper", () => {
     screen.processed = cubeFrame(5);
     expect(viewer().step?.frame).toBe(5);
     expect(viewer().keys).toBeDefined();
+  });
+
+  it("treats the cube itself, before a frame is loaded, as channel 0 like the Spectra tool's frame navigation", () => {
+    mountCubeTool();
+    screen.file = { path: CUBE };
+    const { step, keys } = viewer();
+    expect(step?.frame).toBe(0);
+    expect(step?.label).toBe("ch 0 (0–39)");
+    expect(keys?.["aria-keyshortcuts"]).toBe("ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight");
+    const arrow = key("ArrowRight");
+    keys?.onKeyDown(arrow as never);
+    expect(arrow.preventDefault).toHaveBeenCalled();
+    expect(request).toHaveBeenCalledWith(1);
+  });
+
+  it("leaves the arrows to the viewer on a selected file whose frame navigation is not mounted", () => {
+    mountCubeTool();
+    screen.file = { path: OTHER };
+    expect(viewer().step).toBeNull();
+    expect(viewer().keys).toBeUndefined();
   });
 
   it("gives no stepper and no frame keys on a single-frame cube", () => {
@@ -251,15 +269,5 @@ describe("viewer frame keys", () => {
     viewer().keys?.onKeyDown(fromField as never);
     expect(fromField.preventDefault).not.toHaveBeenCalled();
     expect(request).not.toHaveBeenCalled();
-  });
-});
-
-describe("FrameKeysFocusRing", () => {
-  it("draws the ring as a layer over the whole viewer, above the z-10 toolbar, status bar and label, shown only on keyboard focus of the viewer", () => {
-    const ring = FrameKeysFocusRing() as { props: Props };
-    expect(ring.props["aria-hidden"]).toBe("true");
-    expect(String(ring.props.className).split(" ")).toEqual(expect.arrayContaining(["hidden", "group-focus-visible/frame-keys:block"]));
-    expect(ring.props.style).toMatchObject({ position: "absolute", inset: 0, zIndex: 11, pointerEvents: "none", outline: "2px solid var(--ab-accent)", outlineOffset: -2 });
-    expect(textOf(ring.props.children)).toBe("");
   });
 });

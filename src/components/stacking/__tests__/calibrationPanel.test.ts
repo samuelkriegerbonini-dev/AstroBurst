@@ -1,5 +1,5 @@
 import { withAllFramesOfKind, toggleCalibFrame } from "../../compose/calibFrames";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { CalibAssignment, ChannelFile } from "../../compose/SmartChannelMapper";
@@ -16,6 +16,7 @@ const { captured, calibrateMock, runPipelineMock } = vi.hoisted(() => ({
   runPipelineMock: vi.fn(),
 }));
 
+vi.mock("react", async (importOriginal) => (await import("../../../test/hookRuntime")).reactWithFakeHooks(await importOriginal()));
 vi.mock("../../compose/SmartChannelMapper", () => ({
   default: (props: { files: ChannelFile[]; onCalibrate?: (assignments: CalibAssignment) => void; note?: unknown }) => {
     captured.files = props.files;
@@ -33,7 +34,11 @@ vi.mock("../../../infrastructure/tauri", () => ({ getOutputDir: vi.fn() }));
 
 import CalibrationPanel, { CalibrationResultLines, CALIBRATE_SCOPE_NOTE, PipelineHandoff, type CalibrationMasters } from "../CalibrationPanel";
 import PipelinePanel from "../PipelinePanel";
+import SmartChannelMapper from "../../compose/SmartChannelMapper";
+import StaleResultNote from "../../analysis/StaleResultNote";
 import { withCalibrationFrames } from "../../../utils/calibrationHandoff";
+import { hooks } from "../../../test/hookRuntime";
+import { findElement, textOf } from "../../../test/elementTree";
 
 function processed(name: string, header: Record<string, string>): ProcessedFile {
   return {
@@ -115,6 +120,54 @@ describe("Calibration tab request", () => {
     const options = await calibrateOptions({ science: LIGHT, bias: [], dark: DARKS, flat: [], flatdark: [] });
     expect(options.flatDarkPaths).toEqual([]);
     expect(options).not.toHaveProperty("darkExposureRatio");
+  });
+});
+
+type CardProps = { className?: string; children?: ReactNode; "data-testid"?: string; title?: string };
+type MapperProps = { onCalibAssignmentChange: (next: CalibAssignment) => void; onCalibrate: (assignments: CalibAssignment) => Promise<void> };
+
+describe("Calibration result card", () => {
+  const ASSIGNED: CalibAssignment = { science: LIGHT, bias: BIAS, dark: DARKS, flat: FLATS, flatdark: [] };
+  const render = () => hooks.render(CalibrationPanel, { files: [] });
+  const mapper = () => findElement<MapperProps>(render(), (el) => el.type === SmartChannelMapper)!.props;
+  const card = () => findElement<CardProps>(render(), (el) => el.props["data-testid"] === "calibration-result");
+  const stale = () => findElement(card(), (el) => el.type === StaleResultNote) !== undefined;
+
+  beforeEach(() => {
+    hooks.mount();
+    calibrateMock.mockReset();
+    calibrateMock.mockResolvedValue({ png_path: "C:/out/light.png", dimensions: [256, 256], elapsed_ms: 1 });
+  });
+
+  afterEach(() => hooks.mount());
+
+  async function calibrated(): Promise<void> {
+    mapper().onCalibAssignmentChange(ASSIGNED);
+    await mapper().onCalibrate(ASSIGNED);
+  }
+
+  it("names the calibrated light and is not stale while the assignment is the one it ran with", async () => {
+    await calibrated();
+    const shown = card();
+    expect(shown).toBeDefined();
+    expect(textOf(shown)).toContain("Calibration Complete");
+    const light = findElement<CardProps>(shown, (el) => el.props["data-testid"] === "calibration-light");
+    expect(textOf(light)).toBe("light_120s.fits");
+    expect(light?.props.title).toBe(LIGHT.path);
+    expect(stale()).toBe(false);
+    expect(shown!.props.className).not.toContain("opacity-60");
+  });
+
+  it("dims the card with the stale note when a calibration frame or the light changes, and clears it when the assignment is back", async () => {
+    await calibrated();
+    mapper().onCalibAssignmentChange({ ...ASSIGNED, dark: [DARKS[0]] });
+    expect(stale()).toBe(true);
+    expect(card()!.props.className).toContain("opacity-60");
+    mapper().onCalibAssignmentChange({ ...ASSIGNED, dark: [...DARKS] });
+    expect(stale()).toBe(false);
+    mapper().onCalibAssignmentChange({ ...ASSIGNED, science: channelFile("light_300s.fits") });
+    expect(stale()).toBe(true);
+    expect(textOf(findElement(card(), (el) => (el.props as CardProps)["data-testid"] === "calibration-light"))).toBe("light_120s.fits");
   });
 });
 

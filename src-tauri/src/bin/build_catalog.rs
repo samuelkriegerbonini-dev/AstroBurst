@@ -1717,7 +1717,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "reads the Tycho-2 catalogue files from ASTROBURST_TYCHO2_DIR"]
     fn tier0_file_reopens_through_healpix_cat_and_a_cone_at_m45_returns_the_pleiades_members() {
         let Some(dir) = skip_unless_set(ENV_TYCHO2_DIR) else {
             return;
@@ -1742,7 +1742,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "reads the 2MASS sample file named by ASTROBURST_2MASS_SAMPLE"]
     fn the_2mass_sample_parses_every_line_and_fills_level_8_pixels() {
         let Some(sample) = skip_unless_set(ENV_2MASS_SAMPLE) else {
             return;

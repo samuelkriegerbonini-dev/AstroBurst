@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/samuelkriegerbonini-dev/AstroBurst/blob/main/SECURITY.md
+    about: Do not open a public issue. E-mail samuel.kriegerb@gmail.com as SECURITY.md describes.

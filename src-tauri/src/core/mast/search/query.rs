@@ -5,7 +5,7 @@ use crate::core::mast::ids::validate_dataset_id;
 use super::missions::{verified_server_sort, HST_DATASET_CONDITION_OK, JWST_FILTER_WILDCARD_OK};
 use super::object_filters::{self, LEVEL_COLUMN};
 use super::presets::{self, PresetSpec};
-use crate::core::mast::types::{MastCmdError, MastFilterValues, MastMissionId, MastQuery, MastWhere, SearchPosition};
+use crate::core::mast::types::{LevelFilter, MastCmdError, MastFilterValues, MastMissionId, MastQuery, MastWhere, SearchPosition};
 use crate::infra::mast::models::SearchParams;
 
 pub const PAGE_LIMIT: i64 = 200;
@@ -122,12 +122,16 @@ pub fn select_cols(mission: MastMissionId) -> Option<&'static [&'static str]> {
     }
 }
 
+const CGI_LEVEL_3: &str = "*3*";
+const UNIX_EPOCH_MJD: i64 = 40_587;
+
 struct FilterColumns {
     level: Option<&'static str>,
     instrument: Option<&'static str>,
     filter: Option<&'static str>,
     filter_wildcard: bool,
     date: Option<&'static str>,
+    date_in_mjd: bool,
     public: Option<&'static str>,
 }
 
@@ -139,6 +143,7 @@ fn filter_columns(mission: MastMissionId) -> FilterColumns {
             filter: Some(if JWST_FILTER_WILDCARD_OK { "opticalElements" } else { "filter" }),
             filter_wildcard: JWST_FILTER_WILDCARD_OK,
             date: Some("date_obs"),
+            date_in_mjd: false,
             public: Some("access"),
         },
         MastMissionId::Hst => FilterColumns {
@@ -147,6 +152,7 @@ fn filter_columns(mission: MastMissionId) -> FilterColumns {
             filter: Some("sci_spec_1234"),
             filter_wildcard: false,
             date: Some("sci_start_time"),
+            date_in_mjd: false,
             public: None,
         },
         MastMissionId::Roman => FilterColumns {
@@ -155,9 +161,19 @@ fn filter_columns(mission: MastMissionId) -> FilterColumns {
             filter: Some("optical_element"),
             filter_wildcard: false,
             date: Some("exposure_start_time"),
+            date_in_mjd: false,
             public: Some("access"),
         },
-        _ => FilterColumns { level: None, instrument: None, filter: None, filter_wildcard: false, date: None, public: None },
+        MastMissionId::RomanCgi => FilterColumns {
+            level: Some(LEVEL_COLUMN),
+            instrument: None,
+            filter: Some("cfamname"),
+            filter_wildcard: false,
+            date: Some("visit_start_time_mjd"),
+            date_in_mjd: true,
+            public: None,
+        },
+        _ => FilterColumns { level: None, instrument: None, filter: None, filter_wildcard: false, date: None, date_in_mjd: false, public: None },
     }
 }
 
@@ -165,13 +181,14 @@ fn program_column(mission: MastMissionId) -> Option<&'static str> {
     match mission {
         MastMissionId::Jwst => Some("program"),
         MastMissionId::Hst => Some("sci_pep_id"),
+        MastMissionId::RomanCgi => Some("program"),
         _ => None,
     }
 }
 
 fn dataset_condition_column(mission: MastMissionId) -> Option<&'static str> {
     match mission {
-        MastMissionId::Jwst | MastMissionId::Roman => Some("fileSetName"),
+        MastMissionId::Jwst | MastMissionId::Roman | MastMissionId::RomanCgi => Some("fileSetName"),
         MastMissionId::Hst if HST_DATASET_CONDITION_OK => Some("sci_data_set_name"),
         _ => None,
     }
@@ -208,10 +225,61 @@ fn parse_date(text: &str) -> Result<&str, MastCmdError> {
     date_value(text).ok_or_else(|| bad_input("date", "use the form YYYY-MM-DD"))
 }
 
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+fn date_mjd(text: &str) -> Result<i64, MastCmdError> {
+    let refused = || bad_input("date", "use the form YYYY-MM-DD");
+    let part = |range: std::ops::Range<usize>| text.get(range).and_then(|digits| digits.parse::<i64>().ok()).ok_or_else(refused);
+    let (year, month, day) = (part(0..4)?, part(5..7)?, part(8..10)?);
+    if day > days_in_month(year, month) {
+        return Err(refused());
+    }
+    let shifted = if month <= 2 { year - 1 } else { year };
+    let era = shifted.div_euclid(400);
+    let year_of_era = shifted - era * 400;
+    let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    Ok(era * 146_097 + day_of_era - 719_468 + UNIX_EPOCH_MJD)
+}
+
+fn date_bounds(column: &str, from: Option<&str>, to: Option<&str>, in_mjd: bool) -> Result<Vec<(String, Value)>, MastCmdError> {
+    let mut bounds = Vec::new();
+    if in_mjd {
+        if let Some(from) = from {
+            bounds.push((column.to_owned(), Value::from(format!(">={}", date_mjd(from)?))));
+        }
+        if let Some(to) = to {
+            bounds.push((column.to_owned(), Value::from(format!("<{}", date_mjd(to)? + 1))));
+        }
+        return Ok(bounds);
+    }
+    if let Some(from) = from {
+        bounds.push((column.to_owned(), Value::from(format!(">={from}"))));
+    }
+    if let Some(to) = to {
+        bounds.push((column.to_owned(), Value::from(format!("<={to}"))));
+    }
+    Ok(bounds)
+}
+
+fn level_condition(mission: MastMissionId, level: Option<LevelFilter>) -> Option<&'static str> {
+    match mission {
+        MastMissionId::RomanCgi => (level == Some(LevelFilter::Combined)).then_some(CGI_LEVEL_3),
+        _ => level.and_then(object_filters::level_value),
+    }
+}
+
 fn filter_conditions(mission: MastMissionId, filters: &MastFilterValues, preset: Option<&PresetSpec>) -> Result<Vec<(String, Value)>, MastCmdError> {
     let columns = filter_columns(mission);
     let mut conditions = Vec::new();
-    if let (Some(column), Some(value)) = (columns.level, filters.level.and_then(object_filters::level_value)) {
+    if let (Some(column), Some(value)) = (columns.level, level_condition(mission, filters.level)) {
         conditions.push((column.to_owned(), Value::from(value)));
     }
     if let (Some(column), Some(text)) = (columns.instrument, trimmed(&filters.instrument)) {
@@ -232,12 +300,7 @@ fn filter_conditions(mission: MastMissionId, filters: &MastFilterValues, preset:
                 return Err(bad_input("date", "From must not be after To"));
             }
         }
-        if let Some(from) = from {
-            conditions.push((column.to_owned(), Value::from(format!(">={from}"))));
-        }
-        if let Some(to) = to {
-            conditions.push((column.to_owned(), Value::from(format!("<={to}"))));
-        }
+        conditions.extend(date_bounds(column, from, to, columns.date_in_mjd)?);
     }
     if let (Some(column), Some(true)) = (columns.public, filters.public_only) {
         conditions.push((column.to_owned(), Value::from("PUBLIC")));
@@ -307,7 +370,7 @@ fn identity_conditions(query: &MastQuery) -> Result<Vec<(String, Value)>, MastCm
     let mut conditions = Vec::new();
     if let Some(program) = query.program {
         let Some(column) = program_column(query.mission) else {
-            return Err(bad_input("program", "Programme search is available for JWST and HST"));
+            return Err(bad_input("program", "Programme search is available for JWST, HST and Roman CGI"));
         };
         if !(1..=PROGRAM_MAX).contains(&program) {
             return Err(bad_input("program", "must be a number from 1 to 99999"));
@@ -590,6 +653,50 @@ mod tests {
         let mut iue = m16(MastMissionId::Iue);
         iue.filters.instrument = Some("SWP".into());
         assert_eq!(conditions(&iue), Value::Null);
+    }
+
+    #[test]
+    fn roman_cgi_filters_map_to_the_columns_its_search_answers() {
+        let mut cgi = base(MastMissionId::RomanCgi, MastWhere::Name { name: "bet Car".into(), radius_arcmin: 3.0 });
+        cgi.filters = MastFilterValues {
+            level: Some(LevelFilter::Combined),
+            instrument: Some("cgi".into()),
+            filter: Some("1f".into()),
+            date_from: Some("2026-11-13".into()),
+            date_to: Some("2026-11-13".into()),
+            public_only: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            conditions(&cgi),
+            json!([
+                {"productLevel": "*3*"},
+                {"cfamname": "1F"},
+                {"visit_start_time_mjd": ">=61357"},
+                {"visit_start_time_mjd": "<61358"}
+            ])
+        );
+        assert!(!validate(&cgi).unwrap().unreliable_total());
+        for level in [LevelFilter::Exposures, LevelFilter::All] {
+            let mut every = base(MastMissionId::RomanCgi, MastWhere::Name { name: "bet Car".into(), radius_arcmin: 3.0 });
+            every.filters.level = Some(level);
+            assert_eq!(conditions(&every), Value::Null, "{level:?}");
+        }
+        let mut leap = base(MastMissionId::RomanCgi, MastWhere::Name { name: "bet Car".into(), radius_arcmin: 3.0 });
+        leap.filters.date_from = Some("2028-02-29".into());
+        leap.filters.date_to = Some("2028-03-01".into());
+        assert_eq!(conditions(&leap), json!([{"visit_start_time_mjd": ">=61830"}, {"visit_start_time_mjd": "<61832"}]));
+        let mut impossible = leap.clone();
+        impossible.filters.date_from = Some("2026-02-30".into());
+        impossible.filters.date_to = None;
+        assert!(bad(&impossible).starts_with("date: "));
+        let mut programme = base(MastMissionId::RomanCgi, MastWhere::None);
+        programme.program = Some(1163);
+        assert_eq!(conditions(&programme), json!([{"program": 1163}]));
+        let mut dataset = base(MastMissionId::RomanCgi, MastWhere::None);
+        dataset.dataset_id = Some("cgi_0116302001001001001_20261113t0100303".into());
+        assert_eq!(conditions(&dataset), json!([{"fileSetName": "cgi_0116302001001001001_20261113t0100303"}]));
+        assert_eq!(select_cols(MastMissionId::RomanCgi), None);
     }
 
     #[test]

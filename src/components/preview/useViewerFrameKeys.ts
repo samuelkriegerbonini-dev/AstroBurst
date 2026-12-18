@@ -1,5 +1,6 @@
 import { useMemo, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from "react";
-import { useRenderContext } from "../../context/PreviewContext";
+import { useFileContext, useRenderContext } from "../../context/PreviewContext";
+import { VIEWER_KEY_SHORTCUTS } from "../../hooks/useViewerTransform";
 import { cubeFrameRequesters, frameFromKey, viewerFrameStep, type ViewerFrameStep } from "../../utils/cubeNavigation";
 
 export interface FrameKeyProps {
@@ -14,10 +15,18 @@ export interface FrameKeyProps {
 const FRAME_KEY_SHORTCUTS = "ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight";
 const FRAME_KEYS_TARGET_STYLE: CSSProperties = { outline: "none" };
 
+export function viewerKeyShortcuts(frameKeys: FrameKeyProps | undefined): string {
+  if (frameKeys === undefined) return VIEWER_KEY_SHORTCUTS;
+  const frameKeyNames = new Set(frameKeys["aria-keyshortcuts"].split(" "));
+  const viewerOnly = VIEWER_KEY_SHORTCUTS.split(" ").filter((key) => !frameKeyNames.has(key));
+  return [...viewerOnly, frameKeys["aria-keyshortcuts"]].join(" ");
+}
+
 export function useViewerFrameStep(): ViewerFrameStep | null {
   const { processed } = useRenderContext();
+  const filePath = useFileContext().file?.path ?? null;
   const requesters = useSyncExternalStore(cubeFrameRequesters.subscribe, cubeFrameRequesters.get, cubeFrameRequesters.get);
-  return useMemo(() => viewerFrameStep(processed, requesters), [processed, requesters]);
+  return useMemo(() => viewerFrameStep(processed, requesters, filePath), [processed, requesters, filePath]);
 }
 
 export function useViewerFrameKeys(step: ViewerFrameStep | null): FrameKeyProps | undefined {

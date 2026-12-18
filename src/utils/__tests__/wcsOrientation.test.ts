@@ -54,9 +54,10 @@ describe("orientationLine", () => {
 });
 
 describe("ROTATION_TITLE", () => {
-  it("names the readout's rotation as the header CROTA2 angle and its opposite sign to the Plate Solve orientation", () => {
-    expect(ROTATION_TITLE).toMatch(/CROTA2/);
+  it("names the readout's rotation as the header matrix angle plus the turn of north of a non default pole, and its opposite sign to the Plate Solve orientation", () => {
+    expect(ROTATION_TITLE).not.toMatch(/CROTA2/);
     expect(ROTATION_TITLE).toContain("atan2(-CD1_2, CD2_2)");
+    expect(ROTATION_TITLE).toContain("plus the turn of north when LONPOLE or LATPOLE are not the default");
     expect(ROTATION_TITLE).toMatch(/E of N/);
     expect(ROTATION_TITLE).toMatch(/opposite sign/);
   });

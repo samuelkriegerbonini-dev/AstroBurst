@@ -1,7 +1,8 @@
 import type { LightCurveDoc, LightCurveSource, LightCurveTimeScale } from "../shared/types/lightCurve";
-import type { TransitFitResult, TransitFittedParameter, TransitKind, TransitParameterName } from "../shared/types/transit";
+import type { TransitFitResult, TransitFittedParameter, TransitFittedTrend, TransitKind, TransitParameterName } from "../shared/types/transit";
 import { exportEntries, provenanceLines, unitLines, withProvenance, type ProvenanceEntry } from "./csvProvenance";
-import { formatWithUncertainty } from "./formatUncertainty";
+import { formatSignificant } from "./formatSignificant";
+import { formatErrorLikeRow, formatWithUncertainty } from "./formatUncertainty";
 import { MEASUREMENT_KINDS, type MeasurementKind, type MeasurementLogDraft } from "./measurementLog";
 import type { TransitFitInput } from "./transitFitSetup";
 import { fileBaseName } from "./values";
@@ -27,8 +28,47 @@ const PARAMETER_LABELS: Readonly<Record<TransitParameterName, string>> = {
   flux_ratio: "Planet/star flux ratio",
 };
 
-export function transitFitLabel(kind: TransitKind): string {
-  return kind === "eclipse" ? ECLIPSE_FIT_LABEL : TRANSIT_FIT_LABEL;
+const BASELINE_ALONE = "beyond the baseline polynomial;";
+const AT_BOUND_SEPARATOR = ";";
+const TREND_LABELS: Readonly<Record<string, string>> = { airmass: "airmass", x: "x position", y: "y position", fwhm: "FWHM", sky: "sky" };
+const TREND_UNITS: Readonly<Record<string, string>> = { airmass: "airmass", x: "px", y: "px", fwhm: "px", sky: "sky unit" };
+const TREND_COLUMN_UNITS: Readonly<Record<string, string>> = { x: "px", y: "px", fwhm: "px" };
+const UNKNOWN_TREND_UNIT = "unit";
+
+export function transitFitLabel(kind: TransitKind, trendNames: readonly string[] = []): string {
+  const label = kind === "eclipse" ? ECLIPSE_FIT_LABEL : TRANSIT_FIT_LABEL;
+  if (trendNames.length === 0) return label;
+  return label.replace(BASELINE_ALONE, `beyond the baseline polynomial and the linear trend terms (${trendNames.join(", ")});`);
+}
+
+function trendsOf(result: TransitFitResult): readonly TransitFittedTrend[] {
+  return result.trends ?? [];
+}
+
+function trendNames(result: TransitFitResult): string[] {
+  return trendsOf(result).map((trend) => trend.name);
+}
+
+function errorFactor(result: TransitFitResult): number | null {
+  const factor = result.beta_error_factor;
+  return factor !== undefined && Number.isFinite(factor) ? factor : null;
+}
+
+function isEnlarged(result: TransitFitResult): boolean {
+  const factor = errorFactor(result);
+  return factor !== null && factor > 1;
+}
+
+export function enlargedErrorsLine(result: TransitFitResult): string | null {
+  if (!isEnlarged(result)) return null;
+  return `Errors multiplied by beta = ${formatSignificant(errorFactor(result) ?? 1, 3)} for correlated noise (time-averaging test). The formal error of each value is in the last column.`;
+}
+
+export function transitFitAtBound(result: TransitFitResult): string {
+  return result.parameters
+    .filter((parameter) => parameter.free && parameter.at_bound)
+    .map((parameter) => parameter.name)
+    .join(AT_BOUND_SEPARATOR);
 }
 
 export interface TransitResultRow {
@@ -37,6 +77,28 @@ export interface TransitResultRow {
   value: string;
   unit: string;
   fit: "free" | "fixed" | "on bound" | "derived";
+  formal?: string;
+}
+
+interface QuotedError {
+  err: number | null;
+  formal?: string;
+}
+
+function quoted(
+  result: TransitFitResult,
+  value: number | null,
+  err: number | null,
+  errBeta: number | null | undefined,
+  factor = 1,
+): QuotedError {
+  if (!isEnlarged(result) || err === null || errBeta === null || errBeta === undefined) return { err: scaled(err, factor) };
+  const enlarged = errBeta * factor;
+  return { err: enlarged, formal: formatErrorLikeRow(value, enlarged, err * factor) };
+}
+
+function withFormal(row: TransitResultRow, formal: string | undefined): TransitResultRow {
+  return formal === undefined ? row : { ...row, formal };
 }
 
 function fitState(parameter: TransitFittedParameter): "free" | "fixed" {
@@ -51,20 +113,38 @@ function scaled(value: number | null, factor: number): number | null {
   return value === null ? null : value * factor;
 }
 
-function parameterRow(parameter: TransitFittedParameter, kind: TransitKind, offset: number, timeName: string): TransitResultRow {
+function parameterRow(result: TransitFitResult, parameter: TransitFittedParameter, offset: number, timeName: string): TransitResultRow {
   const isTime = parameter.name === "t0";
   const value = isTime ? parameter.value - offset : parameter.value;
-  return {
-    key: parameter.name,
-    label: isTime && kind === "eclipse" ? MID_ECLIPSE_LABEL : PARAMETER_LABELS[parameter.name],
-    value: parameter.free ? formatWithUncertainty(value, parameter.err) : String(Number(value.toPrecision(FIXED_VALUE_DIGITS))),
-    unit: isTime ? timeName : "",
-    fit: tableState(parameter),
-  };
+  const error = quoted(result, value, parameter.err, parameter.err_beta);
+  return withFormal(
+    {
+      key: parameter.name,
+      label: isTime && result.kind === "eclipse" ? MID_ECLIPSE_LABEL : PARAMETER_LABELS[parameter.name],
+      value: parameter.free ? formatWithUncertainty(value, error.err) : String(Number(value.toPrecision(FIXED_VALUE_DIGITS))),
+      unit: isTime ? timeName : "",
+      fit: tableState(parameter),
+    },
+    parameter.free ? error.formal : undefined,
+  );
 }
 
-function derivedRow(key: string, label: string, value: number | null, err: number | null, unit: string): TransitResultRow {
-  return { key, label, value: formatWithUncertainty(value, err), unit, fit: "derived" };
+function derivedRow(key: string, label: string, value: number | null, error: QuotedError, unit: string): TransitResultRow {
+  return withFormal({ key, label, value: formatWithUncertainty(value, error.err), unit, fit: "derived" }, value === null ? undefined : error.formal);
+}
+
+function trendRow(result: TransitFitResult, trend: TransitFittedTrend, fluxUnit: string | null): TransitResultRow {
+  const error = quoted(result, trend.coefficient, trend.err, trend.err_beta);
+  return withFormal(
+    {
+      key: `trend_${trend.name}`,
+      label: `Trend ${TREND_LABELS[trend.name] ?? trend.name}`,
+      value: formatWithUncertainty(trend.coefficient, error.err),
+      unit: `${fluxUnit ?? "1"} / ${TREND_UNITS[trend.name] ?? UNKNOWN_TREND_UNIT}`,
+      fit: "free",
+    },
+    error.formal,
+  );
 }
 
 function baselineUnit(k: number, fluxUnit: string | null): string {
@@ -74,24 +154,49 @@ function baselineUnit(k: number, fluxUnit: string | null): string {
 
 export function transitResultRows(result: TransitFitResult, offset: number, timeName: string, fluxUnit: string | null): TransitResultRow[] {
   const { derived, baseline } = result;
+  const error = (value: number | null, err: number | null, errBeta: number | null | undefined, factor = 1) =>
+    quoted(result, value, err, errBeta, factor);
   return [
-    ...result.parameters.map((parameter) => parameterRow(parameter, result.kind, offset, timeName)),
+    ...result.parameters.map((parameter) => parameterRow(result, parameter, offset, timeName)),
     result.kind === "eclipse"
-      ? derivedRow("depth", "Eclipse depth", result.depth * PPM, scaled(result.depth_err, PPM), "ppm")
-      : derivedRow("depth", "(Rp/Rs)^2", result.depth, result.depth_err, ""),
-    derivedRow("inclination", "Inclination", derived.inclination_deg, derived.inclination_err, "deg"),
-    derivedRow("t14", "Duration, contacts 1 to 4", scaled(derived.duration_t14_days, HOURS_PER_DAY), scaled(derived.duration_t14_err, HOURS_PER_DAY), "h"),
-    derivedRow("t23", "Duration, contacts 2 to 3", scaled(derived.duration_t23_days, HOURS_PER_DAY), scaled(derived.duration_t23_err, HOURS_PER_DAY), "h"),
-    derivedRow("density", "Mean stellar density", derived.stellar_density_cgs, derived.stellar_density_err, "g/cm3"),
-    ...baseline.coefficients.map(
-      (coefficient, k): TransitResultRow => ({
-        key: `c${k}`,
-        label: `Baseline c${k}`,
-        value: formatWithUncertainty(coefficient, baseline.errors[k]),
-        unit: baselineUnit(k, fluxUnit),
-        fit: "free",
-      }),
+      ? derivedRow("depth", "Eclipse depth", result.depth * PPM, error(result.depth * PPM, result.depth_err, result.depth_err_beta, PPM), "ppm")
+      : derivedRow("depth", "(Rp/Rs)^2", result.depth, error(result.depth, result.depth_err, result.depth_err_beta), ""),
+    derivedRow(
+      "inclination",
+      "Inclination",
+      derived.inclination_deg,
+      error(derived.inclination_deg, derived.inclination_err, derived.inclination_err_beta),
+      "deg",
     ),
+    derivedRow(
+      "t14",
+      "Duration, contacts 1 to 4",
+      scaled(derived.duration_t14_days, HOURS_PER_DAY),
+      error(scaled(derived.duration_t14_days, HOURS_PER_DAY), derived.duration_t14_err, derived.duration_t14_err_beta, HOURS_PER_DAY),
+      "h",
+    ),
+    derivedRow(
+      "t23",
+      "Duration, contacts 2 to 3",
+      scaled(derived.duration_t23_days, HOURS_PER_DAY),
+      error(scaled(derived.duration_t23_days, HOURS_PER_DAY), derived.duration_t23_err, derived.duration_t23_err_beta, HOURS_PER_DAY),
+      "h",
+    ),
+    derivedRow(
+      "density",
+      "Mean stellar density",
+      derived.stellar_density_cgs,
+      error(derived.stellar_density_cgs, derived.stellar_density_err, derived.stellar_density_err_beta),
+      "g/cm3",
+    ),
+    ...baseline.coefficients.map((coefficient, k): TransitResultRow => {
+      const coefficientError = error(coefficient, baseline.errors[k], baseline.errors_beta?.[k]);
+      return withFormal(
+        { key: `c${k}`, label: `Baseline c${k}`, value: formatWithUncertainty(coefficient, coefficientError.err), unit: baselineUnit(k, fluxUnit), fit: "free" },
+        coefficientError.formal,
+      );
+    }),
+    ...trendsOf(result).map((trend) => trendRow(result, trend, fluxUnit)),
   ];
 }
 
@@ -166,8 +271,20 @@ const TIME_SCALE_COLUMNS: Readonly<Record<LightCurveTimeScale, string>> = {
 
 const TRANSIT_FIT_VALUE_COLUMNS = ["flux", "flux_err", "baseline", "model", "residual", "norm_flux", "norm_model", "residual_ppm"] as const;
 
-export function transitFitCsvColumns(timeScale: LightCurveTimeScale): string[] {
-  return [TIME_SCALE_COLUMNS[timeScale], ...TRANSIT_FIT_VALUE_COLUMNS];
+function trendColumn(name: string): string {
+  return `trend_${name}`;
+}
+
+export function transitFitCsvColumns(timeScale: LightCurveTimeScale, trends: readonly string[] = []): string[] {
+  return [TIME_SCALE_COLUMNS[timeScale], ...TRANSIT_FIT_VALUE_COLUMNS, ...trends.map(trendColumn)];
+}
+
+function givenTrendValues(result: TransitFitResult, input: TransitFitInput): { name: string; values: readonly number[] }[] {
+  const points = input.time.length;
+  return trendNames(result).flatMap((name) => {
+    const given = (input.trendOptions ?? []).find((option) => option.name === name);
+    return given !== undefined && given.problem === null && given.values.length === points ? [{ name, values: given.values }] : [];
+  });
 }
 
 function yesOrNo(answer: boolean): string {
@@ -178,7 +295,7 @@ function fitEntries(result: TransitFitResult, context: TransitCsvContext): Prove
   const { derived, baseline } = result;
   return [
     ["series", context.series],
-    ["fit", transitFitLabel(result.kind)],
+    ["fit", transitFitLabel(result.kind, trendNames(result))],
     ["model", result.model],
     ["period_d", result.period],
     ...result.parameters.flatMap((parameter): ProvenanceEntry[] => [
@@ -214,6 +331,24 @@ function fitEntries(result: TransitFitResult, context: TransitCsvContext): Prove
     ["n_in_transit", result.n_in_transit],
     ["converged", yesOrNo(result.converged)],
     ["time", context.timeName],
+    ["beta_error_factor", errorFactor(result)],
+    ...result.parameters.map((parameter): ProvenanceEntry => [`${parameter.name}_err_beta`, parameter.err_beta ?? null]),
+    ["depth_err_beta", result.depth_err_beta ?? null],
+    ["inclination_err_beta", derived.inclination_err_beta ?? null],
+    ["duration_t14_err_beta", derived.duration_t14_err_beta ?? null],
+    ["duration_t23_err_beta", derived.duration_t23_err_beta ?? null],
+    ["stellar_density_err_beta", derived.stellar_density_err_beta ?? null],
+    ...baseline.coefficients.map((_, k): ProvenanceEntry => [`baseline_c${k}_err_beta`, baseline.errors_beta?.[k] ?? null]),
+    ["bic", result.bic ?? null],
+    ["bic_basis", result.bic_basis ?? null],
+    ["trends", trendNames(result).join(" ")],
+    ...trendsOf(result).flatMap((trend): ProvenanceEntry[] => [
+      [trendColumn(trend.name), trend.coefficient],
+      [`${trendColumn(trend.name)}_err`, trend.err],
+      [`${trendColumn(trend.name)}_err_beta`, trend.err_beta],
+      [`${trendColumn(trend.name)}_mean`, trend.mean],
+    ]),
+    ["fit_at_bound", transitFitAtBound(result)],
     ...result.notes.map((note): ProvenanceEntry => ["note", note]),
     ...result.warnings.map((warning): ProvenanceEntry => ["warning", warning]),
   ];
@@ -222,6 +357,7 @@ function fitEntries(result: TransitFitResult, context: TransitCsvContext): Prove
 function csvTable(result: TransitFitResult, input: TransitFitInput, timeScale: LightCurveTimeScale): string {
   const series = transitPlotSeries(result, input, 0);
   const { err } = input;
+  const trends = givenTrendValues(result, input);
   const rows =
     series === null
       ? []
@@ -236,11 +372,16 @@ function csvTable(result: TransitFitResult, input: TransitFitInput, timeScale: L
             series.flux[i],
             series.model[i],
             series.residualPpm[i],
+            ...trends.map((trend) => trend.values[i]),
           ]
             .map(String)
             .join(","),
         );
-  return [transitFitCsvColumns(timeScale).join(","), ...rows].map((line) => line + CSV_LINE_END).join("");
+  const columns = transitFitCsvColumns(
+    timeScale,
+    trends.map((trend) => trend.name),
+  );
+  return [columns.join(","), ...rows].map((line) => line + CSV_LINE_END).join("");
 }
 
 export function transitFitCsvText(result: TransitFitResult, input: TransitFitInput, context: TransitCsvContext): string {
@@ -248,7 +389,16 @@ export function transitFitCsvText(result: TransitFitResult, input: TransitFitInp
   const lines = [
     ...provenanceLines(exportEntries(context.fileName, context.exportedUtc)),
     ...provenanceLines(fitEntries(result, context)),
-    ...unitLines({ [TIME_SCALE_COLUMNS[timeScale]]: "d", flux: fluxUnit, flux_err: fluxUnit, baseline: fluxUnit, model: fluxUnit, residual: fluxUnit, residual_ppm: "ppm" }),
+    ...unitLines({
+      [TIME_SCALE_COLUMNS[timeScale]]: "d",
+      flux: fluxUnit,
+      flux_err: fluxUnit,
+      baseline: fluxUnit,
+      model: fluxUnit,
+      residual: fluxUnit,
+      residual_ppm: "ppm",
+      ...Object.fromEntries(givenTrendValues(result, input).map((trend) => [trendColumn(trend.name), TREND_COLUMN_UNITS[trend.name]])),
+    }),
   ];
   return withProvenance(lines, csvTable(result, input, timeScale), CSV_LINE_END);
 }
@@ -282,6 +432,7 @@ export function transitFitEntry(doc: LightCurveDoc, result: TransitFitResult, ti
       weighted: result.weighted,
       error_scale: result.error_scale,
       converged: result.converged,
+      trends: trendNames(result).join(" "),
     },
     values: {
       depth: result.depth,
@@ -307,9 +458,25 @@ export function transitFitEntry(doc: LightCurveDoc, result: TransitFitResult, ti
       beta: result.time_averaging.beta,
       n_points: result.n_points,
       n_in_transit: result.n_in_transit,
+      beta_error_factor: errorFactor(result),
+      depth_err_beta: result.depth_err_beta ?? null,
+      ...Object.fromEntries(result.parameters.map((parameter): [string, number | null] => [`${parameter.name}_err_beta`, parameter.err_beta ?? null])),
+      inclination_err_beta: derived.inclination_err_beta ?? null,
+      duration_t14_err_beta: derived.duration_t14_err_beta ?? null,
+      duration_t23_err_beta: derived.duration_t23_err_beta ?? null,
+      stellar_density_err_beta: derived.stellar_density_err_beta ?? null,
+      bic: result.bic ?? null,
+      ...Object.fromEntries(
+        trendsOf(result).flatMap((trend): [string, number | null][] => [
+          [trendColumn(trend.name), trend.coefficient],
+          [`${trendColumn(trend.name)}_err`, trend.err],
+          [`${trendColumn(trend.name)}_err_beta`, trend.err_beta],
+        ]),
+      ),
+      fit_at_bound: transitFitAtBound(result),
     },
     notes: [
-      transitFitLabel(result.kind),
+      transitFitLabel(result.kind, trendNames(result)),
       ...result.notes,
       ...result.warnings.map((warning) => `warning: ${warning}`),
       `times in days, ${timeName}; durations in days; inclination in degrees; density in g/cm3`,

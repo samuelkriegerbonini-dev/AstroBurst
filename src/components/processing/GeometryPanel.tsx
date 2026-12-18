@@ -9,6 +9,7 @@ import { useSelectOnLoadPath } from "../../hooks/useFileStore";
 import { GEOMETRY_OPS, transformGeometry, type GeometryOp, type GeometryResult } from "../../services/imageGeometry";
 import { samePath } from "../../utils/processingChain";
 import { rasterFlip, rowOrderOf } from "../../utils/pixelMapping";
+import { useRasterFlip } from "../../hooks/useRasterFlip";
 import { fileOnlyNotice, type CompositeNoticeProps } from "./compositeProps";
 
 interface GeometryPanelProps extends CompositeNoticeProps {
@@ -58,6 +59,8 @@ export default function GeometryPanel({ selectedFile, outputDir, fileKey, compos
   const opening = result !== null && awaitedPath !== null && samePath(awaitedPath, result.res.fits_path);
   const rowOrder = rowOrderOf(selectedFile?.result?.header);
   const thumbnailTransform = rasterFlip(rowOrder);
+  const beforeFlip = useRasterFlip(thumbnailTransform, result?.beforeUrl);
+  const afterFlip = useRasterFlip(thumbnailTransform, result?.afterUrl);
 
   const handleOp = useCallback(
     (shownOp: GeometryOp) => {
@@ -129,11 +132,11 @@ export default function GeometryPanel({ selectedFile, outputDir, fileKey, compos
           {result.beforeUrl && result.afterUrl && (
             <div className="grid grid-cols-2 gap-2">
               <figure className="flex flex-col gap-1">
-                <img src={result.beforeUrl} alt="Before" className="h-36 w-full rounded bg-zinc-900 object-contain" draggable={false} style={{ transform: thumbnailTransform }} />
+                <img src={result.beforeUrl} alt="Before" className="h-36 w-full rounded bg-zinc-900 object-contain" draggable={false} style={{ transform: beforeFlip.transform }} onError={beforeFlip.onError} />
                 <figcaption className="text-center text-[10px] text-zinc-500">Before</figcaption>
               </figure>
               <figure className="flex flex-col gap-1">
-                <img src={result.afterUrl} alt="After" className="h-36 w-full rounded bg-zinc-900 object-contain" draggable={false} style={{ transform: thumbnailTransform }} />
+                <img src={result.afterUrl} alt="After" className="h-36 w-full rounded bg-zinc-900 object-contain" draggable={false} style={{ transform: afterFlip.transform }} onError={afterFlip.onError} />
                 <figcaption className="text-center text-[10px] text-zinc-500">After</figcaption>
               </figure>
             </div>

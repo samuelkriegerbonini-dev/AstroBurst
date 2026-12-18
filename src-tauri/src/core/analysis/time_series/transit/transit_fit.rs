@@ -17,6 +17,10 @@ pub const STRONG_CORRELATION: f64 = 0.95;
 pub const BETA_WARNING: f64 = 1.5;
 pub const GRAVITATIONAL_CONSTANT_SI: f64 = 6.6743e-11;
 pub const MAX_BASELINE_ORDER: u8 = 2;
+pub const MAX_TREND_TERMS: usize = 8;
+pub const MAX_TREND_NAME_LENGTH: usize = 32;
+pub const NEARLY_COLLINEAR: f64 = 0.95;
+pub const TREND_NEEDED_SIGMA: f64 = 2.0;
 
 const SLOT_T0: usize = 0;
 const SLOT_RP: usize = 1;
@@ -40,6 +44,8 @@ const GEOMETRY_A_RS: usize = 1;
 const GEOMETRY_B: usize = 2;
 const SECONDS_PER_DAY: f64 = 86400.0;
 const G_PER_CM3_PER_KG_PER_M3: f64 = 1e-3;
+const COLLINEAR_UNEXPLAINED: f64 = 1e-9;
+const CONSTANT_TREND_SPREAD: f64 = 1e-12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ParameterInput {
@@ -76,6 +82,14 @@ pub struct TransitFitRequest {
     pub kind: TransitKind,
     #[serde(default)]
     pub flux_ratio: Option<ParameterInput>,
+    #[serde(default)]
+    pub trends: Vec<TrendTerm>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct TrendTerm {
+    pub name: String,
+    pub values: Vec<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -85,6 +99,7 @@ pub struct FittedParameter {
     pub err: Option<f64>,
     pub free: bool,
     pub at_bound: bool,
+    pub err_beta: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -93,6 +108,16 @@ pub struct FittedBaseline {
     pub reference_time: f64,
     pub coefficients: Vec<f64>,
     pub errors: Vec<Option<f64>>,
+    pub errors_beta: Vec<Option<f64>>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct FittedTrend {
+    pub name: String,
+    pub coefficient: f64,
+    pub err: Option<f64>,
+    pub err_beta: Option<f64>,
+    pub mean: f64,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -130,6 +155,11 @@ pub struct TransitFit {
     pub curve_flux: Vec<f64>,
     pub curve_baseline: Vec<f64>,
     pub kind: TransitKind,
+    pub beta_error_factor: f64,
+    pub depth_err_beta: Option<f64>,
+    pub trends: Vec<FittedTrend>,
+    pub bic: Option<f64>,
+    pub bic_basis: String,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -152,6 +182,10 @@ pub struct DerivedQuantities {
     pub duration_t23_err: Option<f64>,
     pub stellar_density_cgs: Option<f64>,
     pub stellar_density_err: Option<f64>,
+    pub inclination_err_beta: Option<f64>,
+    pub duration_t14_err_beta: Option<f64>,
+    pub duration_t23_err_beta: Option<f64>,
+    pub stellar_density_err_beta: Option<f64>,
 }
 
 fn count_and_first(n: usize, unusable: impl Fn(usize) -> bool) -> Option<(usize, usize)> {
@@ -190,6 +224,131 @@ fn check_series(request: &TransitFitRequest) -> Result<()> {
         }
     }
     Ok(())
+}
+
+struct CentredTrend<'a> {
+    name: &'a str,
+    mean: f64,
+    spread: f64,
+    normalised: Vec<f64>,
+}
+
+fn centred_trends(request: &TransitFitRequest) -> Result<Vec<CentredTrend<'_>>> {
+    let n = request.time.len();
+    if request.trends.len() > MAX_TREND_TERMS {
+        bail!("{} trend terms exceed the limit of {MAX_TREND_TERMS}", request.trends.len());
+    }
+    let mut centred: Vec<CentredTrend> = Vec::with_capacity(request.trends.len());
+    for term in &request.trends {
+        let name = term.name.as_str();
+        let well_formed = !name.is_empty()
+            && name.len() <= MAX_TREND_NAME_LENGTH
+            && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+        if !well_formed {
+            bail!("trend term name {name:?} must be 1 to {MAX_TREND_NAME_LENGTH} letters, digits or underscores");
+        }
+        if centred.iter().any(|earlier| earlier.name == name) {
+            bail!("trend term {name} is given twice: each term goes in once");
+        }
+        if term.values.len() != n {
+            bail!("trend term {name} has {} values for {n} points: it needs one value per point", term.values.len());
+        }
+        if let Some((count, first)) = count_and_first(n, |i| !term.values[i].is_finite()) {
+            bail!(
+                "trend term {name} is not a finite number at {count} of {n} points (first at index {first}): leave those points out or drop the term"
+            );
+        }
+        let lowest = term.values.iter().copied().fold(f64::INFINITY, f64::min);
+        let highest = term.values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        if !(highest - lowest > CONSTANT_TREND_SPREAD * lowest.abs().max(highest.abs())) {
+            bail!("trend term {name} has the same value at every point, so it can not be told from the baseline level: drop the term");
+        }
+        let mean = term.values.iter().sum::<f64>() / n as f64;
+        let spread = root_mean_square(term.values.iter().map(|value| value - mean), n);
+        centred.push(CentredTrend { name, mean, spread, normalised: term.values.iter().map(|value| (value - mean) / spread).collect() });
+    }
+    Ok(centred)
+}
+
+fn dot(first: &[f64], second: &[f64]) -> f64 {
+    first.iter().zip(second).map(|(a, b)| a * b).sum()
+}
+
+fn without_projections(vector: &mut [f64], basis: &[Vec<f64>]) {
+    for _ in 0..2 {
+        for direction in basis {
+            let along = dot(direction, vector);
+            for (entry, unit) in vector.iter_mut().zip(direction) {
+                *entry -= along * unit;
+            }
+        }
+    }
+}
+
+fn unexplained_fraction(target: &[f64], columns: &[&[f64]]) -> f64 {
+    let mut basis: Vec<Vec<f64>> = Vec::with_capacity(columns.len());
+    for column in columns {
+        let mut vector = column.to_vec();
+        let length = dot(&vector, &vector).sqrt();
+        without_projections(&mut vector, &basis);
+        let rest = dot(&vector, &vector).sqrt();
+        if rest > CONSTANT_TREND_SPREAD * length {
+            vector.iter_mut().for_each(|entry| *entry /= rest);
+            basis.push(vector);
+        }
+    }
+    let mut left = target.to_vec();
+    without_projections(&mut left, &basis);
+    dot(&left, &left) / dot(target, target)
+}
+
+fn check_trends_can_be_told_apart(trends: &[CentredTrend], x: &[f64], half_span: f64, baseline_order: u8) -> Result<Vec<String>> {
+    if trends.is_empty() {
+        return Ok(Vec::new());
+    }
+    let polynomial: Vec<Vec<f64>> =
+        (0..=i32::from(baseline_order)).map(|power| x.iter().map(|x| (x / half_span).powi(power)).collect()).collect();
+    let polynomial_columns: Vec<&[f64]> = polynomial.iter().map(Vec::as_slice).collect();
+    let others_in_words = if trends.len() > 1 { "the baseline polynomial and the other trend terms" } else { "the baseline polynomial" };
+    let mut warnings = Vec::new();
+    for (index, term) in trends.iter().enumerate() {
+        let name = term.name;
+        if unexplained_fraction(&term.normalised, &polynomial_columns) <= COLLINEAR_UNEXPLAINED {
+            bail!(
+                "trend term {name} is a polynomial of order {baseline_order} or lower in time at these points, the same as the baseline: lower the baseline order or drop the term"
+            );
+        }
+        for earlier in &trends[..index] {
+            if unexplained_fraction(&term.normalised, &[&polynomial[0], &earlier.normalised]) <= COLLINEAR_UNEXPLAINED {
+                bail!(
+                    "trend terms {} and {name} follow each other exactly (one is the other times a factor plus an offset): keep one of them",
+                    earlier.name
+                );
+            }
+        }
+    }
+    for (index, term) in trends.iter().enumerate() {
+        let name = term.name;
+        let mut columns = polynomial_columns.clone();
+        columns.extend(trends.iter().enumerate().filter(|(other, _)| *other != index).map(|(_, other)| other.normalised.as_slice()));
+        let unexplained = unexplained_fraction(&term.normalised, &columns);
+        if unexplained <= COLLINEAR_UNEXPLAINED {
+            bail!(
+                "trend term {name} is a combination of {others_in_words} at these points: drop a term or lower the baseline order"
+            );
+        }
+        let multiple_correlation = (1.0 - unexplained).sqrt();
+        if multiple_correlation >= NEARLY_COLLINEAR {
+            warnings.push(format!(
+                "trend term {name} is nearly a combination of {others_in_words} (multiple correlation {multiple_correlation:.3}): its coefficient trades against theirs and is poorly constrained; lower the baseline order or drop a term unless the BIC asks for it"
+            ));
+        }
+    }
+    Ok(warnings)
+}
+
+fn enlarged(err: Option<f64>, factor: f64) -> Option<f64> {
+    err.map(|err| err * factor)
 }
 
 fn median(values: &[f64]) -> f64 {
@@ -370,6 +529,7 @@ pub fn derived_quantities(
         duration_t23_err: propagated_error(inner_duration, &shape_and_orbit, &geometry, &columns, covariance),
         stellar_density_cgs: density(&geometry),
         stellar_density_err: propagated_error(density, &[GEOMETRY_A_RS], &geometry, &columns, covariance),
+        ..Default::default()
     }
 }
 
@@ -407,11 +567,19 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
     if scale <= 0.0 {
         bail!("the median flux {scale} is not above 0: the fit needs fluxes on a positive scale");
     }
+    let trends = centred_trends(request)?;
+    let n_trends = trends.len();
     let free_slots: Vec<usize> = (0..typed.len()).filter(|&slot| typed[slot].free).collect();
     let n_shape = free_slots.len();
     let n_coefficients = usize::from(request.baseline_order) + 1;
-    let n_free = n_shape + n_coefficients;
+    let n_polynomial_end = n_shape + n_coefficients;
+    let n_free = n_polynomial_end + n_trends;
     if n <= n_free {
+        if n_trends > 0 {
+            bail!(
+                "{n} points for {n_free} free parameters ({n_trends} of them trend terms): the fit needs more points than free parameters; drop a trend term or fix a parameter"
+            );
+        }
         bail!("{n} points for {n_free} free parameters: the fit needs more points than free parameters");
     }
 
@@ -434,6 +602,7 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
             reference_time + tau0
         );
     }
+    let trend_warnings = check_trends_can_be_told_apart(&trends, &x, span / 2.0, request.baseline_order)?;
     let start_flux: Vec<f64> = x.iter().map(|&x| shape_flux(kind, x, period, &start)).collect();
     let y: Vec<f64> = request.flux.iter().map(|flux| flux / scale).collect();
     let weights: Vec<f64> = match &request.err {
@@ -459,12 +628,17 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
             shape_upper.push(10.0);
         }
     }
-    let vector_of = |shape: &[f64], baseline: [f64; 3]| -> Vec<f64> {
-        free_slots.iter().map(|&slot| shape[slot]).chain(baseline.into_iter().take(n_coefficients)).collect()
+    let vector_of = |shape: &[f64], baseline: [f64; 3], trend: f64| -> Vec<f64> {
+        free_slots
+            .iter()
+            .map(|&slot| shape[slot])
+            .chain(baseline.into_iter().take(n_coefficients))
+            .chain(std::iter::repeat(trend).take(n_trends))
+            .collect()
     };
-    let p0 = vector_of(&start, [start_level, 0.0, 0.0]);
-    let lower = vector_of(&shape_lower, [0.0, f64::NEG_INFINITY, f64::NEG_INFINITY]);
-    let upper = vector_of(&shape_upper, [f64::INFINITY; 3]);
+    let p0 = vector_of(&start, [start_level, 0.0, 0.0], 0.0);
+    let lower = vector_of(&shape_lower, [0.0, f64::NEG_INFINITY, f64::NEG_INFINITY], f64::NEG_INFINITY);
+    let upper = vector_of(&shape_upper, [f64::INFINITY; 3], f64::INFINITY);
 
     let shape_values = |params: &[f64]| -> [f64; 6] {
         let mut values = start;
@@ -473,17 +647,22 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
         }
         values
     };
-    let model = |x: f64, params: &[f64], jac: &mut [f64]| -> f64 {
+    let model_at = |point: usize, params: &[f64], jac: &mut [f64]| -> f64 {
+        let x = x[point];
         let values = shape_values(params);
         if kind == TransitKind::Transit && values[SLOT_RP] >= 1.0 + values[SLOT_B] {
             return f64::NAN;
         }
         let shape = shape_flux(kind, x, period, &values);
-        let base = baseline_at(&params[n_shape..], x);
+        let mut base = baseline_at(&params[n_shape..n_polynomial_end], x);
         let mut derivative = shape;
-        for entry in &mut jac[n_shape..] {
+        for entry in &mut jac[n_shape..n_polynomial_end] {
             *entry = derivative;
             derivative *= x;
+        }
+        for (term, (coefficient, entry)) in trends.iter().zip(params[n_polynomial_end..].iter().zip(&mut jac[n_polynomial_end..])) {
+            base += coefficient * term.normalised[point];
+            *entry = shape * term.normalised[point];
         }
         for (index, &slot) in free_slots.iter().enumerate() {
             let (mut raised, mut lowered) = (values, values);
@@ -494,11 +673,14 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
         }
         base * shape
     };
+    let model = |point: f64, params: &[f64], jac: &mut [f64]| -> f64 { model_at(point as usize, params, jac) };
+    let points: Vec<f64> = (0..n).map(|point| point as f64).collect();
     let two_passes = |from: &[f64]| -> Result<(FitResult, usize)> {
-        let first = fit_least_squares(&x, &y, &weights, from, &lower, &upper, TRANSIT_FIT_MAX_ITERATIONS, &model)
+        let first = fit_least_squares(&points, &y, &weights, from, &lower, &upper, TRANSIT_FIT_MAX_ITERATIONS, &model)
             .map_err(anyhow::Error::msg)?;
-        let second = fit_least_squares(&x, &y, &weights, &first.params, &lower, &upper, TRANSIT_FIT_MAX_ITERATIONS, &model)
-            .map_err(anyhow::Error::msg)?;
+        let second =
+            fit_least_squares(&points, &y, &weights, &first.params, &lower, &upper, TRANSIT_FIT_MAX_ITERATIONS, &model)
+                .map_err(anyhow::Error::msg)?;
         let iterations = first.iterations + second.iterations;
         Ok((second, iterations))
     };
@@ -506,7 +688,7 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
         let mut row = vec![0.0; n_free];
         (0..n)
             .map(|i| {
-                let residual = y[i] - model(x[i], params, &mut row);
+                let residual = y[i] - model_at(i, params, &mut row);
                 weights[i] * residual * residual
             })
             .sum()
@@ -544,7 +726,7 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
     let mut normal = vec![vec![0.0; n_free]; n_free];
     let mut row = vec![0.0; n_free];
     for i in 0..n {
-        model(x[i], &fit.params, &mut row);
+        model_at(i, &fit.params, &mut row);
         for a in 0..n_free {
             for b in a..n_free {
                 normal[a][b] += weights[i] * row[a] * row[b];
@@ -560,7 +742,16 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
     let reduced_chi2 = fit.chi2 / dof as f64;
     let error_scale = if weighted && !request.scale_errors { 1.0 } else { reduced_chi2.sqrt() };
     let kept_normal: Vec<Vec<f64>> = kept.iter().map(|&row| kept.iter().map(|&col| normal[row][col]).collect()).collect();
-    let units: Vec<f64> = kept.iter().map(|&index| if index < n_shape { 1.0 } else { scale }).collect();
+    let unit_of = |index: usize| {
+        if index < n_shape {
+            1.0
+        } else if index < n_polynomial_end {
+            scale
+        } else {
+            scale / trends[index - n_polynomial_end].spread
+        }
+    };
+    let units: Vec<f64> = kept.iter().map(|&index| unit_of(index)).collect();
     let covariance = scaled_covariance(&kept_normal, error_scale, &units);
     let error_at = |index: usize| {
         let position = kept.iter().position(|&kept_index| kept_index == index)?;
@@ -569,21 +760,61 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
     let correlation = covariance.as_deref().map(correlation_of);
     let free_names: Vec<String> = kept
         .iter()
-        .map(|&index| if index < n_shape { names[free_slots[index]].to_string() } else { format!("c{}", index - n_shape) })
+        .map(|&index| {
+            if index < n_shape {
+                names[free_slots[index]].to_string()
+            } else if index < n_polynomial_end {
+                format!("c{}", index - n_shape)
+            } else {
+                format!("trend_{}", trends[index - n_polynomial_end].name)
+            }
+        })
         .collect();
 
     let best = shape_values(&fit.params);
     let t0 = if request.t0.free { reference_time + best[SLOT_T0] } else { request.t0.value - epoch * period };
     let on_a_limit = |index: usize| fit.params[index] == lower[index] || fit.params[index] == upper[index];
+    let coefficients: Vec<f64> = fit.params[n_shape..n_polynomial_end].iter().map(|coefficient| coefficient * scale).collect();
+    let trend_coefficients: Vec<f64> =
+        (n_polynomial_end..n_free).map(|index| fit.params[index] * unit_of(index)).collect();
+
+    let shape_at_best: Vec<f64> = x.iter().map(|&x| shape_flux(kind, x, period, &best)).collect();
+    let baseline_flux: Vec<f64> = (0..n)
+        .map(|point| {
+            trends.iter().zip(&trend_coefficients).zip(&request.trends).fold(
+                baseline_at(&coefficients, x[point]),
+                |base, ((term, coefficient), given)| base + coefficient * (given.values[point] - term.mean),
+            )
+        })
+        .collect();
+    let model_flux: Vec<f64> = baseline_flux.iter().zip(&shape_at_best).map(|(base, shape)| base * shape).collect();
+    let residual: Vec<f64> = request.flux.iter().zip(&model_flux).map(|(flux, model)| flux - model).collect();
+    let n_in_transit = x.iter().filter(|&&x| discs_overlap(x, period, &best)).count();
+    let relative_residual: Vec<f64> = residual.iter().zip(&baseline_flux).map(|(residual, base)| residual / base).collect();
+    let averaging = time_averaging(&request.time, &relative_residual);
+    let beta = averaging.beta;
+    let beta_error_factor = beta.max(1.0);
+    let curve_time: Vec<f64> = (0..TRANSIT_CURVE_POINTS)
+        .map(|point| t_min + span * point as f64 / (TRANSIT_CURVE_POINTS - 1) as f64)
+        .collect();
+    let curve_baseline: Vec<f64> = curve_time.iter().map(|time| baseline_at(&coefficients, time - reference_time)).collect();
+    let curve_flux: Vec<f64> = curve_time
+        .iter()
+        .zip(&curve_baseline)
+        .map(|(time, base)| base * shape_flux(kind, time - reference_time, period, &best))
+        .collect();
+
     let parameters: Vec<FittedParameter> = (0..typed.len())
         .map(|slot| {
             let position = free_slots.iter().position(|&free_slot| free_slot == slot);
+            let err = position.filter(|&index| !on_a_limit(index)).and_then(error_at);
             FittedParameter {
                 name: names[slot].to_string(),
                 value: if slot == SLOT_T0 { t0 } else { best[slot] },
-                err: position.filter(|&index| !on_a_limit(index)).and_then(error_at),
+                err,
                 free: position.is_some(),
                 at_bound: position.is_some_and(on_a_limit),
+                err_beta: enlarged(err, beta_error_factor),
             }
         })
         .collect();
@@ -591,7 +822,15 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
         .filter(|&index| on_a_limit(index) && !fit.held.contains(&index))
         .map(|index| &parameters[free_slots[index]])
         .collect();
-    let coefficients: Vec<f64> = fit.params[n_shape..].iter().map(|coefficient| coefficient * scale).collect();
+    let fitted_trends: Vec<FittedTrend> = trends
+        .iter()
+        .zip(&trend_coefficients)
+        .enumerate()
+        .map(|(position, (term, &coefficient))| {
+            let err = error_at(n_polynomial_end + position);
+            FittedTrend { name: term.name.to_string(), coefficient, err, err_beta: enlarged(err, beta_error_factor), mean: term.mean }
+        })
+        .collect();
     let rp = best[SLOT_RP];
     let (depth, depth_err) = match kind {
         TransitKind::Transit => (rp * rp, parameters[SLOT_RP].err.map(|err| 2.0 * rp * err)),
@@ -603,30 +842,34 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
             )
         }
     };
+    let n_fitted = kept.len();
+    let errors_as_given = weighted && !request.scale_errors;
+    let log_points = (n as f64).ln();
+    let (bic, bic_basis) = if errors_as_given {
+        (
+            fit.chi2 + n_fitted as f64 * log_points,
+            format!("chi2 + k ln(n) with the errors as given, k = {n_fitted} fitted parameters and n = {n} points"),
+        )
+    } else {
+        (
+            n as f64 * (fit.chi2 / n as f64).ln() + n_fitted as f64 * log_points,
+            format!(
+                "n ln(chi2 / n) + k ln(n) with the noise level taken from the residuals ({}), k = {n_fitted} fitted parameters and n = {n} points",
+                if weighted { "the errors are scaled" } else { "the points carry no errors" }
+            ),
+        )
+    };
 
-    let shape_at_best: Vec<f64> = x.iter().map(|&x| shape_flux(kind, x, period, &best)).collect();
-    let baseline_flux: Vec<f64> = x.iter().map(|&x| baseline_at(&coefficients, x)).collect();
-    let model_flux: Vec<f64> = baseline_flux.iter().zip(&shape_at_best).map(|(base, shape)| base * shape).collect();
-    let residual: Vec<f64> = request.flux.iter().zip(&model_flux).map(|(flux, model)| flux - model).collect();
-    let n_in_transit = x.iter().filter(|&&x| discs_overlap(x, period, &best)).count();
-    let relative_residual: Vec<f64> = residual.iter().zip(&baseline_flux).map(|(residual, base)| residual / base).collect();
-    let averaging = time_averaging(&request.time, &relative_residual);
-    let beta = averaging.beta;
-    let curve_time: Vec<f64> = (0..TRANSIT_CURVE_POINTS)
-        .map(|point| t_min + span * point as f64 / (TRANSIT_CURVE_POINTS - 1) as f64)
-        .collect();
-    let curve_baseline: Vec<f64> = curve_time.iter().map(|time| baseline_at(&coefficients, time - reference_time)).collect();
-    let curve_flux: Vec<f64> = curve_time
-        .iter()
-        .zip(&curve_baseline)
-        .map(|(time, base)| base * shape_flux(kind, time - reference_time, period, &best))
-        .collect();
-
+    let (baseline_in_words, systematics_in_words) = if n_trends > 0 {
+        ("(baseline polynomial + trend terms)", "the baseline polynomial and the linear trend terms")
+    } else {
+        ("baseline polynomial", "the baseline polynomial")
+    };
     let mut notes = vec![
         match kind {
-            TransitKind::Transit => format!("model: {TRANSIT_MODEL_NAME}; flux = baseline polynomial x transit"),
+            TransitKind::Transit => format!("model: {TRANSIT_MODEL_NAME}; flux = {baseline_in_words} x transit"),
             TransitKind::Eclipse => format!(
-                "model: {ECLIPSE_MODEL_NAME}; flux = baseline polynomial x (1 - depth x hidden fraction of the planet), depth = flux_ratio / (1 + flux_ratio)"
+                "model: {ECLIPSE_MODEL_NAME}; flux = {baseline_in_words} x (1 - depth x hidden fraction of the planet), depth = flux_ratio / (1 + flux_ratio)"
             ),
         },
         format!("period {period} d given, not fitted"),
@@ -644,6 +887,16 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
         "baseline: polynomial of order {} in time about {reference_time:.5} (the middle of the series), fitted with the {event}",
         request.baseline_order
     ));
+    if n_trends > 0 {
+        notes.push(format!(
+            "trend terms in the baseline: {}; each is centred on its mean over the fitted points and multiplied by a fitted coefficient, given per unit of the term",
+            trends.iter().map(|term| term.name).collect::<Vec<_>>().join(", ")
+        ));
+        notes.push(
+            "the model curve between the points (curve_flux, curve_baseline) carries the polynomial part of the baseline alone, because the trend terms have no value there: curve_flux / curve_baseline compares with flux / baseline_flux, both free of the trends"
+                .to_string(),
+        );
+    }
     let listed_when_fixed = match kind {
         TransitKind::Transit => &parameters[..=SLOT_B],
         TransitKind::Eclipse => &parameters[..],
@@ -664,13 +917,14 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
     } else {
         format!("errors: 1 sigma from the covariance of the fit, not scaled (reduced chi2 = {reduced_chi2:.3})")
     });
-    notes.push(
-        match kind {
-            TransitKind::Transit => "not modelled: orbital eccentricity, the finite exposure time (the model is evaluated at the given mid-exposure times), limb darkening from stellar models, instrument systematics and correlated noise beyond the baseline polynomial; no MCMC, the errors are the linear estimate of least squares",
-            TransitKind::Eclipse => "not modelled: orbital eccentricity (it shifts and stretches the eclipse), the finite exposure time (the model is evaluated at the given mid-exposure times), the phase curve of the planet, limb darkening of the planet, instrument systematics and correlated noise beyond the baseline polynomial; no MCMC, the errors are the linear estimate of least squares",
-        }
-        .to_string(),
-    );
+    notes.push(match kind {
+        TransitKind::Transit => format!(
+            "not modelled: orbital eccentricity, the finite exposure time (the model is evaluated at the given mid-exposure times), limb darkening from stellar models, instrument systematics and correlated noise beyond {systematics_in_words}; no MCMC, the errors are the linear estimate of least squares"
+        ),
+        TransitKind::Eclipse => format!(
+            "not modelled: orbital eccentricity (it shifts and stretches the eclipse), the finite exposure time (the model is evaluated at the given mid-exposure times), the phase curve of the planet, limb darkening of the planet, instrument systematics and correlated noise beyond {systematics_in_words}; no MCMC, the errors are the linear estimate of least squares"
+        ),
+    });
     if impact_restarts > 0 {
         notes.push(format!(
             "b reached 0, where a least-squares step cannot move it (the model is the same for b and -b), and a larger b fits better: the fit was restarted from b = {IMPACT_RESTART}"
@@ -697,10 +951,38 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
                 }
             }
         }
+        for first in 0..n_kept_shape {
+            for (position, term) in trends.iter().enumerate() {
+                let Some(second) = kept.iter().position(|&index| index == n_polynomial_end + position) else { continue };
+                let r = correlation[first][second];
+                if r.abs() >= STRONG_CORRELATION {
+                    notes.push(format!(
+                        "{} and the trend term {} are strongly correlated (r = {r:.3}): their errors are not independent",
+                        free_names[first], term.name
+                    ));
+                }
+            }
+        }
     }
-    notes.push(format!(
-        "time-averaging test: binned residuals reach {beta:.2} times the white-noise expectation (beta); the errors are not enlarged by it"
-    ));
+    for term in &fitted_trends {
+        let Some(err) = term.err_beta.filter(|err| *err > 0.0) else { continue };
+        let sigmas = term.coefficient.abs() / err;
+        if sigmas < TREND_NEEDED_SIGMA {
+            notes.push(format!(
+                "trend term {}: the coefficient is {sigmas:.1} sigma from zero, so it is consistent with zero and the fit does not need the term",
+                term.name
+            ));
+        }
+    }
+    notes.push(if beta_error_factor > 1.0 {
+        format!(
+            "time-averaging test: binned residuals reach {beta:.2} times the white-noise expectation (beta): the errors with correlated noise are the formal errors times {beta_error_factor:.3}"
+        )
+    } else {
+        format!(
+            "time-averaging test: binned residuals reach {beta:.2} times the white-noise expectation (beta), no more than white noise: the errors are not enlarged"
+        )
+    });
     notes.push("stellar density from a_rs and the period: circular orbit, planet mass neglected".to_string());
 
     let mut warnings = Vec::new();
@@ -756,9 +1038,10 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
     if n_in_transit == n {
         warnings.push(format!("every point lies inside the {event}: the baseline is not constrained by points outside it"));
     }
+    warnings.extend(trend_warnings);
     if beta >= BETA_WARNING {
         warnings.push(format!(
-            "correlated noise: binned residuals are {beta:.2} times above the white-noise expectation, so the errors of the fit are too small by about that factor"
+            "correlated noise: binned residuals are {beta:.2} times above the white-noise expectation, so the formal errors are too small by about that factor: quote the errors enlarged by beta"
         ));
     }
 
@@ -778,6 +1061,11 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
     if orbit_stopped {
         derived.stellar_density_err = None;
     }
+    derived.inclination_err_beta = enlarged(derived.inclination_err, beta_error_factor);
+    derived.duration_t14_err_beta = enlarged(derived.duration_t14_err, beta_error_factor);
+    derived.duration_t23_err_beta = enlarged(derived.duration_t23_err, beta_error_factor);
+    derived.stellar_density_err_beta = enlarged(derived.stellar_density_err, beta_error_factor);
+    let baseline_errors: Vec<Option<f64>> = (n_shape..n_polynomial_end).map(error_at).collect();
 
     Ok(TransitFit {
         model: match kind {
@@ -788,12 +1076,18 @@ pub fn fit_transit(request: &TransitFitRequest) -> Result<TransitFit> {
         period,
         depth,
         depth_err,
+        depth_err_beta: enlarged(depth_err, beta_error_factor),
         baseline: FittedBaseline {
             order: request.baseline_order,
             reference_time,
-            errors: (n_shape..n_free).map(error_at).collect(),
+            errors_beta: baseline_errors.iter().map(|err| enlarged(*err, beta_error_factor)).collect(),
+            errors: baseline_errors,
             coefficients,
         },
+        beta_error_factor,
+        trends: fitted_trends,
+        bic: bic.is_finite().then_some(bic),
+        bic_basis,
         chi2: fit.chi2,
         dof,
         reduced_chi2,
@@ -840,10 +1134,11 @@ mod tests {
     const NOTE_B_RESTARTED: &str = "b reached 0, where a least-squares step cannot move it (the model is the same for b and -b), and a larger b fits better: the fit was restarted from b = 0.001";
     const WARNING_NO_ECLIPSE_IN_THE_MODEL: &str = "flux_ratio is 0, so the model has no eclipse and nothing constrains t0, rp: not fitted (starting values kept, no error)";
     const NOTE_A_RS_WITH_B: &str = "a_rs and b are strongly correlated (r = -0.996): their errors are not independent";
-    const NOTE_WHITE_RESIDUALS: &str = "time-averaging test: binned residuals reach 1.00 times the white-noise expectation (beta); the errors are not enlarged by it";
+    const NOTE_WHITE_RESIDUALS: &str = "time-averaging test: binned residuals reach 1.00 times the white-noise expectation (beta), no more than white noise: the errors are not enlarged";
     const NOTE_DENSITY: &str = "stellar density from a_rs and the period: circular orbit, planet mass neglected";
     const WARNING_GRAZING_OF_WD_1856: &str = "grazing transit (b + rp above 1): rp^2 = 52.9984 is not the fraction of light blocked; the model blocks 0.8582 of the flux at mid-transit";
-    const WARNING_CORRELATED_NOISE_OF_WD_1856: &str = "correlated noise: binned residuals are 1.55 times above the white-noise expectation, so the errors of the fit are too small by about that factor";
+    const WARNING_CORRELATED_NOISE_OF_WD_1856: &str = "correlated noise: binned residuals are 1.55 times above the white-noise expectation, so the formal errors are too small by about that factor: quote the errors enlarged by beta";
+    const NOTE_ENLARGED_ERRORS_OF_WD_1856: &str = "time-averaging test: binned residuals reach 1.55 times the white-noise expectation (beta): the errors with correlated noise are the formal errors times 1.554";
     const NOTE_ECLIPSE_MODEL: &str = "model: eclipse of a uniform planet disc by the star, circular orbit; flux = baseline polynomial x (1 - depth x hidden fraction of the planet), depth = flux_ratio / (1 + flux_ratio)";
     const NOTE_MID_ECLIPSE_TIME: &str = "t0 is the mid-eclipse time; on a circular orbit it is the mid-transit time plus half a period";
     const NOTE_ECLIPSE_NOT_MODELLED: &str = "not modelled: orbital eccentricity (it shifts and stretches the eclipse), the finite exposure time (the model is evaluated at the given mid-exposure times), the phase curve of the planet, limb darkening of the planet, instrument systematics and correlated noise beyond the baseline polynomial; no MCMC, the errors are the linear estimate of least squares";
@@ -1140,7 +1435,7 @@ mod tests {
     }
 
     fn fixed_parameter(name: &str, value: f64) -> FittedParameter {
-        FittedParameter { name: name.to_string(), value, err: None, free: false, at_bound: false }
+        FittedParameter { name: name.to_string(), value, err: None, free: false, at_bound: false, err_beta: None }
     }
 
     #[test]
@@ -1185,8 +1480,8 @@ mod tests {
         assert_eq!(fit.baseline.order, 1);
         let names: Vec<&str> = fit.parameters.iter().map(|parameter| parameter.name.as_str()).collect();
         assert_eq!(names, TRANSIT_PARAMETER_NAMES);
-        assert_eq!(*param(&fit, "u1"), FittedParameter { name: "u1".to_string(), value: 0.4, err: None, free: false, at_bound: false });
-        assert_eq!(*param(&fit, "u2"), FittedParameter { name: "u2".to_string(), value: 0.25, err: None, free: false, at_bound: false });
+        assert_eq!(*param(&fit, "u1"), FittedParameter { name: "u1".to_string(), value: 0.4, err: None, free: false, at_bound: false, err_beta: None });
+        assert_eq!(*param(&fit, "u2"), FittedParameter { name: "u2".to_string(), value: 0.25, err: None, free: false, at_bound: false, err_beta: None });
         assert!(fit.parameters.iter().all(|parameter| !parameter.at_bound));
         assert_eq!(fit.free_names, ["t0", "rp", "a_rs", "b", "c0", "c1"]);
         let covariance = fit.covariance.as_ref().unwrap();
@@ -1252,7 +1547,7 @@ mod tests {
         assert_relative(fit.chi2, 196.33875744222533, 1e-6, "chi2");
         assert_eq!(fit.dof, 237);
         for (name, value) in [("t0", 2460310.5), ("a_rs", 9.0), ("b", 0.3)] {
-            assert_eq!(*param(&fit, name), FittedParameter { name: name.to_string(), value, err: None, free: false, at_bound: false });
+            assert_eq!(*param(&fit, name), FittedParameter { name: name.to_string(), value, err: None, free: false, at_bound: false, err_beta: None });
         }
         assert_relative(fit.depth_err.unwrap(), 3.708619141728617e-05, 1e-3, "depth error");
         assert_eq!(fit.free_names, ["rp", "c0", "c1"]);
@@ -1275,7 +1570,7 @@ mod tests {
         let fit = fit_transit(&one_coefficient).unwrap();
         assert_holds(&fit.notes, "limb darkening: u1 fitted, u2 fixed at 0.25");
         assert_eq!(fit.free_names, ["t0", "rp", "a_rs", "b", "u1", "c0", "c1"]);
-        assert_eq!(*param(&fit, "u2"), FittedParameter { name: "u2".to_string(), value: 0.25, err: None, free: false, at_bound: false });
+        assert_eq!(*param(&fit, "u2"), FittedParameter { name: "u2".to_string(), value: 0.25, err: None, free: false, at_bound: false, err_beta: None });
         let mut other_coefficient = request_of(&fixture, "all_free");
         other_coefficient.u1.free = false;
         let fit = fit_transit(&other_coefficient).unwrap();
@@ -1408,7 +1703,7 @@ mod tests {
         let radius_only = request_of(&fixture, "radius_only");
         let later = TransitFitRequest { t0: fixed(2460310.5 + 5.0 * 3.0), ..radius_only };
         let fit = fit_transit(&later).unwrap();
-        assert_eq!(*param(&fit, "t0"), FittedParameter { name: "t0".to_string(), value: 2460310.5, err: None, free: false, at_bound: false });
+        assert_eq!(*param(&fit, "t0"), FittedParameter { name: "t0".to_string(), value: 2460310.5, err: None, free: false, at_bound: false, err_beta: None });
         assert_pinned(&fit, "rp", 0.09985155064081229, 0.00018570663739961966);
         assert_holds(&fit.notes, "t0 moved by 5 periods from the typed value to the transit nearest the middle of the series");
         assert_holds(&fit.notes, "fixed as given: t0 = 2460310.5, a_rs = 9, b = 0.3");
@@ -1528,7 +1823,7 @@ mod tests {
             ..Default::default()
         };
         let fit = fit_transit(&request).unwrap();
-        assert_eq!(*param(&fit, "b"), FittedParameter { name: "b".to_string(), value: 0.0, err: None, free: true, at_bound: true });
+        assert_eq!(*param(&fit, "b"), FittedParameter { name: "b".to_string(), value: 0.0, err: None, free: true, at_bound: true, err_beta: None });
         assert!(fit.converged, "{:?}", fit.warnings);
         assert_eq!(fit.covariance.as_ref().map(Vec::len), Some(1));
         assert_close(fit.baseline.coefficients[0], 500.0, 1e-9, "c0");
@@ -1607,7 +1902,7 @@ mod tests {
             let what = format!("started at b = {start_b}");
             assert_eq!(
                 *param(&fit, "b"),
-                FittedParameter { name: "b".to_string(), value: 0.0, err: None, free: true, at_bound: true },
+                FittedParameter { name: "b".to_string(), value: 0.0, err: None, free: true, at_bound: true, err_beta: None },
                 "{what}"
             );
             assert!(fit.converged, "{what}: {:?}", fit.warnings);
@@ -1685,7 +1980,7 @@ mod tests {
         let mid_eclipse = param(&fit, "t0");
         assert_close(mid_eclipse.value, 2460312.503, 1e-9, "t0 stays where it started");
         assert_eq!((mid_eclipse.err, mid_eclipse.free, mid_eclipse.at_bound), (None, true, false));
-        assert_eq!(*param(&fit, "rp"), FittedParameter { name: "rp".to_string(), value: 0.1, err: None, free: true, at_bound: false });
+        assert_eq!(*param(&fit, "rp"), FittedParameter { name: "rp".to_string(), value: 0.1, err: None, free: true, at_bound: false, err_beta: None });
         assert_eq!(*param(&fit, "flux_ratio"), fixed_parameter("flux_ratio", 0.0));
         assert_eq!((fit.depth, fit.depth_err), (0.0, None));
         assert_eq!(fit.free_names, ["c0", "c1"]);
@@ -1738,7 +2033,7 @@ mod tests {
             let what = format!("eclipse started at b = {start_b}");
             assert_eq!(
                 *param(&fit, "b"),
-                FittedParameter { name: "b".to_string(), value: 0.0, err: None, free: true, at_bound: true },
+                FittedParameter { name: "b".to_string(), value: 0.0, err: None, free: true, at_bound: true, err_beta: None },
                 "{what}"
             );
             assert!(fit.converged, "{what}: {:?}", fit.warnings);
@@ -1784,7 +2079,7 @@ mod tests {
         let fit = fit_transit(&request).unwrap();
         assert_eq!(
             *param(&fit, "flux_ratio"),
-            FittedParameter { name: "flux_ratio".to_string(), value: 10.0, err: None, free: true, at_bound: true }
+            FittedParameter { name: "flux_ratio".to_string(), value: 10.0, err: None, free: true, at_bound: true, err_beta: None }
         );
         assert_eq!((fit.depth, fit.depth_err), (10.0 / 11.0, None));
         assert!(fit.baseline.errors[0].is_some(), "the error of c0 stays: {:?}", fit.baseline.errors);
@@ -1813,7 +2108,7 @@ mod tests {
             ..Default::default()
         };
         let fit = fit_transit(&request).unwrap();
-        assert_eq!(*param(&fit, "u1"), FittedParameter { name: "u1".to_string(), value: 0.0, err: None, free: true, at_bound: true });
+        assert_eq!(*param(&fit, "u1"), FittedParameter { name: "u1".to_string(), value: 0.0, err: None, free: true, at_bound: true, err_beta: None });
         let radius = param(&fit, "rp");
         assert!(!radius.at_bound && radius.err.is_some(), "{radius:?}");
         assert!(fit.depth_err.is_some());
@@ -1873,7 +2168,7 @@ mod tests {
             ..Default::default()
         };
         let fit = fit_transit(&request).unwrap();
-        assert_eq!(*param(&fit, "rp"), FittedParameter { name: "rp".to_string(), value: 1e-5, err: None, free: true, at_bound: true });
+        assert_eq!(*param(&fit, "rp"), FittedParameter { name: "rp".to_string(), value: 1e-5, err: None, free: true, at_bound: true, err_beta: None });
         assert_eq!(fit.depth_err, None);
         assert!(fit.derived.duration_t14_days.is_some() && fit.derived.duration_t23_days.is_some(), "{:?}", fit.derived);
         assert_eq!((fit.derived.duration_t14_err, fit.derived.duration_t23_err), (None, None));
@@ -2406,6 +2701,11 @@ mod tests {
             "curve_flux",
             "curve_baseline",
             "kind",
+            "beta_error_factor",
+            "depth_err_beta",
+            "trends",
+            "bic",
+            "bic_basis",
         ];
         expected.sort_unstable();
         assert_eq!(keys, expected);
@@ -2414,12 +2714,16 @@ mod tests {
             [
                 "duration_t14_days",
                 "duration_t14_err",
+                "duration_t14_err_beta",
                 "duration_t23_days",
                 "duration_t23_err",
+                "duration_t23_err_beta",
                 "inclination_deg",
                 "inclination_err",
+                "inclination_err_beta",
                 "stellar_density_cgs",
                 "stellar_density_err",
+                "stellar_density_err_beta",
             ]
         );
         assert_eq!(
@@ -2435,9 +2739,17 @@ mod tests {
         let radius = param(&fit, "rp");
         assert_eq!(
             value["parameters"][1],
-            serde_json::json!({ "name": "rp", "value": radius.value, "err": radius.err.unwrap(), "free": true, "at_bound": false })
+            serde_json::json!({ "name": "rp", "value": radius.value, "err": radius.err.unwrap(), "free": true, "at_bound": false, "err_beta": radius.err.unwrap() })
         );
         assert!(value["parameters"][4]["err"].is_null());
+        assert!(value["parameters"][4]["err_beta"].is_null());
+        assert_eq!(sorted_keys(&value["baseline"]), ["coefficients", "errors", "errors_beta", "order", "reference_time"]);
+        assert_eq!(value["baseline"]["errors_beta"], value["baseline"]["errors"]);
+        assert_eq!(value["beta_error_factor"], 1.0);
+        assert_eq!(value["depth_err_beta"], value["depth_err"]);
+        assert_eq!(value["trends"], serde_json::json!([]));
+        assert!(value["bic"].is_number());
+        assert!(value["bic_basis"].is_string());
         assert_eq!(value["model"], TRANSIT_MODEL_NAME);
         assert_eq!(value["baseline"]["order"], 1);
         assert_eq!(value["baseline"]["coefficients"].as_array().unwrap().len(), 2);
@@ -2589,7 +2901,7 @@ mod tests {
                 "weights 1 / err^2",
                 "errors: 1 sigma from the covariance of the fit, not scaled (reduced chi2 = 0.830)",
                 NOTE_ECLIPSE_NOT_MODELLED,
-                "time-averaging test: binned residuals reach 1.01 times the white-noise expectation (beta); the errors are not enlarged by it",
+                "time-averaging test: binned residuals reach 1.01 times the white-noise expectation (beta): the errors with correlated noise are the formal errors times 1.007",
                 NOTE_DENSITY,
             ]
         );
@@ -2722,7 +3034,585 @@ mod tests {
         let ratio = param(&eclipse, "flux_ratio");
         assert_eq!(
             value["parameters"][4],
-            serde_json::json!({ "name": "flux_ratio", "value": ratio.value, "err": ratio.err.unwrap(), "free": true, "at_bound": false })
+serde_json::json!({ "name": "flux_ratio", "value": ratio.value, "err": ratio.err.unwrap(), "free": true, "at_bound": false, "err_beta": ratio.err_beta.unwrap() })
         );
+    }
+
+    fn trend_fixture() -> Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/transit/fit_series_trend.json");
+        serde_json::from_str(&read_text(&path)).unwrap()
+    }
+
+    fn texts(value: &Value) -> Vec<String> {
+        value.as_array().unwrap().iter().map(|member| member.as_str().unwrap().to_string()).collect()
+    }
+
+    fn trend_request_of(fixture: &Value, series: &Value, name: &str) -> TransitFitRequest {
+        let fit = &series["fits"][name];
+        let free_names = texts(&fit["free"]);
+        let input = |parameter: &str| ParameterInput {
+            value: fit["start"][parameter].as_f64().unwrap(),
+            free: free_names.iter().any(|free| free == parameter),
+        };
+        TransitFitRequest {
+            time: numbers(&series["time"]),
+            flux: numbers(&series["flux"]),
+            err: fit["weighted"].as_bool().unwrap().then(|| numbers(&series["err"])),
+            period: fixture["period"].as_f64().unwrap(),
+            t0: input("t0"),
+            rp: input("rp"),
+            a_rs: input("a_rs"),
+            b: input("b"),
+            u1: input("u1"),
+            u2: input("u2"),
+            baseline_order: fit["baseline_order"].as_u64().unwrap() as u8,
+            scale_errors: fit["scale_errors"].as_bool().unwrap(),
+            trends: texts(&fit["terms"])
+                .into_iter()
+                .map(|term| TrendTerm { values: numbers(&series["regressors"][term.as_str()]), name: term })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn trend<'a>(fit: &'a TransitFit, name: &str) -> &'a FittedTrend {
+        fit.trends.iter().find(|term| term.name == name).unwrap_or_else(|| panic!("no trend term {name} in {:?}", fit.trends))
+    }
+
+    fn trend_part(fit: &TransitFit, request: &TransitFitRequest, point: usize) -> f64 {
+        fit.trends.iter().zip(&request.trends).map(|(fitted, given)| fitted.coefficient * (given.values[point] - fitted.mean)).sum()
+    }
+
+    fn trend_oracle_fit(fixture: &Value, series: &Value, name: &str) -> TransitFit {
+        let oracle = &series["fits"][name];
+        let fit = fit_transit(&trend_request_of(fixture, series, name)).unwrap();
+        assert!(fit.converged, "fits.{name}: {:?}", fit.warnings);
+        let factor = oracle["beta_error_factor"].as_f64().unwrap();
+        assert_relative(fit.beta_error_factor, factor, 1e-4, &format!("fits.{name}, factor of the enlarged errors"));
+        let mut worst_sigma = 0.0_f64;
+        let mut worst_error = 0.0_f64;
+        let mut pairs = oracle_pairs(&fit, oracle);
+        let terms = texts(&oracle["terms"]);
+        assert_eq!(fit.trends.iter().map(|term| term.name.clone()).collect::<Vec<_>>(), terms, "fits.{name}, trend terms");
+        for term in &terms {
+            let found = trend(&fit, term);
+            let row = &oracle["trends"][term.as_str()];
+            assert_relative(found.mean, row["mean"].as_f64().unwrap(), 1e-12, &format!("fits.{name}, mean of {term}"));
+            assert_eq!(found.err_beta, found.err.map(|err| err * fit.beta_error_factor), "fits.{name}, enlarged error of {term}");
+            pairs.push((
+                format!("trend {term}"),
+                found.coefficient,
+                found.err,
+                row["coefficient"].as_f64().unwrap(),
+                row["err"].as_f64().unwrap(),
+            ));
+        }
+        for (parameter, value, err, oracle_value, oracle_err) in pairs {
+            let sigma = (value - oracle_value).abs() / oracle_err;
+            assert!(
+                sigma <= 1e-3,
+                "fits.{name}, {parameter}: got {value:?}, the oracle has {oracle_value:?} +- {oracle_err:?}, {sigma:e} sigma apart"
+            );
+            let err = err.unwrap_or_else(|| panic!("fits.{name}, {parameter}: no error"));
+            let relative = ((err - oracle_err) / oracle_err).abs();
+            assert!(
+                relative <= 1e-3,
+                "fits.{name}, error of {parameter}: got {err:?}, the oracle has {oracle_err:?}, relative difference {relative:e}"
+            );
+            worst_sigma = worst_sigma.max(sigma);
+            worst_error = worst_error.max(relative);
+        }
+        let number = |key: &str| oracle[key].as_f64().unwrap();
+        assert_relative(fit.chi2, number("chi2"), 1e-6, &format!("fits.{name}, chi2"));
+        assert_eq!(fit.dof as u64, oracle["dof"].as_u64().unwrap(), "fits.{name}, dof");
+        assert_close(fit.bic.unwrap(), number("bic"), 1e-3, &format!("fits.{name}, BIC"));
+        assert_relative(fit.error_scale, number("error_scale"), 1e-6, &format!("fits.{name}, error scale"));
+        assert_close(fit.depth, number("depth"), 1e-3 * number("depth_err"), &format!("fits.{name}, depth"));
+        assert_relative(fit.depth_err.unwrap(), number("depth_err"), 1e-3, &format!("fits.{name}, depth error"));
+        assert_relative(fit.depth_err_beta.unwrap(), number("depth_err_beta"), 1e-3, &format!("fits.{name}, enlarged depth error"));
+        assert_relative(fit.rms, number("rms"), 1e-6, &format!("fits.{name}, rms"));
+        assert_relative(fit.rms_ppm, number("rms_ppm"), 1e-6, &format!("fits.{name}, rms in ppm"));
+        assert_eq!(fit.n_in_transit as u64, oracle["n_in_transit"].as_u64().unwrap(), "fits.{name}, points in transit");
+        assert_eq!(fit.free_names, texts(&oracle["free_names"]), "fits.{name}, free names");
+        assert_all_relative(&fit.baseline_flux, &numbers(&oracle["baseline_flux"]), 1e-6, &format!("fits.{name}, baseline"));
+        assert_all_relative(&fit.model_flux, &numbers(&oracle["model_flux"]), 1e-6, &format!("fits.{name}, model"));
+        for (key, value, err) in derived_pairs(&fit.derived) {
+            let pair = numbers(&oracle["derived"][key]);
+            assert_derived(value, err, pair[0], pair[1], &format!("fits.{name}, {key}"));
+        }
+        let size = fit.free_names.len();
+        let correlation = fit.correlation.as_ref().unwrap();
+        let oracle_rows = oracle["correlation"].as_array().unwrap();
+        assert_eq!((correlation.len(), oracle_rows.len()), (size, size), "fits.{name}, correlation");
+        for (row, oracle_row) in correlation.iter().zip(oracle_rows) {
+            assert_eq!(row.len(), size);
+            for (found, want) in row.iter().zip(numbers(oracle_row)) {
+                assert_close(*found, want, 1e-4, &format!("fits.{name}, correlation"));
+            }
+        }
+        println!(
+            "fits.{name}: {} iterations; depth {:?} +- {:?} (enlarged {:?}); trends {:?}; chi2 {:?}; BIC {:?}; beta {:?}; largest difference from the oracle {worst_sigma:e} sigma, largest relative difference of an error {worst_error:e}",
+            fit.iterations,
+            fit.depth,
+            fit.depth_err,
+            fit.depth_err_beta,
+            fit.trends.iter().map(|term| (term.name.as_str(), term.coefficient, term.err)).collect::<Vec<_>>(),
+            fit.chi2,
+            fit.bic,
+            fit.time_averaging.beta
+        );
+        fit
+    }
+
+    fn wiggle(point: usize) -> f64 {
+        (0.37 * point as f64).sin() + 0.5 * (1.3 * point as f64).cos()
+    }
+
+    #[test]
+    fn the_errors_enlarged_by_beta_stand_next_to_the_formal_ones() {
+        let fit = fit_transit(&white_light_of_wd_1856()).unwrap();
+        let factor = fit.beta_error_factor;
+        assert_eq!(factor, fit.time_averaging.beta);
+        assert_relative(factor, 1.5541835684178582, 1e-5, "factor");
+        let mid_transit = param(&fit, "t0");
+        assert_relative(mid_transit.err.unwrap(), 4.389048404765818e-07, 1e-3, "formal error of t0");
+        assert_relative(mid_transit.err_beta.unwrap(), 4.389048404765818e-07 * 1.5541835684178582, 1e-3, "enlarged error of t0");
+        assert_relative(param(&fit, "b").err_beta.unwrap(), 0.000255485342006647 * 1.5541835684178582, 1e-3, "enlarged error of b");
+        for parameter in &fit.parameters {
+            assert_eq!(parameter.err_beta, parameter.err.map(|err| err * factor), "{}", parameter.name);
+        }
+        assert_eq!(param(&fit, "rp").err_beta, None);
+        assert_eq!(fit.baseline.errors_beta.len(), 2);
+        for (enlarged, formal) in fit.baseline.errors_beta.iter().zip(&fit.baseline.errors) {
+            assert_eq!(*enlarged, Some(formal.unwrap() * factor));
+        }
+        assert_eq!((fit.depth_err, fit.depth_err_beta), (None, None));
+        let derived = &fit.derived;
+        assert_relative(derived.inclination_err.unwrap(), 4.357473577781786e-05, 1e-3, "formal error of the inclination");
+        assert_eq!(derived.inclination_err_beta, Some(derived.inclination_err.unwrap() * factor));
+        assert_eq!(derived.duration_t14_err_beta, Some(derived.duration_t14_err.unwrap() * factor));
+        assert_eq!((derived.duration_t23_err_beta, derived.stellar_density_err_beta), (None, None));
+        assert_holds(&fit.notes, NOTE_ENLARGED_ERRORS_OF_WD_1856);
+        assert_holds(&fit.warnings, WARNING_CORRELATED_NOISE_OF_WD_1856);
+
+        let radius_only = fit_transit(&request_of(&fixture(), "radius_only")).unwrap();
+        assert_near(radius_only.beta_error_factor, 1.0048589379526505, "factor of the radius-only fit");
+        assert_relative(radius_only.depth_err.unwrap(), 3.708619141728617e-05, 1e-3, "formal depth error");
+        assert_eq!(radius_only.depth_err_beta, Some(radius_only.depth_err.unwrap() * radius_only.beta_error_factor));
+        assert_eq!(
+            radius_only.derived.duration_t23_err_beta,
+            Some(radius_only.derived.duration_t23_err.unwrap() * radius_only.beta_error_factor)
+        );
+        assert_holds(
+            &radius_only.notes,
+            "time-averaging test: binned residuals reach 1.00 times the white-noise expectation (beta): the errors with correlated noise are the formal errors times 1.005",
+        );
+        assert!(radius_only.warnings.is_empty(), "{:?}", radius_only.warnings);
+    }
+
+    #[test]
+    fn white_residuals_leave_the_enlarged_errors_equal_to_the_formal_ones() {
+        let fit = fit_transit(&request_of(&fixture(), "weighted")).unwrap();
+        assert_eq!(fit.time_averaging.beta, 1.0);
+        assert_eq!(fit.beta_error_factor, 1.0);
+        for parameter in &fit.parameters {
+            assert_eq!(parameter.err_beta, parameter.err, "{}", parameter.name);
+        }
+        assert_eq!(fit.baseline.errors_beta, fit.baseline.errors);
+        assert_eq!(fit.depth_err_beta, fit.depth_err);
+        assert!(fit.depth_err.is_some());
+        let derived = &fit.derived;
+        assert_eq!(derived.inclination_err_beta, derived.inclination_err);
+        assert_eq!(derived.duration_t14_err_beta, derived.duration_t14_err);
+        assert_eq!(derived.duration_t23_err_beta, derived.duration_t23_err);
+        assert_eq!(derived.stellar_density_err_beta, derived.stellar_density_err);
+        assert!(derived.stellar_density_err.is_some());
+        assert_holds(&fit.notes, NOTE_WHITE_RESIDUALS);
+
+        let eclipse = fit_transit(&eclipse_request_of(&eclipse_fixture(), "ratio_only")).unwrap();
+        assert!(eclipse.beta_error_factor > 1.0 && eclipse.beta_error_factor < 1.01, "{}", eclipse.beta_error_factor);
+        assert_eq!(eclipse.depth_err_beta, Some(eclipse.depth_err.unwrap() * eclipse.beta_error_factor));
+        let ratio = param(&eclipse, "flux_ratio");
+        assert_eq!(ratio.err_beta, Some(ratio.err.unwrap() * eclipse.beta_error_factor));
+    }
+
+    #[test]
+    fn the_bic_states_its_error_scale() {
+        let fixture = fixture();
+        let log_points = 240.0_f64.ln();
+        let weighted = fit_transit(&request_of(&fixture, "weighted")).unwrap();
+        assert_eq!(weighted.bic, Some(weighted.chi2 + 6.0 * log_points));
+        assert_close(weighted.bic.unwrap(), 195.2853876168914 + 6.0 * 5.480638923341991, 1e-3, "BIC of the weighted fit");
+        assert_eq!(weighted.bic_basis, "chi2 + k ln(n) with the errors as given, k = 6 fitted parameters and n = 240 points");
+
+        let unweighted = fit_transit(&request_of(&fixture, "unweighted")).unwrap();
+        assert_eq!(unweighted.bic, Some(240.0 * (unweighted.chi2 / 240.0).ln() + 6.0 * log_points));
+        assert_eq!(
+            unweighted.bic_basis,
+            "n ln(chi2 / n) + k ln(n) with the noise level taken from the residuals (the points carry no errors), k = 6 fitted parameters and n = 240 points"
+        );
+
+        let scaled = fit_transit(&request_of(&fixture, "quadratic_scaled")).unwrap();
+        assert_eq!(scaled.bic, Some(240.0 * (scaled.chi2 / 240.0).ln() + 7.0 * log_points));
+        assert_eq!(
+            scaled.bic_basis,
+            "n ln(chi2 / n) + k ln(n) with the noise level taken from the residuals (the errors are scaled), k = 7 fitted parameters and n = 240 points"
+        );
+
+        let radius_only = fit_transit(&request_of(&fixture, "radius_only")).unwrap();
+        assert_eq!(radius_only.bic, Some(radius_only.chi2 + 3.0 * log_points));
+        assert!(radius_only.bic.unwrap() < weighted.bic.unwrap(), "three values fixed at the truth cost less than three fitted ones");
+
+        let central = central_fixture();
+        let typed = |name: &str| central["start"][name].as_f64().unwrap();
+        let held_at_zero = TransitFitRequest {
+            time: numbers(&central["time"]),
+            flux: numbers(&central["flux"]),
+            err: Some(numbers(&central["err"])),
+            period: central["period"].as_f64().unwrap(),
+            t0: free(typed("t0")),
+            rp: free(typed("rp")),
+            a_rs: free(typed("a_rs")),
+            b: free(typed("b")),
+            u1: fixed(typed("u1")),
+            u2: fixed(typed("u2")),
+            baseline_order: 1,
+            ..Default::default()
+        };
+        let fit = fit_transit(&held_at_zero).unwrap();
+        assert_eq!(fit.free_names.len(), 5);
+        assert_eq!(fit.bic, Some(fit.chi2 + 5.0 * log_points));
+        assert_eq!(fit.bic_basis, "chi2 + k ln(n) with the errors as given, k = 5 fitted parameters and n = 240 points");
+    }
+
+    #[test]
+    fn fits_with_trend_terms_match_the_oracle() {
+        let fixture = trend_fixture();
+        assert_eq!(
+            fixture["produced_by"],
+            "python -I scripts/oracle/transit_fit_trend_oracle.py <output file> (scipy 1.18.1, numpy 2.5.4)"
+        );
+        let three_terms = trend_oracle_fit(&fixture, &fixture, "three_terms");
+        assert_eq!(three_terms.free_names, ["t0", "rp", "a_rs", "b", "c0", "c1", "trend_airmass", "trend_x", "trend_fwhm"]);
+        assert_eq!(three_terms.dof, 231);
+        assert_eq!(three_terms.beta_error_factor, 1.0);
+        for (name, injected) in [("airmass", -8.0), ("x", 1.2), ("fwhm", -2.5)] {
+            let term = trend(&three_terms, name);
+            let pull = (term.coefficient - injected) / term.err.unwrap();
+            assert!(pull.abs() < 3.0, "{name}: {term:?} is {pull} sigma from the injected {injected}");
+        }
+        assert!(three_terms.warnings.is_empty(), "{:?}", three_terms.warnings);
+
+        let unweighted = trend_oracle_fit(&fixture, &fixture, "three_terms_unweighted");
+        assert!(!unweighted.weighted);
+        let scaled = trend_oracle_fit(&fixture, &fixture, "three_terms_scaled");
+        assert_relative(scaled.error_scale, (187.4850072096999_f64 / 231.0).sqrt(), 1e-6, "error scale");
+        assert_relative(trend(&scaled, "airmass").err.unwrap(), trend(&three_terms, "airmass").err.unwrap() * scaled.error_scale, 1e-9, "scaled error");
+        assert_eq!(
+            scaled.bic_basis,
+            "n ln(chi2 / n) + k ln(n) with the noise level taken from the residuals (the errors are scaled), k = 9 fitted parameters and n = 240 points"
+        );
+        let airmass_only = trend_oracle_fit(&fixture, &fixture, "airmass_only");
+        assert_eq!(airmass_only.trends.len(), 1);
+        assert!(airmass_only.beta_error_factor > 3.0, "{}", airmass_only.beta_error_factor);
+        let airmass = trend(&airmass_only, "airmass");
+        assert_eq!(airmass.err_beta, Some(airmass.err.unwrap() * airmass_only.beta_error_factor));
+        let with_sky = trend_oracle_fit(&fixture, &fixture, "with_sky");
+        let no_terms = trend_oracle_fit(&fixture, &fixture, "no_terms");
+        assert!(no_terms.trends.is_empty());
+
+        assert!(three_terms.bic.unwrap() < airmass_only.bic.unwrap() && airmass_only.bic.unwrap() < no_terms.bic.unwrap());
+        assert!(three_terms.bic.unwrap() < with_sky.bic.unwrap(), "a term that is not in the data costs ln(n)");
+    }
+
+    #[test]
+    fn an_injected_airmass_trend_biases_the_depth_until_the_term_is_fitted() {
+        let fixture = trend_fixture();
+        let series = &fixture["airmass_series"];
+        let injected_depth = fixture["truth"]["rp"].as_f64().unwrap().powi(2);
+        let injected_coefficient = series["injected"]["airmass"].as_f64().unwrap();
+        assert_close(injected_depth, 0.01, 1e-15, "injected depth");
+        assert_eq!(injected_coefficient, -6.0);
+
+        let on = trend_oracle_fit(&fixture, series, "term_on");
+        let off = trend_oracle_fit(&fixture, series, "term_off");
+        let depth_error_on = on.depth_err_beta.unwrap();
+        assert!(
+            (on.depth - injected_depth).abs() <= depth_error_on,
+            "with the airmass term the depth {} +- {depth_error_on} holds the injected {injected_depth}",
+            on.depth
+        );
+        let airmass = trend(&on, "airmass");
+        assert!((airmass.coefficient - injected_coefficient).abs() <= airmass.err.unwrap(), "{airmass:?}");
+        assert!(on.warnings.is_empty(), "{:?}", on.warnings);
+        for name in ["t0", "rp", "a_rs", "b"] {
+            let found = param(&on, name);
+            let pull = (found.value - fixture["truth"][name].as_f64().unwrap()) / found.err.unwrap();
+            assert!(pull.abs() < 3.0, "{name}: {found:?} is {pull} sigma from the injected value");
+        }
+
+        let depth_error_off = off.depth_err_beta.unwrap();
+        let bias = (off.depth - injected_depth) / depth_error_off;
+        assert!(bias < -3.0, "without the term the depth {} +- {depth_error_off} is {bias} sigma from the injected one", off.depth);
+        assert!((off.depth - injected_depth) / off.depth_err.unwrap() < -10.0, "formal error {:?}", off.depth_err);
+        assert!(off.beta_error_factor > 3.0, "{}", off.beta_error_factor);
+        assert!(off.warnings.iter().any(|warning| warning.starts_with("correlated noise: ")), "{:?}", off.warnings);
+        assert!(on.bic.unwrap() + 300.0 < off.bic.unwrap(), "BIC {:?} with the term against {:?} without", on.bic, off.bic);
+        println!(
+            "airmass series: depth {} +- {depth_error_on} with the term, {} +- {depth_error_off} without ({bias:.1} sigma from the injected one); BIC {:?} against {:?}",
+            on.depth, off.depth, on.bic, off.bic
+        );
+    }
+
+    #[test]
+    fn a_trend_coefficient_consistent_with_zero_is_noted() {
+        let fixture = trend_fixture();
+        let fit = fit_transit(&trend_request_of(&fixture, &fixture, "with_sky")).unwrap();
+        assert_holds(
+            &fit.notes,
+            "trend term sky: the coefficient is 0.1 sigma from zero, so it is consistent with zero and the fit does not need the term",
+        );
+        assert_eq!(fit.notes.iter().filter(|note| note.contains("consistent with zero")).count(), 1, "{:#?}", fit.notes);
+    }
+
+    #[test]
+    fn the_notes_of_a_fit_with_trend_terms_say_what_the_baseline_holds() {
+        let fixture = trend_fixture();
+        let fit = fit_transit(&trend_request_of(&fixture, &fixture, "three_terms")).unwrap();
+        let strong: Vec<&String> = fit.notes.iter().filter(|note| note.contains("strongly correlated")).collect();
+        assert_eq!(strong.len(), 1, "{:#?}", fit.notes);
+        assert!(strong[0].starts_with("a_rs and b are strongly correlated (r = -0.99"), "{}", strong[0]);
+        let others: Vec<&str> = fit.notes.iter().filter(|note| !note.contains("strongly correlated")).map(String::as_str).collect();
+        assert_eq!(
+            others,
+            [
+                "model: Mandel and Agol 2002, quadratic limb darkening, circular orbit; flux = (baseline polynomial + trend terms) x transit",
+                "period 3 d given, not fitted",
+                "limb darkening fixed as typed: u1 = 0.4, u2 = 0.25 (not taken from a stellar model)",
+                "baseline: polynomial of order 1 in time about 2460310.49950 (the middle of the series), fitted with the transit",
+                "trend terms in the baseline: airmass, x, fwhm; each is centred on its mean over the fitted points and multiplied by a fitted coefficient, given per unit of the term",
+                "the model curve between the points (curve_flux, curve_baseline) carries the polynomial part of the baseline alone, because the trend terms have no value there: curve_flux / curve_baseline compares with flux / baseline_flux, both free of the trends",
+                "weights 1 / err^2",
+                "errors: 1 sigma from the covariance of the fit, not scaled (reduced chi2 = 0.812)",
+                "not modelled: orbital eccentricity, the finite exposure time (the model is evaluated at the given mid-exposure times), limb darkening from stellar models, instrument systematics and correlated noise beyond the baseline polynomial and the linear trend terms; no MCMC, the errors are the linear estimate of least squares",
+                NOTE_WHITE_RESIDUALS,
+                NOTE_DENSITY,
+            ]
+        );
+        assert_eq!(fit.bic_basis, "chi2 + k ln(n) with the errors as given, k = 9 fitted parameters and n = 240 points");
+    }
+
+    #[test]
+    fn the_series_carry_the_trend_terms_and_the_curve_only_the_polynomial() {
+        let fixture = trend_fixture();
+        let request = trend_request_of(&fixture, &fixture, "three_terms");
+        let fit = fit_transit(&request).unwrap();
+        let (c0, c1) = (fit.baseline.coefficients[0], fit.baseline.coefficients[1]);
+        assert_eq!(fit.baseline.coefficients.len(), 2);
+        assert_eq!((fit.baseline.errors.len(), fit.baseline.errors_beta.len()), (2, 2));
+        let mut largest_trend = 0.0_f64;
+        let mut sum_of_the_trend = 0.0;
+        for point in 0..240 {
+            let polynomial = c0 + c1 * (request.time[point] - fit.baseline.reference_time);
+            let trend_part = trend_part(&fit, &request, point);
+            assert_relative(fit.baseline_flux[point], polynomial + trend_part, 1e-12, &format!("baseline {point}"));
+            assert_eq!(fit.residual[point], request.flux[point] - fit.model_flux[point], "residual {point}");
+            assert!(fit.model_flux[point] <= fit.baseline_flux[point], "model {point}");
+            largest_trend = largest_trend.max(trend_part.abs());
+            sum_of_the_trend += trend_part;
+        }
+        assert!(largest_trend > 2.5, "the trend part reaches {largest_trend} flux units");
+        assert!((sum_of_the_trend / 240.0).abs() < 1e-9, "the trend part averages {}", sum_of_the_trend / 240.0);
+        assert_eq!(fit.model_flux[0], fit.baseline_flux[0]);
+        for point in 0..400 {
+            let polynomial = c0 + c1 * (fit.curve_time[point] - fit.baseline.reference_time);
+            assert_relative(fit.curve_baseline[point], polynomial, 1e-9, &format!("baseline {point} of the curve"));
+        }
+        let deepest = |flux: &[f64], baseline: &[f64]| flux.iter().zip(baseline).map(|(flux, base)| flux / base).fold(f64::INFINITY, f64::min);
+        assert_close(
+            deepest(&fit.curve_flux, &fit.curve_baseline),
+            deepest(&fit.model_flux, &fit.baseline_flux),
+            1e-5,
+            "the curve and the model over their baselines",
+        );
+    }
+
+    #[test]
+    fn a_request_without_trend_terms_is_what_it_was() {
+        assert_eq!(TransitFitRequest::default().trends, []);
+        let request = request_of(&fixture(), "weighted");
+        assert!(request.trends.is_empty());
+        let fit = fit_transit(&request).unwrap();
+        assert!(fit.trends.is_empty());
+        assert!(!fit.notes.iter().chain(&fit.warnings).any(|line| line.contains("trend")), "{:#?}", fit.notes);
+        assert_eq!(fit.free_names, ["t0", "rp", "a_rs", "b", "c0", "c1"]);
+
+        let sent = r#"{"time":[1.0,1.5],"flux":[2.0,2.5],"period":3.0,"t0":{"value":1.0,"free":true},"rp":{"value":0.1,"free":true},"a_rs":{"value":9.0,"free":false},"b":{"value":0.3,"free":false},"u1":{"value":0.4,"free":false},"u2":{"value":0.25,"free":false},"trends":[{"name":"airmass","values":[1.1,1.2]}]}"#;
+        let with_a_term: TransitFitRequest = serde_json::from_str(sent).unwrap();
+        assert_eq!(with_a_term.trends, [TrendTerm { name: "airmass".to_string(), values: vec![1.1, 1.2] }]);
+        let with_an_empty_list: TransitFitRequest =
+            serde_json::from_str(&sent.replace(r#"[{"name":"airmass","values":[1.1,1.2]}]"#, "[]")).unwrap();
+        assert!(with_an_empty_list.trends.is_empty());
+    }
+
+    #[test]
+    fn trend_terms_that_can_not_be_fitted_are_refused_with_the_reason() {
+        let fixture = trend_fixture();
+        let base = trend_request_of(&fixture, &fixture, "airmass_only");
+        let time = base.time.clone();
+        let term = |name: &str, values: Vec<f64>| TrendTerm { name: name.to_string(), values };
+        let wiggles: Vec<f64> = (0..240).map(wiggle).collect();
+        assert_eq!(
+            refusal_after(&base, |request| request.trends[0].values.truncate(239)),
+            "trend term airmass has 239 values for 240 points: it needs one value per point"
+        );
+        assert_eq!(
+            refusal_after(&base, |request| {
+                request.trends[0].values[5] = f64::NAN;
+                request.trends[0].values[9] = f64::INFINITY;
+            }),
+            "trend term airmass is not a finite number at 2 of 240 points (first at index 5): leave those points out or drop the term"
+        );
+        assert_eq!(
+            refusal_after(&base, |request| request.trends[0].values = vec![1.2; 240]),
+            "trend term airmass has the same value at every point, so it can not be told from the baseline level: drop the term"
+        );
+        assert_eq!(
+            refusal_after(&base, |request| request.trends[0].values = vec![0.0; 240]),
+            "trend term airmass has the same value at every point, so it can not be told from the baseline level: drop the term"
+        );
+        assert_eq!(
+            refusal_after(&base, |request| request.trends.push(term("airmass", wiggles.clone()))),
+            "trend term airmass is given twice: each term goes in once"
+        );
+        assert_eq!(
+            refusal_after(&base, |request| request.trends[0].name = "air mass".to_string()),
+            "trend term name \"air mass\" must be 1 to 32 letters, digits or underscores"
+        );
+        assert_eq!(
+            refusal_after(&base, |request| request.trends[0].name = String::new()),
+            "trend term name \"\" must be 1 to 32 letters, digits or underscores"
+        );
+        assert_eq!(
+            refusal_after(&base, |request| {
+                request.trends = (0..9).map(|k| term(&format!("t{k}"), (0..240).map(|point| wiggle(point * (k + 2))).collect())).collect()
+            }),
+            "9 trend terms exceed the limit of 8"
+        );
+        let straight_line: Vec<f64> = time.iter().map(|t| 3.0 + 2.0 * (t - 2460310.0)).collect();
+        assert_eq!(
+            refusal_after(&base, |request| request.trends = vec![term("drift", straight_line.clone())]),
+            "trend term drift is a polynomial of order 1 or lower in time at these points, the same as the baseline: lower the baseline order or drop the term"
+        );
+        let parabola: Vec<f64> = time.iter().map(|t| 1.0 + (t - 2460310.5).powi(2)).collect();
+        assert_eq!(
+            refusal_after(&base, |request| {
+                request.baseline_order = 2;
+                request.trends = vec![term("bowl", parabola.clone())];
+            }),
+            "trend term bowl is a polynomial of order 2 or lower in time at these points, the same as the baseline: lower the baseline order or drop the term"
+        );
+        assert_eq!(
+            refusal_after(&base, |request| {
+                let scaled = request.trends[0].values.iter().map(|value| 7.0 - 3.0 * value).collect();
+                request.trends.push(term("zenith", scaled));
+            }),
+            "trend terms airmass and zenith follow each other exactly (one is the other times a factor plus an offset): keep one of them"
+        );
+        assert_eq!(
+            refusal_after(&base, |request| {
+                let sum = request.trends[0].values.iter().zip(&wiggles).map(|(airmass, wiggle)| airmass + wiggle).collect();
+                request.trends.push(term("seeing", wiggles.clone()));
+                request.trends.push(term("mix", sum));
+            }),
+            "trend term airmass is a combination of the baseline polynomial and the other trend terms at these points: drop a term or lower the baseline order"
+        );
+        assert_eq!(
+            refusal_after(&base, |request| {
+                request.time.truncate(7);
+                request.flux.truncate(7);
+                request.err.as_mut().unwrap().truncate(7);
+                request.trends[0].values.truncate(7);
+            }),
+            "7 points for 7 free parameters (1 of them trend terms): the fit needs more points than free parameters; drop a trend term or fix a parameter"
+        );
+
+        let with_the_slope_as_a_term = TransitFitRequest { baseline_order: 0, trends: vec![term("drift", straight_line.clone())], ..base.clone() };
+        let fit = fit_transit(&with_the_slope_as_a_term).unwrap();
+        assert_eq!(fit.free_names, ["t0", "rp", "a_rs", "b", "c0", "trend_drift"]);
+    }
+
+    #[test]
+    fn a_term_that_nearly_repeats_the_baseline_is_fitted_with_a_warning() {
+        let fixture = trend_fixture();
+        let base = trend_request_of(&fixture, &fixture, "airmass_only");
+        let nearly_a_line: Vec<f64> =
+            base.time.iter().enumerate().map(|(point, t)| 1.0 + 4.0 * (t - 2460310.38) + 0.02 * wiggle(point)).collect();
+        let request = TransitFitRequest { trends: vec![TrendTerm { name: "drift".to_string(), values: nearly_a_line }], ..base };
+        let fit = fit_transit(&request).unwrap();
+        let warning = fit.warnings.iter().find(|warning| warning.starts_with("trend term drift is nearly a combination")).expect("the warning");
+        assert!(
+            warning.starts_with("trend term drift is nearly a combination of the baseline polynomial (multiple correlation 0.99")
+                && warning.ends_with(
+                    "): its coefficient trades against theirs and is poorly constrained; lower the baseline order or drop a term unless the BIC asks for it"
+                ),
+            "{warning}"
+        );
+        assert!(trend(&fit, "drift").err.is_some());
+        assert!(fit.covariance.is_some());
+
+        let three_terms = fit_transit(&trend_request_of(&fixture, &fixture, "three_terms")).unwrap();
+        assert!(!three_terms.warnings.iter().any(|warning| warning.contains("nearly a combination")), "{:?}", three_terms.warnings);
+    }
+
+    #[test]
+    fn an_eclipse_takes_trend_terms_too() {
+        let fixture = eclipse_fixture();
+        let base = eclipse_request_of(&fixture, "ratio_only");
+        let plain = fit_transit(&base).unwrap();
+        let seeing: Vec<f64> = (0..240).map(|point| 3.0 + 0.4 * wiggle(point)).collect();
+        let request = TransitFitRequest { trends: vec![TrendTerm { name: "fwhm".to_string(), values: seeing }], ..base };
+        let fit = fit_transit(&request).unwrap();
+        assert!(fit.converged, "{:?}", fit.warnings);
+        assert_eq!(fit.free_names, ["flux_ratio", "c0", "c1", "trend_fwhm"]);
+        assert_eq!(fit.dof, plain.dof - 1);
+        let ratio = param(&fit, "flux_ratio");
+        let plain_ratio = param(&plain, "flux_ratio");
+        assert!((ratio.value - plain_ratio.value).abs() < plain_ratio.err.unwrap(), "{ratio:?} against {plain_ratio:?}");
+        assert!(fit.chi2 <= plain.chi2);
+        assert_holds(
+            &fit.notes,
+            "model: eclipse of a uniform planet disc by the star, circular orbit; flux = (baseline polynomial + trend terms) x (1 - depth x hidden fraction of the planet), depth = flux_ratio / (1 + flux_ratio)",
+        );
+        assert!(
+            fit.notes.iter().any(|note| note.ends_with("instrument systematics and correlated noise beyond the baseline polynomial and the linear trend terms; no MCMC, the errors are the linear estimate of least squares")),
+            "{:#?}",
+            fit.notes
+        );
+    }
+
+    #[test]
+    fn a_term_shaped_like_the_transit_is_noted_as_correlated_with_the_radius() {
+        let fixture = trend_fixture();
+        let base = trend_request_of(&fixture, &fixture["airmass_series"], "term_off");
+        let shape = TransitShape { t0: 2460310.5, period: 3.0, rp: 0.1, a_rs: 9.0, b: 0.3 };
+        let limb = LimbDarkening { u1: 0.4, u2: 0.25 };
+        let dip: Vec<f64> =
+            base.time.iter().enumerate().map(|(point, &t)| transit_flux(t, &shape, &limb) + 1e-4 * wiggle(point)).collect();
+        let request = TransitFitRequest {
+            t0: fixed(2460310.5),
+            a_rs: fixed(9.0),
+            b: fixed(0.3),
+            trends: vec![TrendTerm { name: "dip".to_string(), values: dip }],
+            ..base
+        };
+        let fit = fit_transit(&request).unwrap();
+        assert_eq!(fit.free_names, ["rp", "c0", "c1", "trend_dip"]);
+        let r = fit.correlation.as_ref().unwrap()[0][3];
+        assert!(r.abs() >= STRONG_CORRELATION, "rp with the term: {r}");
+        assert_holds(&fit.notes, &format!("rp and the trend term dip are strongly correlated (r = {r:.3}): their errors are not independent"));
+
+        let three_terms = fit_transit(&trend_request_of(&fixture, &fixture, "three_terms")).unwrap();
+        assert!(!three_terms.notes.iter().any(|note| note.contains("and the trend term")), "{:#?}", three_terms.notes);
     }
 }

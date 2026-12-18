@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement, ReactNode } from "react";
 import type { ProcessedResult } from "../../../shared/types/preview";
 
-const screen = vi.hoisted(() => ({ processed: null as ProcessedResult | null }));
+const screen = vi.hoisted(() => ({ processed: null as ProcessedResult | null, file: null as { id: string; name: string; path: string; result: null } | null }));
 
 vi.mock("react", async (original) => (await import("../../../test/hookRuntime")).reactWithFakeHooks(await original()));
 vi.mock("../../../context/PreviewContext", () => ({
   useRenderContext: () => ({ processed: screen.processed, chain: [] }),
-  useFileContext: () => ({ file: null }),
+  useFileContext: () => ({ file: screen.file }),
 }));
 vi.mock("../../../hooks/useRegionKey", () => ({ useRegionKey: () => null }));
 vi.mock("../../../hooks/useRegionStore", () => ({ useRegionTool: () => "none" }));
@@ -112,6 +112,7 @@ function pressOnCanvas(tree: unknown, key: string): boolean {
 beforeEach(() => {
   hooks.mount();
   screen.processed = null;
+  screen.file = null;
   request.mockReset();
   vi.stubGlobal("requestAnimationFrame", () => 0);
   vi.stubGlobal("cancelAnimationFrame", () => {});
@@ -173,6 +174,16 @@ describe.each(VIEWERS)("$name keyboard", ({ component, props }) => {
     expect(canvas.props["aria-keyshortcuts"]).toBe("+ = - 0 1 ArrowLeft ArrowRight ArrowUp ArrowDown");
   });
 
+  it("names the frame keys on its canvas while it shows a cube frame, and only then", () => {
+    showCube();
+    const render = mounted(component, props);
+    expect(canvasOf(render()).props["aria-keyshortcuts"]).toBe(
+      "+ = - 0 1 ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight",
+    );
+    screen.processed = { ...cubeFrame(3), kind: "processing", frameIndex: undefined };
+    expect(canvasOf(render()).props["aria-keyshortcuts"]).toBe("+ = - 0 1 ArrowLeft ArrowRight ArrowUp ArrowDown");
+  });
+
   it("pans the image by a tenth of the viewer on ArrowRight through the viewer zoom and pan state", () => {
     const render = mounted(component, props);
     expect(layerTransform(render())).toBe("translate(0px, 0px) scale(1)");
@@ -190,5 +201,18 @@ describe.each(VIEWERS)("$name keyboard", ({ component, props }) => {
     expect(layerTransform(render())).toBe("translate(0px, 0px) scale(1)");
     pressOnCanvas(render(), "ArrowDown");
     expect(layerTransform(render())).toBe("translate(0px, -60px) scale(1)");
+  });
+
+  it("steps frames from channel 0 on a freshly selected cube whose frame navigation shows ch 0, and names those keys", () => {
+    showCube();
+    screen.processed = null;
+    screen.file = { id: "cube", name: "jw01266_nirspec_s3d.fits", path: CUBE, result: null };
+    const render = mounted(component, props);
+    expect(canvasOf(render()).props["aria-keyshortcuts"]).toBe(
+      "+ = - 0 1 ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight",
+    );
+    expect(pressOnCanvas(render(), "ArrowRight")).toBe(true);
+    expect(request).toHaveBeenCalledWith(1);
+    expect(layerTransform(render())).toBe("translate(0px, 0px) scale(1)");
   });
 });

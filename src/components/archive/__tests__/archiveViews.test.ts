@@ -154,6 +154,29 @@ describe("quick filters and view toggle", () => {
     expect(markup).toMatch(/<option value="MIRI"[^>]*>MIRI<\/option>/);
   });
 
+  it("renders the Roman CGI level, filter and date, with the level named after the levels MAST lists per file set", () => {
+    const s = run(base(), { type: "missionSwitched", form: { ...base().form, mission: "roman_cgi", filters: { level: "combined" } }, generation: 1 });
+    const markup = html(QuickFilters, { state: s, ctl });
+    for (const id of ["level", "filter", "date"]) expect(markup).toContain(`data-testid="mast-filter-${id}"`);
+    for (const id of ["instrument", "public"]) expect(markup).not.toContain(`data-testid="mast-filter-${id}"`);
+    expect(markup).toMatch(/data-active="true"[^>]*>With L3</);
+    expect(markup).toMatch(/title="File sets that carry a level 3 frame[^"]*"/);
+    expect(markup).toContain(">All levels<");
+    expect(markup).not.toContain("Combined L3");
+    expect(markup).not.toContain("Exposures L1-2");
+  });
+
+  it("gives the Filter field an example filter name of the mission on screen", () => {
+    const filterTitle = (mission: "jwst" | "hst" | "roman" | "roman_cgi") => {
+      const s = run(base(), { type: "missionSwitched", form: { ...base().form, mission, filters: {} }, generation: 1 });
+      return tag(html(QuickFilters, { state: s, ctl }), "mast-filter-filter").match(/title="([^"]*)"/)?.[1];
+    };
+    expect(filterTitle("jwst")).toBe("Filter name, for example F444W; press Enter to search");
+    expect(filterTitle("hst")).toBe("Filter name, for example F606W; press Enter to search");
+    expect(filterTitle("roman")).toBe("Filter name, for example F213; press Enter to search");
+    expect(filterTitle("roman_cgi")).toBe("Filter name, for example 1F; press Enter to search");
+  });
+
   it("renders only the HST filters and disables them while searching", () => {
     let s = run(base(), { type: "missionSwitched", form: { ...base().form, mission: "hst", filters: {} }, generation: 1 });
     expect(html(QuickFilters, { state: s, ctl })).not.toContain('data-testid="mast-filter-level"');

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use super::missions::{column, dataset_column, has_synthetic, synthetic_columns, CATEGORY_COLUMN, PROG_OBS_COLUMN, SEP_COLUMN};
+use super::missions::{column, dataset_column, has_synthetic, synthetic_columns, utc_date, CATEGORY_COLUMN, DATE_COLUMN, PROG_OBS_COLUMN, SEP_COLUMN};
 use super::object_filters::{category_text, is_object_column, object_type_column, row_categories};
 use super::presets::{self, PresetSpec};
 use super::query::{ValidQuery, MAX_ROWS};
@@ -48,6 +48,27 @@ fn number(raw: &FieldMap, key: &str) -> Option<f64> {
         _ => None,
     };
     value.filter(|v| v.is_finite())
+}
+
+const UNIX_EPOCH_MJD: f64 = 40_587.0;
+const LAST_MJD: f64 = 2_973_483.0;
+const MS_PER_DAY: u64 = 86_400_000;
+
+pub fn mjd_utc_text(mjd: f64) -> Option<String> {
+    if !(UNIX_EPOCH_MJD..LAST_MJD).contains(&mjd) {
+        return None;
+    }
+    let total_ms = ((mjd - UNIX_EPOCH_MJD) * MS_PER_DAY as f64).round() as u64;
+    let day_ms = total_ms % MS_PER_DAY;
+    let day = std::time::UNIX_EPOCH + std::time::Duration::from_millis(total_ms - day_ms);
+    Some(format!(
+        "{}T{:02}:{:02}:{:02}.{:03}",
+        utc_date(day),
+        day_ms / 3_600_000,
+        day_ms % 3_600_000 / 60_000,
+        day_ms % 60_000 / 1000,
+        day_ms % 1000
+    ))
 }
 
 fn float_value(value: Option<f64>) -> Value {
@@ -200,11 +221,26 @@ fn roman_fields(raw: &FieldMap) -> Fields {
     }
 }
 
+fn roman_cgi_fields(raw: &FieldMap) -> Fields {
+    Fields {
+        level: text(raw, "productLevel"),
+        instrument: text(raw, "instrument_name"),
+        filter: text(raw, "cfamname"),
+        exp_type: text(raw, "vistype"),
+        program: text(raw, "program"),
+        date_obs: number(raw, "visit_start_time_mjd").and_then(mjd_utc_text),
+        ra_deg: number(raw, "ra_ref"),
+        dec_deg: number(raw, "dec_ref"),
+        ..Fields::empty()
+    }
+}
+
 fn mission_fields(mission: MastMissionId, raw: &FieldMap) -> Fields {
     match mission {
         MastMissionId::Jwst => jwst_fields(raw),
         MastMissionId::Hst => hst_fields(raw),
-        MastMissionId::Roman | MastMissionId::RomanCgi => roman_fields(raw),
+        MastMissionId::Roman => roman_fields(raw),
+        MastMissionId::RomanCgi => roman_cgi_fields(raw),
         MastMissionId::Iue => Fields {
             target: text(raw, "iue_target_name").or_else(|| text(raw, "iue_go_object_name")),
             program: text(raw, "iue_program_id"),
@@ -240,6 +276,9 @@ pub fn normalize_row(mission: MastMissionId, raw: &FieldMap, index: i64) -> Mast
     }
     if has_synthetic(mission, SEP_COLUMN) {
         values.insert(SEP_COLUMN.to_owned(), float_value(fields.sep_arcmin));
+    }
+    if has_synthetic(mission, DATE_COLUMN) {
+        values.insert(DATE_COLUMN.to_owned(), fields.date_obs.clone().map_or(Value::Null, Value::String));
     }
     let categories = row_categories(mission, raw);
     if has_synthetic(mission, CATEGORY_COLUMN) {
@@ -513,6 +552,67 @@ mod tests {
         assert_eq!(optical.rows[0].filters, vec!["F090W", "F187N", "F200W", "F335M", "F444W", "F444W-F470N"]);
         assert_eq!(optical.rows[1].filters, vec!["F1130W", "F1500W", "F770W"]);
         assert_eq!(optical.rows[0].values[PROG_OBS_COLUMN], json!("2739"));
+    }
+
+    #[test]
+    fn roman_cgi_rows_from_the_live_answer_keep_null_pointings_off_the_sky() {
+        let query = validate(&MastQuery {
+            mission: MastMissionId::RomanCgi,
+            where_: MastWhere::Name { name: "bet Car".into(), radius_arcmin: 3.0 },
+            program: None,
+            dataset_id: None,
+            filters: MastFilterValues::default(),
+            preset: None,
+            sort: Vec::new(),
+            offset: 0,
+            limit: PAGE_LIMIT,
+        })
+        .unwrap();
+        let page = page_of(MastMissionId::RomanCgi, "roman_cgi_search_bet_car.json", &query);
+        assert_eq!((page.rows.len(), page.total_reported, page.total_reliable, page.has_more), (3, Some(220), true, true));
+        let science = &page.rows[0];
+        assert_eq!(science.dataset_id, "cgi_0116302001001001001_20261113t0100303");
+        assert_eq!(science.level.as_deref(), Some("1, 2a, 2b, 3"));
+        assert_eq!(science.level_class, MastLevelClass::Unknown);
+        assert_eq!(science.instrument.as_deref(), Some("CGI"));
+        assert_eq!(science.filter.as_deref(), Some("1F"));
+        assert_eq!(science.filters, vec!["1F"]);
+        assert_eq!(science.exp_type.as_deref(), Some("CGIVST_TDD_SETUP_HOWFSC"));
+        assert_eq!(science.program.as_deref(), Some("1163"));
+        assert_eq!(science.observation, None);
+        assert_eq!(science.target, None);
+        assert_eq!(science.date_obs.as_deref(), Some("2026-11-13T01:00:18.894"));
+        assert_eq!((science.ra_deg, science.dec_deg), (Some(138.29990608), Some(-69.71720758)));
+        assert!(science.s_region.as_deref().unwrap().starts_with("POLYGON ICRS"));
+        assert_eq!(science.values[DATE_COLUMN], json!("2026-11-13T01:00:18.894"));
+        assert_eq!(science.values["visit_start_time_mjd"], json!(61357.04188534746));
+        assert!(!science.values.contains_key(PROG_OBS_COLUMN));
+        let dark = &page.rows[2];
+        assert_eq!(dark.dataset_id, "cgi_0110001001002001002_20260902t0156286");
+        assert_eq!(dark.level.as_deref(), Some("1"));
+        assert_eq!(dark.filter.as_deref(), Some("DARK"));
+        assert_eq!((dark.ra_deg, dark.dec_deg, dark.s_region.as_deref()), (None, None, None));
+        assert_eq!(dark.exp_type, None);
+        assert_eq!(dark.date_obs.as_deref(), Some("2026-09-02T01:56:21.121"));
+        let names: Vec<&str> = page.columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names.last(), Some(&DATE_COLUMN));
+        let mut labels: Vec<&str> = page.columns.iter().map(|c| c.label.as_str()).collect();
+        labels.sort_unstable();
+        let count = labels.len();
+        labels.dedup();
+        assert_eq!(labels.len(), count, "{labels:?}");
+    }
+
+    #[test]
+    fn mjd_dates_become_utc_text_to_the_millisecond() {
+        let row = |mjd: Value| normalize_row(MastMissionId::RomanCgi, &FieldMap::from([("visit_start_time_mjd".to_owned(), mjd)]), 0);
+        assert_eq!(row(json!(40587.0)).date_obs.as_deref(), Some("1970-01-01T00:00:00.000"));
+        assert_eq!(row(json!(51544.5)).date_obs.as_deref(), Some("2000-01-01T12:00:00.000"));
+        assert_eq!(row(json!(61357.99999999999)).date_obs.as_deref(), Some("2026-11-14T00:00:00.000"));
+        assert_eq!(row(json!("61357.25")).date_obs.as_deref(), Some("2026-11-13T06:00:00.000"));
+        assert_eq!(row(Value::Null).date_obs, None);
+        assert_eq!(row(Value::Null).values[DATE_COLUMN], Value::Null);
+        assert_eq!(row(json!(-1.0e9)).date_obs, None);
     }
 
     #[test]

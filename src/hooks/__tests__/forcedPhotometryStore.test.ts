@@ -74,7 +74,7 @@ describe("ForcedPhotometryStore", () => {
     expect(store.getSnapshot()).toEqual(EMPTY_FORCED);
     expect(store.getSnapshot()).toBe(store.getSnapshot());
     expect(EMPTY_FORCED.fields).toBe(DEFAULT_FORCED_FIELDS);
-    expect(EMPTY_FORCED).toEqual({ fields: DEFAULT_FORCED_FIELDS, running: false, error: null, result: null, resultKey: null, selected: null });
+    expect(EMPTY_FORCED).toEqual({ fields: DEFAULT_FORCED_FIELDS, running: false, error: null, result: null, resultKey: null, resultBandsKey: null, selected: null });
     expect(Object.isFrozen(EMPTY_FORCED)).toBe(true);
   });
 
@@ -120,6 +120,15 @@ describe("ForcedPhotometryStore", () => {
     expect(store.getSnapshot().error).toBe("Choose at least one band image.");
     expect(run).not.toHaveBeenCalled();
     expect(store.getSnapshot().running).toBe(false);
+  });
+
+  it("a run keeps the band image key it was given with the result, and a reset forgets it", async () => {
+    const { store } = storeWith(vi.fn<RunFake>(async () => result(1)));
+    ready(store);
+    await store.run('["C:/d/r.fits#2"]');
+    expect(store.getSnapshot().resultBandsKey).toBe('["C:/d/r.fits#2"]');
+    store.reset();
+    expect(store.getSnapshot().resultBandsKey).toBeNull();
   });
 
   it("a run sends the request, then keeps the result with the key of that request", async () => {

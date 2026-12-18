@@ -705,8 +705,14 @@ fn cached_rows(key: &CatalogCacheKey) -> Option<Arc<Vec<CatalogRow>>> {
     remembered(&CATALOG_CACHE, key)
 }
 
+#[cfg(not(test))]
+const CATALOG_MEMORY_CAPACITY: usize = CATALOG_CACHE_CAPACITY;
+
+#[cfg(test)]
+const CATALOG_MEMORY_CAPACITY: usize = usize::MAX;
+
 fn store_rows(key: CatalogCacheKey, rows: Vec<CatalogRow>) -> Arc<Vec<CatalogRow>> {
-    remember(&CATALOG_CACHE, CATALOG_CACHE_CAPACITY, key, rows)
+    remember(&CATALOG_CACHE, CATALOG_MEMORY_CAPACITY, key, rows)
 }
 
 fn now_unix_s() -> u64 {
@@ -966,22 +972,35 @@ pub(crate) struct VizierAnswer {
 #[cfg(feature = "vizier")]
 struct VizierFailure {
     text: String,
-    never_connected: bool,
+    another_host_may_answer: bool,
 }
 
 #[cfg(feature = "vizier")]
 impl VizierFailure {
     fn after_contact(text: String) -> Self {
-        Self { text, never_connected: false }
+        Self { text, another_host_may_answer: false }
     }
 
     fn of(fault: VizierFault, host: &str, timeout_secs: u64) -> Self {
-        let never_connected = matches!(
+        let another_host_may_answer = matches!(
             fault,
-            VizierFault::Net(NetKind::Refused | NetKind::Unresolved | NetKind::ConnectTimeout | NetKind::Unreachable)
+            VizierFault::Status(_)
+                | VizierFault::Net(NetKind::Refused | NetKind::Unresolved | NetKind::ConnectTimeout | NetKind::Unreachable)
         );
-        Self { text: vizier_failure_text(fault, host, timeout_secs), never_connected }
+        Self { text: vizier_failure_text(fault, host, timeout_secs), another_host_may_answer }
     }
+
+    fn web_page(host: &str) -> Self {
+        Self {
+            text: format!("VizieR ({host}) answered with a web page instead of the star list; try again in a few minutes"),
+            another_host_may_answer: true,
+        }
+    }
+}
+
+#[cfg(feature = "vizier")]
+fn is_web_page(body: &[u8]) -> bool {
+    body.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'<')
 }
 
 #[cfg(all(test, feature = "vizier"))]
@@ -991,28 +1010,28 @@ fn vizier_tsv_from(url: &str, q: &ConeQuery, columns: &str, timeout_secs: u64) -
 
 #[cfg(feature = "vizier")]
 pub(crate) fn vizier_tsv_first_answer(urls: &[&str], q: &ConeQuery, columns: &str, timeout_secs: u64) -> Result<VizierAnswer, String> {
-    let mut unreachable: Option<String> = None;
+    let mut failed: Option<String> = None;
     for url in urls {
         match vizier_tsv_attempt(url, q, columns, timeout_secs) {
             Ok(answer) => {
-                if let Some(first) = &unreachable {
+                if let Some(first) = &failed {
                     log::warn!("{first}; the mirror {} answered instead", answer.host);
                 }
                 return Ok(answer);
             }
             Err(failure) => {
-                let text = match unreachable.take() {
+                let text = match failed.take() {
                     Some(first) => format!("{first}; the mirror was tried too: {}", failure.text),
                     None => failure.text,
                 };
-                if !failure.never_connected {
+                if !failure.another_host_may_answer {
                     return Err(text);
                 }
-                unreachable = Some(text);
+                failed = Some(text);
             }
         }
     }
-    Err(unreachable.unwrap_or_else(|| "no VizieR address is configured".to_string()))
+    Err(failed.unwrap_or_else(|| "no VizieR address is configured".to_string()))
 }
 
 #[cfg(feature = "vizier")]
@@ -1082,6 +1101,9 @@ fn vizier_tsv_attempt(url: &str, q: &ConeQuery, columns: &str, timeout_secs: u64
         if reading.elapsed() > timeout {
             return Err(VizierFailure::of(VizierFault::Net(NetKind::Timeout), &host, timeout_secs));
         }
+    }
+    if is_web_page(&body) {
+        return Err(VizierFailure::web_page(&host));
     }
     Ok(VizierAnswer { body: String::from_utf8_lossy(&body).into_owned(), host })
 }
@@ -1574,6 +1596,22 @@ mag\tdeg\tdeg\t\tmas/yr\tmas/yr\tmas\tmag\tmag\tmag\n\
         assert!(retried.rows.is_empty(), "a failed fetch is not cached");
     }
 
+    #[test]
+    fn a_cone_primed_by_a_test_stays_in_memory_after_more_cones_than_the_cache_capacity() {
+        let primed = ConeQuery::new(12.345678, -77.7, 0.0177);
+        query_gaia_cached_with(&primed, |q| Ok(vec![row("primed", q.ra, q.dec)])).unwrap();
+        for i in 0..=CATALOG_CACHE_CAPACITY {
+            let other = ConeQuery::new(13.0 + i as f64 * 0.01, -77.7, 0.0177);
+            query_gaia_cached_with(&other, |q| Ok(vec![row("other", q.ra, q.dec)])).unwrap();
+        }
+
+        let again = query_gaia_cached_with(&primed, |_| Err("the primed cone was evicted and asked the network".to_string()))
+            .unwrap_or_else(|e| panic!("{e}"));
+
+        assert_eq!(again.source, CatalogSource::Memory);
+        assert_eq!(again.rows[0].id, "primed");
+    }
+
     fn disk_query(ra: f64, dec: f64) -> ConeQuery {
         ConeQuery {
             ra,
@@ -2029,19 +2067,94 @@ not a row\n";
     }
 
     #[cfg(feature = "vizier")]
+    const CDS_PAGE_UNAVAILABLE: &str = "<!DOCTYPE html>\n<html lang=\"en\"><head><title>Page unavailable</title></head><body><h1>Page unavailable</h1></body></html>\n";
+
+    #[cfg(feature = "vizier")]
     #[test]
-    fn only_a_failure_to_connect_sends_the_request_to_the_mirror() {
+    fn an_error_status_from_the_first_address_sends_the_request_to_the_mirror_and_the_mirror_is_named() {
         use crate::infra::net::test_server::{serve, Resource};
-        let busy = serve(Resource::new(b"busy".to_vec()).status(503));
-        let busy_host = busy.base.trim_start_matches("http://").to_string();
-        let mirror = serve(Resource::new(TIE_TSV.as_bytes().to_vec()));
         let q = ConeQuery { mag_limit: Some(21.0), max_rows: 200, ..ConeQuery::new(80.1, -69.5, 0.03) };
-        let urls = [format!("{}/viz-bin/asu-tsv", busy.base), format!("{}/viz-bin/asu-tsv", mirror.base)];
+        for status in [404, 503, 429, 500] {
+            let failing = serve(Resource::new(CDS_PAGE_UNAVAILABLE.as_bytes().to_vec()).status(status));
+            let mirror = serve(Resource::new(TIE_TSV.as_bytes().to_vec()));
+            let mirror_host = mirror.base.trim_start_matches("http://").to_string();
+            let urls = [format!("{}/viz-bin/asu-tsv", failing.base), format!("{}/viz-bin/asu-tsv", mirror.base)];
+
+            let answer = vizier_tsv_first_answer(&[&urls[0], &urls[1]], &q, GAIA_TIE_TSV_COLUMNS, 5)
+                .unwrap_or_else(|e| panic!("the mirror was not asked after HTTP {status}: {e}"));
+
+            assert_eq!(answer, VizierAnswer { body: TIE_TSV.to_string(), host: mirror_host }, "HTTP {status}");
+            assert_eq!(failing.requests().len(), 1, "HTTP {status}: the first address is asked once");
+            assert_eq!(mirror.requests().len(), 1, "HTTP {status}: the mirror is asked once");
+        }
+    }
+
+    #[cfg(feature = "vizier")]
+    #[test]
+    fn a_web_page_answered_with_http_200_is_not_a_star_list_and_the_mirror_is_asked() {
+        use crate::infra::net::test_server::{serve, Resource};
+        let page = serve(Resource::new(format!("\r\n  {CDS_PAGE_UNAVAILABLE}").into_bytes()));
+        let page_host = page.base.trim_start_matches("http://").to_string();
+        let mirror = serve(Resource::new(TIE_TSV.as_bytes().to_vec()));
+        let mirror_host = mirror.base.trim_start_matches("http://").to_string();
+        let q = ConeQuery { mag_limit: Some(21.0), max_rows: 200, ..ConeQuery::new(80.1, -69.5, 0.03) };
+        let urls = [format!("{}/viz-bin/asu-tsv", page.base), format!("{}/viz-bin/asu-tsv", mirror.base)];
+
+        let answer = vizier_tsv_first_answer(&[&urls[0], &urls[1]], &q, GAIA_TIE_TSV_COLUMNS, 5)
+            .unwrap_or_else(|e| panic!("the mirror was not asked after a web page: {e}"));
+        assert_eq!(answer, VizierAnswer { body: TIE_TSV.to_string(), host: mirror_host });
+
+        let err = vizier_tsv_from(&urls[0], &q, GAIA_TIE_TSV_COLUMNS, 5).unwrap_err();
+        assert_eq!(err, format!("VizieR ({page_host}) answered with a web page instead of the star list; try again in a few minutes"));
+    }
+
+    #[cfg(feature = "vizier")]
+    #[test]
+    fn when_both_addresses_answer_an_error_status_the_error_keeps_both_texts() {
+        use crate::infra::net::test_server::{serve, Resource};
+        let first = serve(Resource::new(CDS_PAGE_UNAVAILABLE.as_bytes().to_vec()).status(404));
+        let first_host = first.base.trim_start_matches("http://").to_string();
+        let second = serve(Resource::new(b"busy".to_vec()).status(503));
+        let second_host = second.base.trim_start_matches("http://").to_string();
+        let q = ConeQuery { mag_limit: Some(21.0), max_rows: 200, ..ConeQuery::new(80.1, -69.5, 0.03) };
+        let urls = [format!("{}/viz-bin/asu-tsv", first.base), format!("{}/viz-bin/asu-tsv", second.base)];
 
         let err = vizier_tsv_first_answer(&[&urls[0], &urls[1]], &q, GAIA_TIE_TSV_COLUMNS, 5).unwrap_err();
 
-        assert_eq!(err, format!("VizieR ({busy_host}) answered HTTP 503; try again in a few minutes"));
-        assert!(mirror.requests().is_empty(), "an answer with an error status is not a reason to ask the mirror");
+        assert_eq!(
+            err,
+            format!(
+                "VizieR ({first_host}) answered HTTP 404; try again in a few minutes; the mirror was tried too: VizieR ({second_host}) answered HTTP 503; try again in a few minutes"
+            )
+        );
+
+        let (refused, refused_host) = refused_vizier();
+        let err = vizier_tsv_first_answer(&[&urls[0], &refused], &q, GAIA_TIE_TSV_COLUMNS, 5).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "VizieR ({first_host}) answered HTTP 404; try again in a few minutes; the mirror was tried too: VizieR ({refused_host}) refused the connection; check the internet connection or a firewall, then try again"
+            )
+        );
+    }
+
+    #[cfg(feature = "vizier")]
+    #[test]
+    fn a_vizier_error_report_or_an_empty_cone_from_the_first_address_is_final() {
+        use crate::infra::net::test_server::{serve, Resource};
+        let q = ConeQuery { mag_limit: Some(21.0), max_rows: 200, ..ConeQuery::new(80.1, -69.5, 0.03) };
+        for body in [VIZIER_ERROR_TSV, EMPTY_CONE_TSV, TIE_TSV] {
+            let first = serve(Resource::new(body.as_bytes().to_vec()));
+            let first_host = first.base.trim_start_matches("http://").to_string();
+            let mirror = serve(Resource::new(TIE_TSV.as_bytes().to_vec()));
+            let urls = [format!("{}/viz-bin/asu-tsv", first.base), format!("{}/viz-bin/asu-tsv", mirror.base)];
+
+            let answer = vizier_tsv_first_answer(&[&urls[0], &urls[1]], &q, GAIA_TIE_TSV_COLUMNS, 5).unwrap();
+
+            assert_eq!(answer, VizierAnswer { body: body.to_string(), host: first_host });
+            assert!(mirror.requests().is_empty(), "a VizieR answer is final: {body}");
+        }
+        assert!(parse_gaia_tie_tsv(VIZIER_ERROR_TSV).is_err());
     }
 
     #[cfg(feature = "vizier")]

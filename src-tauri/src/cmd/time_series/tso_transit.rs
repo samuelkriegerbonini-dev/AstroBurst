@@ -92,11 +92,13 @@ mod tests {
         "u1",
         "u2",
     ];
-    const BIN_KEYS: [&str; 21] = [
+    const BIN_KEYS: [&str; 24] = [
         "band_um",
+        "beta_error_factor",
         "chi2",
         "depth",
         "depth_err",
+        "depth_err_beta",
         "dof",
         "error",
         "grazing",
@@ -108,6 +110,7 @@ mod tests {
         "rms",
         "rp",
         "rp_err",
+        "rp_err_beta",
         "u1",
         "u1_err",
         "u2",

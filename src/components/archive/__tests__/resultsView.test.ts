@@ -195,6 +195,14 @@ describe("elapsedText and filterSummary", () => {
     expect(filterSummary({ level: "all" })).toBe("");
   });
 
+  it("names the Roman CGI level choice after its file sets, in the summary and in the search line", () => {
+    expect(filterSummary({ level: "combined", filter: "1F", dateFrom: "2026-11-13" }, [], null, "roman_cgi")).toBe("With L3, filter 1F, from 2026-11-13");
+    expect(filterSummary({ level: "combined" }, [], null, "jwst")).toBe("Combined L3");
+    expect(filterSummary({ level: "all" }, [], null, "roman_cgi")).toBe("");
+    const run: RunLike = { phase: "searching", kind: "name", text: "bet Car", name: "bet Car", resolved: null, startedAt: 0, searchStartedAt: 0 };
+    expect(searchProgress(run, { missionLabel: "Roman CGI", missionId: "roman_cgi", radiusText: "3", filters: { level: "combined" }, now: 10 }).lines.at(-1)?.text).toBe("Searching Roman CGI r 3' With L3");
+  });
+
   it("names Exposures L1-2 and the object filters by their labels", () => {
     expect(filterSummary({ level: "exposures", categories: ["ism"], objectTypes: ["exoplanets", "planetary_nebulae"] }, JWST_GROUPS)).toBe(
       "Exposures L1-2, Nebulae and ISM, Planetary nebulae, Exoplanets",

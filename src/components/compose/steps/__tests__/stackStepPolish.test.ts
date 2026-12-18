@@ -36,6 +36,7 @@ import { cancelProgress } from "../../../../services/progress";
 import { getOutputDir } from "../../../../infrastructure/tauri";
 import { releaseStackProgress } from "../../../../utils/stackProgressLock";
 import { INITIAL_STATE } from "../../../../utils/wizard";
+import { companionPlanesLine } from "../../../../utils/stackingOutputs";
 import StackStep from "../StackStep";
 
 type StepProps = { state: WizardState; dispatch: () => void; onStacked: () => void };
@@ -162,5 +163,31 @@ describe("compose Stack step last result", () => {
     const tree = view();
     expect(String(stackResult(tree)?.props.className)).toContain("opacity-60");
     expect(textOf(stackResult(tree))).toContain("Settings changed since this stack.");
+  });
+
+  it("names the ERR and WHT planes written with the stack, in the words of the Stack and Drizzle cards", async () => {
+    const planes: NonNullable<StackResult["companion_planes"]> = {
+      error_extension: "ERR",
+      weight_extension: "WHT",
+      weight_kind: "ivar",
+      dq_frames: 7,
+      error_frames: 7,
+      weight_frames: 0,
+      excluded_pixels: 12,
+    };
+    vi.mocked(stackFrames).mockResolvedValue({ ...STACKED, companion_planes: planes });
+    const view = stepView();
+    (buttonsNamed(view(), "Stack")[0]?.props.onClick as () => void)();
+    await vi.waitFor(() => expect(stackResult(view())).toBeDefined());
+    const line = findElement(view(), (el) => el.props["data-companion-planes"] !== undefined);
+    expect(textOf(line)).toBe(companionPlanesLine(planes));
+  });
+
+  it("adds no plane line to a stack that reports none", async () => {
+    vi.mocked(stackFrames).mockResolvedValue(STACKED);
+    const view = stepView();
+    (buttonsNamed(view(), "Stack")[0]?.props.onClick as () => void)();
+    await vi.waitFor(() => expect(stackResult(view())).toBeDefined());
+    expect(findElement(view(), (el) => el.props["data-companion-planes"] !== undefined)).toBeUndefined();
   });
 });

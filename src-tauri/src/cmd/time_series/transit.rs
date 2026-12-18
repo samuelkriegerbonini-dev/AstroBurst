@@ -44,9 +44,12 @@ mod tests {
     use super::*;
     use crate::core::analysis::transit_fit::{ParameterInput, TransitKind};
 
-    const RESULT_KEYS: [&str; 32] = [
+    const RESULT_KEYS: [&str; 37] = [
         "baseline",
         "baseline_flux",
+        "beta_error_factor",
+        "bic",
+        "bic_basis",
         "chi2",
         "converged",
         "correlation",
@@ -55,6 +58,7 @@ mod tests {
         "curve_time",
         "depth",
         "depth_err",
+        "depth_err_beta",
         "derived",
         "dof",
         "elapsed_ms",
@@ -75,6 +79,7 @@ mod tests {
         "rms_ppm",
         "time",
         "time_averaging",
+        "trends",
         "warnings",
         "weighted",
     ];
@@ -208,6 +213,73 @@ mod tests {
         let transit: TransitFitRequest = serde_json::from_value(sent).unwrap();
         assert_eq!(transit.kind, TransitKind::Transit);
         assert_eq!(transit.flux_ratio, None);
+    }
+
+    #[test]
+    fn a_request_with_trend_terms_returns_their_coefficients_and_both_errors() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/transit/fit_series_trend.json");
+        let fixture: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let series = &fixture["airmass_series"];
+        let oracle = &series["fits"]["term_on"];
+        let parameter = |name: &str, free: bool| json!({ "value": oracle["start"][name], "free": free });
+        let sent = json!({
+            "kind": "transit",
+            "time": series["time"],
+            "flux": series["flux"],
+            "err": series["err"],
+            "period": fixture["period"],
+            "t0": parameter("t0", true),
+            "rp": parameter("rp", true),
+            "a_rs": parameter("a_rs", true),
+            "b": parameter("b", true),
+            "u1": parameter("u1", false),
+            "u2": parameter("u2", false),
+            "flux_ratio": null,
+            "baseline_order": 1,
+            "scale_errors": false,
+            "trends": [{ "name": "airmass", "values": series["regressors"]["airmass"] }]
+        });
+        let request: TransitFitRequest = serde_json::from_value(sent).unwrap();
+        assert_eq!(request.trends.len(), 1);
+        let result = transit_fit_json(&request, true).unwrap();
+        let mut keys: Vec<&str> = result.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, RESULT_KEYS);
+        let trends = result["trends"].as_array().unwrap();
+        assert_eq!(trends.len(), 1);
+        let mut trend_keys: Vec<&str> = trends[0].as_object().unwrap().keys().map(String::as_str).collect();
+        trend_keys.sort_unstable();
+        assert_eq!(trend_keys, ["coefficient", "err", "err_beta", "mean", "name"]);
+        assert_eq!(trends[0]["name"], "airmass");
+        let coefficient = trends[0]["coefficient"].as_f64().unwrap();
+        let want = oracle["trends"]["airmass"]["coefficient"].as_f64().unwrap();
+        let want_err = oracle["trends"]["airmass"]["err"].as_f64().unwrap();
+        assert!((coefficient - want).abs() < 1e-3 * want_err, "coefficient {coefficient} against {want} +- {want_err}");
+        assert_eq!(trends[0]["err_beta"], trends[0]["err"]);
+        assert_eq!(result["beta_error_factor"], 1.0);
+        assert_eq!(result["depth_err_beta"], result["depth_err"]);
+        assert!(result["bic"].is_f64(), "{}", result["bic"]);
+        assert_eq!(result["bic_basis"], "chi2 + k ln(n) with the errors as given, k = 7 fitted parameters and n = 240 points");
+        assert_eq!(result["free_names"], json!(["t0", "rp", "a_rs", "b", "c0", "c1", "trend_airmass"]));
+        assert_eq!(list_len(&result, "baseline_flux"), 240);
+
+        let bare = transit_fit_json(&request, false).unwrap();
+        assert_eq!(bare["trends"], result["trends"]);
+        assert_eq!(bare["baseline_flux"], json!([]));
+        let plain = transit_fit_json(&weighted_request(), true).unwrap();
+        assert_eq!(plain["trends"], json!([]));
+        assert_eq!(plain["parameters"][1]["err_beta"], plain["parameters"][1]["err"]);
+    }
+
+    #[tokio::test]
+    async fn the_command_refuses_a_trend_term_it_can_not_fit_with_its_name() {
+        let mut request = weighted_request();
+        request.trends = vec![crate::core::analysis::transit_fit::TrendTerm { name: "airmass".to_string(), values: vec![1.2; 240] }];
+        let refusal = light_curve_transit_fit_cmd(request, None).await.unwrap_err();
+        assert!(
+            refusal.contains("trend term airmass has the same value at every point, so it can not be told from the baseline level: drop the term"),
+            "{refusal}"
+        );
     }
 
     #[test]

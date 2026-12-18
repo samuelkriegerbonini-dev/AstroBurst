@@ -18,7 +18,10 @@ vi.mock("../../context/PreviewContext", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../context/PreviewContext")>();
   return {
     ...actual,
-    useFileContext: () => (viewerContext.current ? { file: viewerContext.current.file } : actual.useFileContext()),
+    useFileContext: () => {
+      if (viewerContext.current) return { file: viewerContext.current.file };
+      return hooks.run.active ? { file: null } : actual.useFileContext();
+    },
     useRenderContext: () => {
       if (viewerContext.current) return { processed: viewerContext.current.processed, chain: EMPTY_CHAIN };
       return hooks.run.active ? { processed: null, chain: EMPTY_CHAIN } : actual.useRenderContext();

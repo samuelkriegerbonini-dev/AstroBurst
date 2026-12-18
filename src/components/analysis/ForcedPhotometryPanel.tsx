@@ -14,7 +14,7 @@ import {
   type ForcedPhotometryRequest,
   type ForcedPhotometryResult,
 } from "../../shared/types/forcedPhotometry";
-import { bandOfPath, forcedRequest, isStale } from "../../utils/forcedPhotometryRequest";
+import { bandOfPath, bandsRewritten, forcedBandsKey, forcedRequest, isStale } from "../../utils/forcedPhotometryRequest";
 import { FORCED_LAYER_ID, forcedApertureLayer } from "../../utils/forcedOverlay";
 import { overlayStore } from "../../utils/overlayStore";
 import { measurementLog } from "../../utils/measurementLog";
@@ -41,6 +41,13 @@ export function ForcedPhotometryPanelInner({ filePath }: ForcedPhotometryPanelPr
       })),
     [doneFiles],
   );
+  const bandsKey = useMemo(() => forcedBandsKey(state.fields.bands, files), [state.fields.bands, files]);
+  const fieldsStale = isStale(state.resultKey, plan);
+  const staleNote = fieldsStale
+    ? "The fields changed after this run: the results below belong to the earlier request."
+    : bandsRewritten(state.resultBandsKey, bandsKey)
+      ? "A band image was reloaded after this run: the results below were measured on its earlier pixels."
+      : null;
   const progress = useProgress(FORCED_PHOTOMETRY_PROGRESS_EVENT);
   const blockedId = useId();
   const blocker = plan.blockers.length > 0 ? plan.blockers[0] : null;
@@ -76,7 +83,7 @@ export function ForcedPhotometryPanelInner({ filePath }: ForcedPhotometryPanelPr
           disabled={plan.request === null}
           small
           describedBy={blocker !== null ? blockedId : undefined}
-          onClick={() => void forcedPhotometryStore.run()}
+          onClick={() => void forcedPhotometryStore.run(bandsKey)}
         />
         {blocker !== null && (
           <div id={blockedId} data-run-blocked className="text-[9px] text-zinc-500">
@@ -120,9 +127,9 @@ export function ForcedPhotometryPanelInner({ filePath }: ForcedPhotometryPanelPr
                 </button>
               )}
             </div>
-            {isStale(state.resultKey, plan) && (
+            {staleNote !== null && (
               <div data-forced-stale className="text-[10px] text-amber-300/90">
-                The fields changed after this run: the results below belong to the earlier request.
+                {staleNote}
               </div>
             )}
             <WarningList warnings={result.warnings} />

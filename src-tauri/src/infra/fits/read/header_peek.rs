@@ -1243,7 +1243,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "reads the nrca1 cal file named by ASTROBURST_MAST_PEEK_SAMPLE"]
     fn jwst_nrca1_cal_peek_matches_the_full_file_header_wcs_within_the_sip_bound() {
         let Some(path) = std::env::var_os("ASTROBURST_MAST_PEEK_SAMPLE") else {
             eprintln!(

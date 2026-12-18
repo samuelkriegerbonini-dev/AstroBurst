@@ -2,7 +2,7 @@ use ndarray::Array2;
 use serde::{Deserialize, Serialize};
 
 use crate::types::compose::AlignMethod;
-use crate::types::constants::{KERNEL_GAUSSIAN, KERNEL_LANCZOS, KERNEL_LANCZOS3, KERNEL_SQUARE};
+use crate::types::constants::{DEFAULT_DRIZZLE_PIXFRAC, DEFAULT_DRIZZLE_SCALE, KERNEL_GAUSSIAN, KERNEL_LANCZOS, KERNEL_LANCZOS3, KERNEL_SQUARE};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -295,9 +295,24 @@ pub enum WeightKind {
     FrameWeightsInverseVariance,
     Overlap,
     OverlapInverseVariance,
+    Relative,
+    FrameWeightsRelative,
+    OverlapRelative,
 }
 
 impl WeightKind {
+    pub const ALL: [WeightKind; 9] = [
+        WeightKind::FrameCount,
+        WeightKind::FrameWeights,
+        WeightKind::InverseVariance,
+        WeightKind::FrameWeightsInverseVariance,
+        WeightKind::Overlap,
+        WeightKind::OverlapInverseVariance,
+        WeightKind::Relative,
+        WeightKind::FrameWeightsRelative,
+        WeightKind::OverlapRelative,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             WeightKind::FrameCount => "frames",
@@ -306,7 +321,15 @@ impl WeightKind {
             WeightKind::FrameWeightsInverseVariance => "weights_ivar",
             WeightKind::Overlap => "overlap",
             WeightKind::OverlapInverseVariance => "overlap_ivar",
+            WeightKind::Relative => "relative",
+            WeightKind::FrameWeightsRelative => "weights_relative",
+            WeightKind::OverlapRelative => "overlap_relative",
         }
+    }
+
+    pub fn from_name(name: &str) -> Option<WeightKind> {
+        let name = name.trim();
+        Self::ALL.into_iter().find(|kind| kind.name().eq_ignore_ascii_case(name))
     }
 
     pub fn is_inverse_variance(self) -> bool {
@@ -398,8 +421,8 @@ pub struct DrizzleConfig {
 impl Default for DrizzleConfig {
     fn default() -> Self {
         Self {
-            scale: 2.0,
-            pixfrac: 0.7,
+            scale: DEFAULT_DRIZZLE_SCALE,
+            pixfrac: DEFAULT_DRIZZLE_PIXFRAC,
             kernel: DrizzleKernel::Square,
             sigma_low: 3.0,
             sigma_high: 3.0,

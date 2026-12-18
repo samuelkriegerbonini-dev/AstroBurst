@@ -39,6 +39,7 @@ type Element = ReactElement<Props>;
 const INTRO =
   "Measure the same sky positions in several band images with one aperture. Each band is measured on its own pixels through its own WCS; positions are not recentred.";
 const STALE = "The fields changed after this run: the results below belong to the earlier request.";
+const BANDS_STALE = "A band image was reloaded after this run: the results below were measured on its earlier pixels.";
 const OVERLAY_HINT = "Select one of the band images in Files to see its apertures on the image.";
 const SELECT_HINT = "Select a row to see the SED of that source.";
 const LEGACY_RADIUS_PX = 7.633587786259541;
@@ -230,6 +231,24 @@ describe("ForcedPhotometryPanel", () => {
     const stale = withData(shown, "data-forced-stale");
     expect(stale).toBeDefined();
     expect(textOf(stale!.props.children)).toBe(STALE);
+    expect(textOf(withData(shown, "data-forced-summary")?.props.children)).toBe("2 positions x 2 bands in 0.4 s, limits at 3 sigma");
+  });
+
+  it("marks a result as stale when a band image is reloaded under the same path after the run, and not for another file", async () => {
+    filesState.current = [file("brick-g.fits"), file("brick-r.fits"), file("brick-i.fits")];
+    ready();
+    forcedPhotometryStore.removeBand("C:/d/brick-i.fits");
+    backend.run.mockResolvedValue(RESULT);
+    (ofType(show(), RunButton)!.props.onClick as () => void)();
+    await tick();
+    expect(withData(show(), "data-forced-stale")).toBeUndefined();
+    filesState.current = [file("brick-g.fits"), file("brick-r.fits"), { ...file("brick-i.fits"), reloads: 1 }];
+    expect(withData(show(), "data-forced-stale")).toBeUndefined();
+    filesState.current = [file("brick-g.fits"), { ...file("brick-r.fits"), reloads: 1 }, file("brick-i.fits")];
+    const shown = show();
+    const stale = withData(shown, "data-forced-stale");
+    expect(stale).toBeDefined();
+    expect(textOf(stale!.props.children)).toBe(BANDS_STALE);
     expect(textOf(withData(shown, "data-forced-summary")?.props.children)).toBe("2 positions x 2 bands in 0.4 s, limits at 3 sigma");
   });
 

@@ -1,0 +1,92 @@
+name: Bug report
+description: Something in AstroBurst does not work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. Security problems go by e-mail, not here: see SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: AstroBurst version
+      description: Shown next to the AstroBurst name in the footer of the window.
+      placeholder: "0.9.8"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS
+        - Linux (AppImage)
+        - Linux (deb or rpm)
+        - Linux (tarball)
+        - Linux (Flatpak)
+        - Built from source
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: Operating system version
+      placeholder: "Windows 11 24H2, macOS 15.2, Ubuntu 24.04"
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU
+      description: Model and driver version, if you know them. Write "none" or "unknown" otherwise.
+      placeholder: "NVIDIA RTX 3060, driver 566.36"
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What you did, one step per line, starting from opening the app. Name the file type (FITS, ASDF, ZIP), the instrument and the size when it matters, and say where the file comes from if it is public.
+      placeholder: |
+        1. Open a JWST NIRCam _i2d.fits mosaic
+        2. Open the tool or panel
+        3. Click the button that fails
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: The message shown, the wrong value or what you saw. A screenshot helps.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: For a scientific value, the reference you compared with (astropy, photutils, DS9, a paper) and its value.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: |
+        If the previous session ended with an internal error, the app says so at the next start: click Copy diagnostics in that notice and paste the text here. If the window showed "Something went wrong", click Copy error details and paste that text.
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        The lines of the application log around the problem. The log is astroburst.log, with the two previous sessions in astroburst.1.log and astroburst.2.log, in:
+        Windows: %LOCALAPPDATA%\com.astroburst.desktop\logs
+        macOS: ~/Library/Logs/com.astroburst.desktop
+        Linux: ~/.local/share/com.astroburst.desktop/logs
+        A second window of the app writes astroburst.second-instance.log. Remove file paths you do not want to share.
+      render: text
+    validations:
+      required: false

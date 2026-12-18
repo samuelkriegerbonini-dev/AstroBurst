@@ -14,18 +14,40 @@ pub const W_NO_ERROR_PLANE_MIXED: &str = "No ERR plane was produced: frame(s) {l
 pub const W_NO_ERROR_PLANE_COMBINE: &str = "No ERR plane was produced: errors are propagated through the mean combine only, and the combine is {combine}.";
 pub const W_WEIGHT_PLANES_UNUSED_MIXED: &str = "The weight planes of frame(s) {with} were not used as weights: frame(s) {without} of {total} have none, so every frame keeps the weight it would have without them.";
 pub const W_WEIGHT_PLANES_UNUSED_COMBINE: &str = "The weight planes of the frames were not used as weights: only the mean combine uses weights, and the combine is {combine}.";
+pub const W_WEIGHT_PLANES_UNUSED_KINDS: &str = "The weight planes of the frames were not used as weights: frame(s) {ivar} of {total} carry an inverse variance and frame(s) {relative} a relative weight, which cannot be compared, so every frame keeps the weight it would have without them.";
 
 #[derive(Debug, Clone, Default)]
 pub struct FramePlanes {
     pub excluded: Option<Array2<u8>>,
     pub sigma: Option<Array2<f32>>,
     pub sigma_is_weight: bool,
+    pub weight: Option<Array2<f32>>,
+    pub weight_is_inverse_variance: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeightSource {
+    InverseVariance,
+    Relative,
 }
 
 impl FramePlanes {
     pub fn is_empty(&self) -> bool {
-        self.excluded.is_none() && self.sigma.is_none()
+        self.excluded.is_none() && self.sigma.is_none() && self.weight.is_none()
     }
+
+    pub fn weight_source(&self) -> Option<WeightSource> {
+        match (&self.weight, &self.sigma) {
+            (Some(_), _) if self.weight_is_inverse_variance => Some(WeightSource::InverseVariance),
+            (Some(_), _) => Some(WeightSource::Relative),
+            (None, Some(_)) if self.sigma_is_weight => Some(WeightSource::InverseVariance),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn holds_no_data(weight: f32) -> bool {
+    !(weight.is_finite() && weight > 0.0)
 }
 
 pub(crate) fn planes_in_use(planes: &[FramePlanes]) -> bool {
@@ -45,10 +67,14 @@ pub(crate) fn check_planes(images: &[Array2<f32>], planes: &[FramePlanes]) -> Re
     }
     for (i, (image, frame)) in images.iter().zip(planes).enumerate() {
         let dims = image.dim();
-        let other = [frame.excluded.as_ref().map(|plane| plane.dim()), frame.sigma.as_ref().map(|plane| plane.dim())]
-            .into_iter()
-            .flatten()
-            .find(|plane| *plane != dims);
+        let other = [
+            frame.excluded.as_ref().map(|plane| plane.dim()),
+            frame.sigma.as_ref().map(|plane| plane.dim()),
+            frame.weight.as_ref().map(|plane| plane.dim()),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|plane| *plane != dims);
         if let Some((rows, cols)) = other {
             bail!(
                 "A companion plane of frame {} is {}x{} while the frame is {}x{}",
@@ -68,14 +94,15 @@ pub(crate) fn without_excluded<'a>(image: &'a Array2<f32>, planes: Option<&Frame
         return (Cow::Borrowed(image), 0);
     };
     let weightless = planes.sigma.as_ref().filter(|_| planes.sigma_is_weight);
-    if planes.excluded.is_none() && weightless.is_none() {
+    if planes.excluded.is_none() && weightless.is_none() && planes.weight.is_none() {
         return (Cow::Borrowed(image), 0);
     }
     let mut blanked = image.clone();
     let mut count = 0u64;
     for ((y, x), value) in blanked.indexed_iter_mut() {
         let flagged = planes.excluded.as_ref().is_some_and(|excluded| excluded[[y, x]] != 0)
-            || weightless.is_some_and(|sigma| !sigma[[y, x]].is_finite());
+            || weightless.is_some_and(|sigma| !sigma[[y, x]].is_finite())
+            || planes.weight.as_ref().is_some_and(|weight| holds_no_data(weight[[y, x]]));
         if flagged {
             count += u64::from(value.is_finite());
             *value = f32::NAN;
@@ -154,9 +181,36 @@ pub(crate) fn typical_inverse_variance(sigma: &[f32], sigma_scale: f64) -> f64 {
     median_f32_mut(&mut weights) as f64
 }
 
+pub(crate) fn typical_weight(weight: &[f32], sigma_scale: f64) -> f64 {
+    let stride = (weight.len() / FRAME_STATS_MAX_SAMPLES).max(1);
+    let mut weights: Vec<f32> = weight
+        .iter()
+        .step_by(stride)
+        .map(|&w| (w as f64 / (sigma_scale * sigma_scale)) as f32)
+        .filter(|&w| !holds_no_data(w))
+        .collect();
+    if weights.is_empty() {
+        return 1.0;
+    }
+    median_f32_mut(&mut weights) as f64
+}
+
+pub(crate) fn plane_weight(weight: f32, sigma_scale: f64, factor: f64, unit: f64) -> f64 {
+    if holds_no_data(weight) {
+        return 0.0;
+    }
+    let scaled = factor * weight as f64 / (sigma_scale * sigma_scale * unit);
+    if scaled.is_finite() && scaled > 0.0 {
+        scaled
+    } else {
+        0.0
+    }
+}
+
 pub(crate) struct PlanePlan {
     pub propagate: bool,
     pub weighted: bool,
+    pub relative: bool,
     pub dq_frames: usize,
     pub error_frames: usize,
     pub weight_frames: usize,
@@ -172,7 +226,9 @@ pub(crate) fn plan_planes(planes: &[FramePlanes], members: &[usize], total: usiz
         members.iter().copied().filter(|&i| planes.get(i).is_some_and(wanted)).collect()
     };
     let with_sigma = of(&|frame| frame.sigma.is_some());
-    let with_weight = of(&|frame| frame.sigma.is_some() && frame.sigma_is_weight);
+    let with_weight = of(&|frame| frame.weight_source().is_some());
+    let with_inverse_variance = of(&|frame| frame.weight_source() == Some(WeightSource::InverseVariance));
+    let with_relative = of(&|frame| frame.weight_source() == Some(WeightSource::Relative));
     let with_dq = of(&|frame| frame.excluded.is_some());
     let lacking = |having: &[usize]| -> Vec<usize> { members.iter().copied().filter(|i| !having.contains(i)).collect() };
     let mut warnings = Vec::new();
@@ -198,7 +254,16 @@ pub(crate) fn plan_planes(planes: &[FramePlanes], members: &[usize], total: usiz
                 .replace("{total}", &total.to_string()),
         );
     }
-    if every_frame_has_weight {
+    let one_kind = with_inverse_variance.is_empty() || with_relative.is_empty();
+    if every_frame_has_weight && !one_kind {
+        warnings.push(
+            W_WEIGHT_PLANES_UNUSED_KINDS
+                .replace("{ivar}", &frame_list(&with_inverse_variance))
+                .replace("{relative}", &frame_list(&with_relative))
+                .replace("{total}", &total.to_string()),
+        );
+    }
+    if every_frame_has_weight && one_kind {
         if let Some(combine) = other_combine {
             warnings.push(W_WEIGHT_PLANES_UNUSED_COMBINE.replace("{combine}", combine));
         }
@@ -206,9 +271,11 @@ pub(crate) fn plan_planes(planes: &[FramePlanes], members: &[usize], total: usiz
     for message in &warnings {
         log::warn!("{}", message);
     }
+    let weighted = every_frame_has_weight && one_kind && other_combine.is_none();
     PlanePlan {
         propagate: every_frame_has_sigma && !with_sigma.is_empty() && other_combine.is_none(),
-        weighted: every_frame_has_weight && other_combine.is_none(),
+        weighted,
+        relative: weighted && !with_relative.is_empty(),
         dq_frames: with_dq.len(),
         error_frames: with_sigma.len(),
         weight_frames: with_weight.len(),

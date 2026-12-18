@@ -34,6 +34,7 @@ import { INITIAL_STATE, type WizardState } from "../../../utils/wizard";
 import { mosaicOutputPaths, recordMosaic, sessionMosaics, type SessionMosaic } from "../../../utils/mosaicStore";
 import { CHOOSE_CANVAS, NEW_CANVAS } from "../../../utils/mosaicView";
 import MosaicPanel from "../MosaicPanel";
+import StaleResultNote from "../../analysis/StaleResultNote";
 
 type AnyProps = Record<string, unknown> & { children?: ReactNode };
 type PanelProps = Parameters<typeof MosaicPanel>[0];
@@ -230,6 +231,71 @@ describe("MosaicPanel estimate before Run", () => {
     expect(mosaicOutputPaths()).toEqual(expect.arrayContaining(reply.written));
     expect(sessionMosaics()[0]).toMatchObject({ fitsPath: reply.fits_path, label: "Ha", panels: 3, planes: 1 });
     expect(textOf(view())).toContain("Finished in 1m 23s");
+  });
+
+  it("dims the estimate and the last mosaic once the panels change, and says why", async () => {
+    const props: PanelProps = { files: HA };
+    const view = await estimated(props);
+    await ran(view, runReply(HA.map((f) => f.path)));
+    const staleIn = (id: string) => nodes(byTestId(view(), id)).some((el) => el.type === StaleResultNote);
+    expect(staleIn("mosaic-estimate")).toBe(false);
+    expect(staleIn("mosaic-result")).toBe(false);
+    (checkbox(view(), "m42_p3_Ha.fits")?.props.onChange as () => void)();
+    expect(staleIn("mosaic-estimate")).toBe(true);
+    expect(staleIn("mosaic-result")).toBe(true);
+    expect(String(byTestId(view(), "mosaic-result")?.props.className)).toContain("opacity-60");
+    (checkbox(view(), "m42_p3_Ha.fits")?.props.onChange as () => void)();
+    expect(staleIn("mosaic-estimate")).toBe(false);
+    expect(staleIn("mosaic-result")).toBe(false);
+  });
+
+  it("dims the estimate card as it dims the last mosaic when the seam feather changes", async () => {
+    const props: PanelProps = { files: HA };
+    const view = await estimated(props);
+    await ran(view, runReply(HA.map((f) => f.path)));
+    const dimmed = (id: string) => String(byTestId(view(), id)?.props.className).includes("opacity-60");
+    const feather = (px: number) => (nodes(view()).find((el) => el.props.label === "Seam feather")?.props.onChange as (v: number) => void)(px);
+    expect(dimmed("mosaic-estimate")).toBe(false);
+    expect(dimmed("mosaic-result")).toBe(false);
+    feather(96);
+    expect(dimmed("mosaic-estimate")).toBe(true);
+    expect(dimmed("mosaic-result")).toBe(true);
+    feather(64);
+    expect(dimmed("mosaic-estimate")).toBe(false);
+    expect(dimmed("mosaic-result")).toBe(false);
+  });
+
+  it("lists a file loaded after a quick pick unchecked and keeps the estimate current", async () => {
+    const late = panelFile("nirspec_f170lp_s3d.fits", "F170LP");
+    const props: PanelProps = { files: [...HA, ...OIII] };
+    const view = () => hooks.render(panel, props) as ReactNode;
+    press(nodes(view()).find((el) => el.type === "button" && textOf(el.props.children) === "Only Ha"));
+    await estimated(props);
+    props.files = [...HA, ...OIII, late];
+    expect(checkbox(view(), late.name)?.props.checked).toBe(false);
+    expect(runButton(view())?.props.label).toBe("Run mosaic (3 panels)");
+    expect(runButton(view())?.props.disabled).toBe(false);
+    expect(nodes(byTestId(view(), "mosaic-estimate")).some((el) => el.type === StaleResultNote)).toBe(false);
+  });
+
+  it("lists a file loaded after a panel was unticked by hand unchecked and keeps the other picks", () => {
+    const late = panelFile("nirspec_f170lp_s3d.fits", "F170LP");
+    const props: PanelProps = { files: HA };
+    const view = () => hooks.render(panel, props) as ReactNode;
+    (checkbox(view(), "m42_p3_Ha.fits")?.props.onChange as () => void)();
+    props.files = [...HA, late];
+    expect([...HA, late].map((f) => checkbox(view(), f.name)?.props.checked)).toEqual([true, true, false, false]);
+    expect(runButton(view())?.props.label).toBe("Run mosaic (2 panels)");
+  });
+
+  it("checks a file loaded before any panel was picked, as it checks every loaded panel", () => {
+    const late = panelFile("m42_p4_Ha.fits", "Ha");
+    const props: PanelProps = { files: HA };
+    const view = () => hooks.render(panel, props) as ReactNode;
+    expect(runButton(view())?.props.label).toBe("Run mosaic (3 panels)");
+    props.files = [...HA, late];
+    expect(checkbox(view(), late.name)?.props.checked).toBe(true);
+    expect(runButton(view())?.props.label).toBe("Run mosaic (4 panels)");
   });
 
   it("asks for a new estimate when the panels change, and names a refusal", async () => {

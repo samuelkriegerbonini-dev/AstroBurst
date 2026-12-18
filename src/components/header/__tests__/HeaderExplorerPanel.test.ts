@@ -76,3 +76,42 @@ describe("HeaderExplorerPanel shell", () => {
     expect(offenders).toEqual([]);
   });
 });
+
+describe("HeaderExplorerPanel read failure", () => {
+  type Failure = { message: string; attempt: number; retrying: boolean };
+  type AlertAction = { label: string; onClick: () => void; busy?: boolean };
+  const alertOf = (tree: ReactNode) => elements(tree).find((e) => typeof e.props.message === "string" && e.props.action !== undefined);
+  const failed = (failure: Failure, props: Record<string, unknown> = {}) => render({ headerData: null, isLoading: failure.retrying, failure, ...props } as Partial<PanelProps>);
+  const FAILURE: Failure = { message: "not a FITS file", attempt: 1, retrying: false };
+
+  it("says why the header could not be read in the app's error alert, as the FITS extensions panel does", () => {
+    const tree = failed(FAILURE);
+    const alert = alertOf(tree)!;
+    expect(alert.props.message).toBe("Failed to read header: not a FITS file");
+    expect(alert.props.compact).toBe(true);
+    expect((alert.props.action as AlertAction).label).toBe("Retry");
+    expect(elements(tree).filter((e) => typeof e.props.message === "string")).toHaveLength(1);
+    expect(elements(tree).some((e) => e.type === "p" && textOf(e) === "Failed to read header")).toBe(false);
+  });
+
+  it("reads the header again from Retry", () => {
+    const onLoadHeader = vi.fn();
+    const tree = failed({ ...FAILURE, message: "timed out" }, { onLoadHeader });
+    expect(alertOf(tree)!.props.message).toBe("Failed to read header: timed out");
+    (alertOf(tree)!.props.action as AlertAction).onClick();
+    expect(onLoadHeader).toHaveBeenLastCalledWith(FILE.path);
+    expect(onLoadHeader).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the alert with a busy Retry while the header is read again, instead of the reading spinner", () => {
+    const tree = failed({ ...FAILURE, retrying: true });
+    expect((alertOf(tree)!.props.action as AlertAction).busy).toBe(true);
+    expect(elements(tree).some((e) => textOf(e) === "Reading FITS header...")).toBe(false);
+  });
+
+  it("announces a repeated failure as a new alert", () => {
+    const first = alertOf(failed(FAILURE))!;
+    const again = alertOf(failed({ ...FAILURE, attempt: 2 }))!;
+    expect(again.key).not.toBe(first.key);
+  });
+});

@@ -386,6 +386,7 @@ export function RegionProfilesPanelInner({ filePath, measurePath, measureKey }: 
         )}
         {request.kind === "sb" && binWidth === null && <div className="text-[10px] text-amber-300">{BIN_WIDTH_HINT}</div>}
         <ErrorAlert compact message={error} />
+        <div data-profile-result className="space-y-2 transition-opacity" style={result && !logReady ? { opacity: 0.4 } : undefined}>
         {result && (
           <ProfilePlot
             key={result.kind}
@@ -496,6 +497,7 @@ export function RegionProfilesPanelInner({ filePath, measurePath, measureKey }: 
             <LineSkyReadout measurePath={measurePath} measureKey={measureKey} shape={selected.shape} />
           </div>
         )}
+        </div>
         {resultNotes.length > 0 && (
           <details className="text-[10px] text-zinc-600">
             <summary className="cursor-pointer">notes ({resultNotes.length})</summary>

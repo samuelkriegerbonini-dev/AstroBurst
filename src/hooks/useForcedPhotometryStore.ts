@@ -17,6 +17,7 @@ export interface ForcedState {
   error: string | null;
   result: ForcedPhotometryResult | null;
   resultKey: string | null;
+  resultBandsKey: string | null;
   selected: number | null;
 }
 
@@ -26,6 +27,7 @@ export const EMPTY_FORCED: ForcedState = Object.freeze({
   error: null,
   result: null,
   resultKey: null,
+  resultBandsKey: null,
   selected: null,
 });
 
@@ -96,7 +98,7 @@ export class ForcedPhotometryStore {
     this.setFields({ positionsText: positionsCsvText(positions) });
   }
 
-  async run(): Promise<void> {
+  async run(bandsKey: string | null = null): Promise<void> {
     if (this.value.running) return;
     const plan = forcedRequest(this.value.fields);
     const request = plan.request;
@@ -109,7 +111,7 @@ export class ForcedPhotometryStore {
     try {
       const result = await this.runRequest(request);
       if (seq !== this.seq) return;
-      this.emit({ ...this.value, result, resultKey: requestKey(request), selected: null, running: false });
+      this.emit({ ...this.value, result, resultKey: requestKey(request), resultBandsKey: bandsKey, selected: null, running: false });
     } catch (e: unknown) {
       if (seq !== this.seq) return;
       this.emit({ ...this.value, error: e instanceof Error ? e.message : String(e), running: false });

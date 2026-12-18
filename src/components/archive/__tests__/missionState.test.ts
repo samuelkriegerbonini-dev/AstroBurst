@@ -46,8 +46,15 @@ describe("missionEntries", () => {
     expect(listOnly?.reason).toBe("search, metadata and product lists; no preview images at MAST");
   });
 
-  it("disables Roman CGI, Roman Spectra, TESS and All missions with the reason and a status word", () => {
-    expect(byId.roman_cgi).toMatchObject({ placement: "more", enabled: false, status: "not in AstroBurst", reason: "coronagraphy is not processed by the app" });
+  it("opens Roman CGI in More with search, metadata and downloads and no preview images", () => {
+    expect(byId.roman_cgi).toMatchObject({ placement: "more", enabled: true, status: "open", reason: "search, metadata and downloads; no preview images at MAST" });
+    expect(resultsGate(missionById("roman_cgi"))).toBe("open");
+    expect(viewAvailability(missionById("roman_cgi"))).toMatchObject({ gallery: false, previews: false, products: true, productsReason: null });
+  });
+
+  it("disables a mission the app does not support, Roman Spectra, TESS and All missions with the reason and a status word", () => {
+    const unsupported = missionEntries(MISSIONS.map((m) => (m.id === "roman_cgi" ? { ...m, availability: "unsupported" as const, note: "not in this build" } : m))).find((e) => e.id === "roman_cgi");
+    expect(unsupported).toMatchObject({ placement: "more", enabled: false, status: "not in AstroBurst", reason: "not in this build" });
     for (const id of ["roman_spectra", "tess", "multi_mission"]) {
       expect(byId[id]).toMatchObject({ placement: "more", enabled: false, reason: "not deployed by MAST (HTTP 404, checked 2026-10-16)", status: "not served by MAST" });
     }
@@ -85,8 +92,8 @@ describe("tabMissions and moreMenu", () => {
 
   it("lists enabled More missions first, then the disabled ones", () => {
     const menu = moreMenu(entries);
-    expect(menu.enabled.map((e) => e.id)).toEqual(["iue", "classy", "ullyses"]);
-    expect(menu.disabled.map((e) => e.id)).toEqual(["roman_cgi", "roman_spectra", "tess", "multi_mission"]);
+    expect(menu.enabled.map((e) => e.id)).toEqual(["iue", "classy", "ullyses", "roman_cgi"]);
+    expect(menu.disabled.map((e) => e.id)).toEqual(["roman_spectra", "tess", "multi_mission"]);
   });
 });
 
@@ -115,9 +122,10 @@ describe("viewAvailability", () => {
 });
 
 describe("resultsGate", () => {
-  it("opens Roman like any open mission and leaves Roman CGI unavailable", () => {
+  it("opens Roman and Roman CGI like any open mission and leaves an unsupported mission unavailable", () => {
     expect(resultsGate(missionById("roman"))).toBe("open");
-    expect(resultsGate(missionById("roman_cgi"))).toBe("unavailable");
+    expect(resultsGate(missionById("roman_cgi"))).toBe("open");
+    expect(resultsGate({ ...missionById("roman_cgi"), availability: "unsupported" })).toBe("unavailable");
     expect(resultsGate({ ...missionById("hst"), availability: "token" })).toBe("locked");
   });
 
@@ -149,8 +157,11 @@ describe("moreMenuView", () => {
       ["iue", "search and metadata; no preview images at MAST", null],
       ["classy", "search and metadata; no preview images at MAST", null],
       ["ullyses", "search and metadata; no preview images at MAST", null],
+      ["roman_cgi", "search, metadata and downloads; no preview images at MAST", null],
     ]);
-    expect(view.disabled.map((e) => [e.id, e.check])).toEqual([["roman_cgi", null]]);
+    expect(byId(view).roman_cgi.note).toBe("products open as plain FITS images, without coronagraphic processing (checked 2026-12-18)");
+    for (const id of ["iue", "classy", "ullyses"]) expect(byId(view)[id].note).toBeNull();
+    expect(view.disabled).toEqual([]);
     expect(view.notServed.map((e) => [e.id, e.check])).toEqual([
       ["roman_spectra", "idle"],
       ["tess", "idle"],
@@ -183,7 +194,7 @@ describe("moreMenuView", () => {
   it("moves a mission MAST serves again to the offers", () => {
     const probed: MastMission[] = MISSIONS.map((m) => (m.id === "tess" ? { ...m, availability: "open", capabilities: { search: true, images: false, products: false } } : m));
     const view = moreMenuView(probed, { tess: { stage: "done", at, error: null } }, "jwst", now);
-    expect(view.enabled.map((e) => e.id)).toEqual(["iue", "classy", "ullyses", "tess"]);
+    expect(view.enabled.map((e) => e.id)).toEqual(["iue", "classy", "ullyses", "roman_cgi", "tess"]);
     expect(byId(view).tess.check).toBeNull();
   });
 });

@@ -27,6 +27,8 @@ import {
   splitSpectralThirds,
 } from "../../utils/channelMapping";
 import { FRAME_KIND_NAMES, isCalibrationKind, type FrameKind } from "../../utils/frameKind";
+import { DEFAULT_ROW_ORDER, rasterFlip, type RowOrder } from "../../utils/pixelMapping";
+import { useRasterFlip } from "../../hooks/useRasterFlip";
 
 export interface ChannelFile {
   id: string;
@@ -37,6 +39,7 @@ export interface ChannelFile {
   exptime?: number;
   previewUrl?: string;
   frameKind?: FrameKind;
+  rowOrder?: RowOrder;
 }
 
 export type ChannelSlot = "L" | "R" | "G" | "B";
@@ -220,6 +223,7 @@ function DropZoneSlot({
   const toggleRef = useRef<HTMLButtonElement>(null);
   const togglesFrames = multi && onToggle !== undefined;
   const rowIds = useMemo(() => new Set(frames.map((f) => f.id)), [frames]);
+  const thumbFlip = useRasterFlip(file ? rasterFlip(file.rowOrder ?? DEFAULT_ROW_ORDER) : undefined, file?.previewUrl);
 
   const pick = (picked: ChannelFile) => {
     if (togglesFrames && onToggle) {
@@ -291,7 +295,7 @@ function DropZoneSlot({
           {file ? (
             <div className="ab-channel-file-info">
               {!togglesFrames && file.previewUrl && (
-                <img src={file.previewUrl} alt="" className="ab-channel-thumb" />
+                <img src={file.previewUrl} alt="" className="ab-channel-thumb" style={{ transform: thumbFlip.transform }} onError={thumbFlip.onError} />
               )}
               <div className="ab-channel-file-detail">
                 {togglesFrames ? (

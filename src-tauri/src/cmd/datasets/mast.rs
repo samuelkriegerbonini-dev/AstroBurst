@@ -1034,7 +1034,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore]
+    #[ignore = "reads the nrca1 cal file named by ASTROBURST_MAST_PEEK_SAMPLE"]
     async fn jwst_nrca1_cal_s_region_projects_onto_its_own_edges_and_round_trips() {
         let Some(path) = std::env::var_os("ASTROBURST_MAST_PEEK_SAMPLE") else {
             eprintln!("SKIPPED: ASTROBURST_MAST_PEEK_SAMPLE unset, the nrca1 footprint oracle did not run");

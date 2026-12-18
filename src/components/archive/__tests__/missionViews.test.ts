@@ -90,16 +90,16 @@ describe("More menu", () => {
     expect(markup.indexOf('data-testid="mast-more"')).toBeGreaterThan(markup.lastIndexOf('data-testid="mast-mission-tab"'));
   });
 
-  it("lists IUE, CLASSY and ULLYSES enabled with a status, Roman CGI disabled, and folds the missions MAST does not serve into one line", () => {
+  it("lists IUE, CLASSY, ULLYSES and Roman CGI enabled with a status, Roman CGI with its note, and folds the missions MAST does not serve into one line", () => {
     const markup = html(MoreMenuList, { view: moreMenuView(MISSIONS, {}, "jwst", Date.now()), onPick: vi.fn(), onCheck: vi.fn() });
     expect(tag(markup, "mast-more-menu")).not.toBe("");
-    for (const id of ["iue", "classy", "ullyses"]) expect(attrTag(markup, `data-mission="${id}"`)).toContain('aria-disabled="false"');
-    expect(attrTag(markup, 'data-mission="roman_cgi"')).toContain('aria-disabled="true"');
+    for (const id of ["iue", "classy", "ullyses", "roman_cgi"]) expect(attrTag(markup, `data-mission="${id}"`)).toContain('aria-disabled="false"');
     for (const id of ["roman_spectra", "tess", "multi_mission"]) expect(attrTag(markup, `data-mission="${id}"`)).toBe("");
     expect(markup).toContain("search and metadata; no preview images at MAST");
-    expect(markup).toContain("coronagraphy is not processed by the app");
+    expect(markup).toContain("search, metadata and downloads; no preview images at MAST");
+    expect(markup).toContain("products open as plain FITS images, without coronagraphic processing (checked 2026-12-18)");
     expect(markup).toContain('data-status="open"');
-    expect(markup).toContain('data-status="not in AstroBurst"');
+    expect(markup).not.toContain('data-status="not in AstroBurst"');
     expect(tag(markup, "mast-more-not-served")).not.toBe("");
     expect(markup).toContain("Not served by MAST today (3)");
     expect(markup).toContain("Roman Spectra, TESS, All missions");

@@ -13,6 +13,8 @@ pub const FIELD_DATA_DIR_OVERRIDE: &str = "data_dir_override";
 pub const FIELD_MAST_QUOTA_GB: &str = "mast_quota_gb";
 pub const FIELD_FILTER_DATASETS: &str = "filter_datasets";
 pub const FIELD_VERSION: &str = "version";
+pub const FIELD_UPDATER_AUTO_CHECK: &str = "updater_auto_check";
+pub const FIELD_UPDATER_LAST_AUTO_CHECK: &str = "updater_last_auto_check";
 const API_KEY_SERVICE_MAX_LEN: usize = 32;
 const API_KEY_FILE_SUFFIX: &str = "_api_key.txt";
 
@@ -210,10 +212,18 @@ fn load_config_at(path: &Path) -> Result<AppConfig> {
 }
 
 fn refuse_managed_field(field: &str) -> Result<()> {
-    if field == FIELD_VERSION {
-        bail!("{} is managed by the app and cannot be set directly", FIELD_VERSION);
+    if field == FIELD_VERSION || field == FIELD_UPDATER_LAST_AUTO_CHECK {
+        bail!("{} is managed by the app and cannot be set directly", field);
     }
     Ok(())
+}
+
+fn validated_updater_auto_check(value: serde_json::Value) -> Result<serde_json::Value> {
+    if value.is_boolean() {
+        Ok(value)
+    } else {
+        bail!("{} must be true or false, got {}", FIELD_UPDATER_AUTO_CHECK, value)
+    }
 }
 
 fn validated_data_dir(value: serde_json::Value, reserved: &[&Path]) -> Result<serde_json::Value> {
@@ -321,6 +331,7 @@ fn validated_value(
         FIELD_DATA_DIR_OVERRIDE => validated_data_dir(value, reserved),
         FIELD_MAST_QUOTA_GB => validated_mast_quota(value),
         FIELD_FILTER_DATASETS => validated_filter_datasets(value),
+        FIELD_UPDATER_AUTO_CHECK => validated_updater_auto_check(value),
         _ => Ok(value),
     }
 }
@@ -431,6 +442,16 @@ pub fn update_config_field(
     write_config_field_at(&path, field, value)
 }
 
+fn record_automatic_update_check_at(path: &Path, unix_secs: u64) -> Result<AppConfig> {
+    write_config_field_at(path, FIELD_UPDATER_LAST_AUTO_CHECK, serde_json::Value::from(unix_secs))
+}
+
+pub fn record_automatic_update_check(unix_secs: u64) -> Result<AppConfig> {
+    let path = config_path()?;
+    let _guard = lock_config();
+    record_automatic_update_check_at(&path, unix_secs)
+}
+
 pub fn save_api_key(key: &str, service: &str) -> Result<()> {
     save_api_key_in(&config_dir()?, key, service)
 }
@@ -501,6 +522,7 @@ mod tests {
         FIELD_ASTROMETRY_API_URL,
     };
     use super::{load_config_report_at, validated_data_dir, FIELD_DATA_DIR_OVERRIDE};
+    use super::{record_automatic_update_check_at, FIELD_UPDATER_AUTO_CHECK, FIELD_UPDATER_LAST_AUTO_CHECK};
     use crate::types::config::{AppConfig, CONFIG_VERSION};
     use serde_json::json;
 
@@ -988,6 +1010,48 @@ mod tests {
         assert_eq!(loaded.version, CONFIG_VERSION);
         assert_eq!(loaded.plate_solve_timeout_secs, 300);
         assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_config_written_before_the_updater_fields_checks_for_updates_and_has_never_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_file(&dir);
+        std::fs::write(&path, "{\"version\": 1, \"plate_solve_timeout_secs\": 300}").unwrap();
+        let (loaded, warnings) = load_config_report_at(&path).unwrap();
+        assert!(loaded.updater_auto_check);
+        assert_eq!(loaded.updater_last_auto_check, None);
+        assert_eq!(loaded.plate_solve_timeout_secs, 300);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(loaded.version, CONFIG_VERSION);
+    }
+
+    #[test]
+    fn the_automatic_update_check_round_trips_and_refuses_a_value_that_is_not_a_boolean() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_file(&dir);
+        assert!(!update_config_field_at(&path, FIELD_UPDATER_AUTO_CHECK, json!(false)).unwrap().updater_auto_check);
+        assert_eq!(stored_json(&path)["updater_auto_check"], json!(false));
+        for refused in [json!("no"), json!(0), serde_json::Value::Null, json!([true])] {
+            let err = update_config_field_at(&path, FIELD_UPDATER_AUTO_CHECK, refused.clone()).unwrap_err().to_string();
+            assert!(err.contains(FIELD_UPDATER_AUTO_CHECK), "{refused}: {err}");
+            assert_eq!(stored_json(&path)["updater_auto_check"], json!(false), "{refused} replaced the setting");
+        }
+        assert!(update_config_field_at(&path, FIELD_UPDATER_AUTO_CHECK, json!(true)).unwrap().updater_auto_check);
+    }
+
+    #[test]
+    fn the_time_of_the_last_automatic_update_check_is_written_by_the_app_and_not_by_the_interface() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_file(&dir);
+        let err = update_config_field_at(&path, FIELD_UPDATER_LAST_AUTO_CHECK, json!(5)).unwrap_err().to_string();
+        assert!(err.contains(FIELD_UPDATER_LAST_AUTO_CHECK), "{err}");
+        assert!(!path.exists(), "the refused field touched the config file");
+        update_config_field_at(&path, "plate_solve_timeout_secs", json!(250)).unwrap();
+        let recorded = record_automatic_update_check_at(&path, 1_766_052_000).unwrap();
+        assert_eq!(recorded.updater_last_auto_check, Some(1_766_052_000));
+        assert_eq!(recorded.plate_solve_timeout_secs, 250);
+        assert_eq!(load_config_at(&path).unwrap().updater_last_auto_check, Some(1_766_052_000));
+        assert_eq!(stored_json(&path)["version"], json!(CONFIG_VERSION));
     }
 
     #[test]

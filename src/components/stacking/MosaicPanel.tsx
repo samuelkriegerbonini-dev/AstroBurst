@@ -53,6 +53,7 @@ import {
   type MosaicSettings,
 } from "../../utils/mosaicView";
 import { openInFiles } from "./resultHandoff";
+import StaleResultNote from "../analysis/StaleResultNote";
 import type { RunTarget } from "./StackingTab";
 
 export interface MosaicPanelProps {
@@ -93,9 +94,12 @@ function messageOf(error: unknown): string {
 export default function MosaicPanel({ files = NO_FILES, runTarget = null, onResult, composeHasProgress = false, onComposeMosaics }: MosaicPanelProps) {
   const mosaics = useSessionMosaics();
   const candidates = useMemo(() => sortByFrameKind(files).lights, [files]);
-  const [ticks, setTicks] = useState<Readonly<Record<string, boolean>>>({});
+  const [ticks, setTicks] = useState<Readonly<Record<string, boolean>> | null>(null);
   const paths = useMemo(
-    () => candidates.filter((file) => ticks[file.path] ?? !mosaics.some((mosaic) => samePath(mosaic.fitsPath, file.path))).map((file) => file.path),
+    () =>
+      candidates
+        .filter((file) => (ticks === null ? !mosaics.some((mosaic) => samePath(mosaic.fitsPath, file.path)) : ticks[file.path] === true))
+        .map((file) => file.path),
     [candidates, ticks, mosaics],
   );
   const pathsKey = JSON.stringify(paths);
@@ -104,6 +108,7 @@ export default function MosaicPanel({ files = NO_FILES, runTarget = null, onResu
   const [busy, setBusy] = useState<MosaicBusy>(null);
   const [estimated, setEstimated] = useState<MosaicEstimateRecord | null>(null);
   const [result, setResult] = useState<MosaicResult | null>(null);
+  const [resultKey, setResultKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cancelled, setCancelled] = useState<MosaicBusy>(null);
   const progress = useProgress(MOSAIC_PROGRESS_EVENT);
@@ -122,7 +127,8 @@ export default function MosaicPanel({ files = NO_FILES, runTarget = null, onResu
   const update = (change: Partial<MosaicSettings>) => setSettings((prev) => ({ ...prev, ...change }));
   const pickAll = (picked: boolean) => setTicks(Object.fromEntries(candidates.map((file) => [file.path, picked])));
   const pickOnly = (only: readonly string[]) => setTicks(Object.fromEntries(candidates.map((file) => [file.path, only.includes(file.path)])));
-  const togglePanel = (path: string, picked: boolean) => setTicks((prev) => ({ ...prev, [path]: !picked }));
+  const togglePanel = (path: string, picked: boolean) =>
+    setTicks((prev) => ({ ...Object.fromEntries(candidates.map((file) => [file.path, paths.includes(file.path)])), ...prev, [path]: !picked }));
   const chooseReference = (component: number, tile: number) =>
     setReferenceChoice({ key: pathsKey, references: withReference(live.references, component, tile) });
 
@@ -178,7 +184,7 @@ export default function MosaicPanel({ files = NO_FILES, runTarget = null, onResu
   const handleRun = async () => {
     if (runReason !== null || busy !== null || !estimated) return;
     const target = runTarget;
-    const { paths: panels, request } = estimated;
+    const { paths: panels, request, key: runKey } = estimated;
     const name = mosaicOutputName(panels[0], panels.length, new Date());
     const label = mosaicChannelOf(panels, files);
     setResult(null);
@@ -186,6 +192,7 @@ export default function MosaicPanel({ files = NO_FILES, runTarget = null, onResu
     try {
       const res = await runMosaic([...panels], undefined, name, request);
       setResult(res);
+      setResultKey(runKey);
       recordMosaic({ fitsPath: res.fits_path, written: res.written, name, label, planes: res.planes, dimensions: toDims(res.dimensions), panels: panels.length });
       onResult?.(res, target);
     } catch (e) {
@@ -315,7 +322,8 @@ export default function MosaicPanel({ files = NO_FILES, runTarget = null, onResu
       </div>
 
       {estimated && shown && (
-        <div data-testid="mosaic-estimate" className="flex flex-col gap-2 rounded border border-zinc-800/60 p-2">
+        <div data-testid="mosaic-estimate" className={`flex flex-col gap-2 rounded border border-zinc-800/60 p-2 transition-opacity ${estimated.key !== key ? "opacity-60" : ""}`}>
+          {estimated.key !== key && <StaleResultNote />}
           {summary && <p data-testid="mosaic-canvas" className="text-[11px] text-zinc-300">{summary}</p>}
           {shown.refusal && <p data-testid="mosaic-refusal" className="text-[11px] text-red-400">{shown.refusal}</p>}
           {groups.map((group) => (
@@ -393,8 +401,9 @@ export default function MosaicPanel({ files = NO_FILES, runTarget = null, onResu
       <ErrorAlert message={error} />
 
       {result && (
-        <div data-testid="mosaic-result" className="flex flex-col gap-2 animate-fade-in border-t border-zinc-800/50 pt-3">
+        <div data-testid="mosaic-result" className={`flex flex-col gap-2 animate-fade-in border-t border-zinc-800/50 pt-3 transition-opacity ${resultKey !== key ? "opacity-60" : ""}`}>
           <span className="text-xs font-semibold text-zinc-400">Result</span>
+          {resultKey !== key && <StaleResultNote />}
           <ResultGrid
             items={[
               { label: "Canvas", value: `${formatCount(result.canvas.cols)} × ${formatCount(result.canvas.rows)}` },

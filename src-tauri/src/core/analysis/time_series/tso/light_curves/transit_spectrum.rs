@@ -64,6 +64,9 @@ pub struct BinFit {
     pub error: Option<String>,
     pub notes: Vec<String>,
     pub warnings: Vec<String>,
+    pub depth_err_beta: f64,
+    pub beta_error_factor: f64,
+    pub rp_err_beta: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -102,6 +105,9 @@ struct Fitted {
     rms: f64,
     notes: Vec<String>,
     warnings: Vec<String>,
+    depth_err_beta: f64,
+    beta_error_factor: f64,
+    rp_err_beta: f64,
 }
 
 pub fn sky_separation(time: f64, period_days: f64, t0: f64, a_rs: f64, b: f64) -> (f64, bool) {
@@ -155,6 +161,8 @@ fn c_transit_fit(time: &[f64], flux: &[f64], err: Option<&[f64]>, fit: &Spectrum
         parameter.map_or((f64::NAN, f64::NAN), |parameter| (parameter.value, parameter.err.unwrap_or(f64::NAN)))
     };
     let (rp, rp_err) = value_and_error("rp");
+    let rp_err_beta =
+        found.parameters.iter().find(|parameter| parameter.name == "rp").and_then(|parameter| parameter.err_beta).unwrap_or(f64::NAN);
     let (u1, u1_err) = value_and_error("u1");
     let (u2, u2_err) = value_and_error("u2");
     Ok(Fitted {
@@ -170,6 +178,9 @@ fn c_transit_fit(time: &[f64], flux: &[f64], err: Option<&[f64]>, fit: &Spectrum
         rms: found.rms,
         notes: found.notes,
         warnings: found.warnings,
+        depth_err_beta: found.depth_err_beta.unwrap_or(f64::NAN),
+        beta_error_factor: found.beta_error_factor,
+        rp_err_beta,
     })
 }
 
@@ -219,6 +230,9 @@ fn fit_bin(curves: &LightCurves, curve: &Curve, inside: &[bool], fit: &SpectrumF
         error: None,
         notes: Vec::new(),
         warnings: Vec::new(),
+        depth_err_beta: f64::NAN,
+        beta_error_factor: f64::NAN,
+        rp_err_beta: f64::NAN,
     };
     let refusal = if n_points == 0 {
         Some("no integration has a flux in this band".to_string())
@@ -264,6 +278,9 @@ fn fit_bin(curves: &LightCurves, curve: &Curve, inside: &[bool], fit: &SpectrumF
     bin.u2_err = fitted.u2_err;
     bin.chi2 = fitted.chi2;
     bin.rms = fitted.rms;
+    bin.depth_err_beta = fitted.depth_err_beta;
+    bin.beta_error_factor = fitted.beta_error_factor;
+    bin.rp_err_beta = fitted.rp_err_beta;
     bin.grazing = is_grazing(fit.b, fitted.rp);
     bin.warnings = fitted.warnings;
     let notes_of_the_fit =
@@ -936,6 +953,9 @@ mod tests {
             error: error.map(str::to_string),
             notes: Vec::new(),
             warnings: Vec::new(),
+            depth_err_beta: 0.0002,
+            beta_error_factor: 1.0,
+            rp_err_beta: 0.001,
         }
     }
 
@@ -1056,5 +1076,79 @@ mod tests {
         assert_eq!(refusal(&curves, &beyond_the_model), "rp 101 must be above 0 and at most 100 (planet radius over star radius)");
         let also_beyond = SpectrumFitRequest { a_rs: 200.0, b: 150.0, rp_start: 150.5, ..req() };
         assert_eq!(refusal(&curves, &also_beyond), "rp 150.5 must be above 0 and at most 100 (planet radius over star radius)");
+    }
+
+    fn direct_fit_of_bin(curves: &LightCurves, curve: &Curve, fit: &SpectrumFitRequest) -> transit_fit::TransitFit {
+        let points = bin_points(curves, curve, &fit.exclude_rows);
+        let flux: Vec<f64> = points.iter().map(|&i| curve.flux[i]).collect();
+        let median = exact_median_f64(&flux);
+        let request = TransitFitRequest {
+            time: points.iter().map(|&i| curves.time[i]).collect(),
+            flux: flux.iter().map(|flux| flux / median).collect(),
+            err: Some(points.iter().map(|&i| curve.flux_err[i] / median).collect()),
+            period: fit.period_days,
+            t0: ParameterInput { value: fit.t0, free: false },
+            rp: ParameterInput { value: fit.rp_start, free: true },
+            a_rs: ParameterInput { value: fit.a_rs, free: false },
+            b: ParameterInput { value: fit.b, free: false },
+            u1: ParameterInput { value: fit.u1, free: false },
+            u2: ParameterInput { value: fit.u2, free: false },
+            baseline_order: fit.baseline_order,
+            scale_errors: fit.scale_errors,
+            ..Default::default()
+        };
+        fit_transit(&request).unwrap()
+    }
+
+    #[test]
+    fn every_bin_carries_the_depth_error_enlarged_by_the_beta_of_its_own_fit() {
+        let fixture = inj();
+        let time = numbers(&fixture["time"]);
+        let red_noise: Vec<f64> = time.iter().map(|t| 0.0015 * (2.0 * PI * (t - time[0]) / 0.08).sin()).collect();
+        let white = injected_flux(&fixture, 0, true);
+        let reddened: Vec<f64> =
+            injected_flux(&fixture, 1, true).iter().zip(&red_noise).map(|(flux, red)| flux + INJECTED_SCALES[1] * red).collect();
+        let curves = curves_of(
+            &time,
+            vec![
+                curve_of(white, INJECTED_SCALES[0] * INJECTED_SIGMA, 7.0, [1.0, 2.0]),
+                curve_of(reddened, INJECTED_SCALES[1] * INJECTED_SIGMA, 7.0, [2.0, 3.0]),
+                curve_of(vec![f64::NAN; time.len()], INJECTED_SIGMA, 7.0, [3.0, 4.0]),
+            ],
+        );
+        for fit in [req(), scaled()] {
+            let spectrum = transit_spectrum(&curves, &fit).unwrap();
+            for k in 0..2 {
+                let bin = &spectrum.bins[k];
+                let direct = direct_fit_of_bin(&curves, &curves.bins[k], &fit);
+                let what = format!("bin {k}, scale_errors {}", fit.scale_errors);
+                assert_eq!(bin.depth_err.to_bits(), direct.depth_err.unwrap().to_bits(), "{what}");
+                assert_eq!(bin.beta_error_factor.to_bits(), direct.beta_error_factor.to_bits(), "{what}");
+                assert_eq!(bin.depth_err_beta.to_bits(), direct.depth_err_beta.unwrap().to_bits(), "{what}");
+                assert!(bin.beta_error_factor >= 1.0, "{what}: {}", bin.beta_error_factor);
+                assert!(close(bin.depth_err_beta, bin.depth_err * bin.beta_error_factor, 1e-12), "{what}");
+                let direct_rp = direct.parameters.iter().find(|parameter| parameter.name == "rp").unwrap();
+                assert_eq!(bin.rp_err.to_bits(), direct_rp.err.unwrap().to_bits(), "{what}");
+                assert_eq!(bin.rp_err_beta.to_bits(), direct_rp.err_beta.unwrap().to_bits(), "{what}");
+                assert!(close(bin.rp_err_beta, bin.rp_err * bin.beta_error_factor, 1e-12), "{what}");
+            }
+            let red = &spectrum.bins[1];
+            assert!(red.beta_error_factor > 1.5, "the reddened bin has beta {}", red.beta_error_factor);
+            assert!(red.depth_err_beta > 1.5 * red.depth_err, "{} against {}", red.depth_err_beta, red.depth_err);
+            assert!(red.rp_err_beta > 1.5 * red.rp_err, "{} against {}", red.rp_err_beta, red.rp_err);
+            println!(
+                "scale_errors {}: beta of the white bin {:.3}, of the reddened bin {:.3}",
+                fit.scale_errors, spectrum.bins[0].beta_error_factor, red.beta_error_factor
+            );
+            let unfitted = &spectrum.bins[2];
+            assert!(unfitted.error.is_some());
+            assert!(unfitted.depth_err_beta.is_nan() && unfitted.rp_err_beta.is_nan() && unfitted.beta_error_factor.is_nan(), "{unfitted:?}");
+            let written = serde_json::to_value(&spectrum).unwrap();
+            assert!(written["bins"][2]["depth_err_beta"].is_null() && written["bins"][2]["beta_error_factor"].is_null());
+            assert_eq!(written["bins"][1]["beta_error_factor"].as_f64().unwrap().to_bits(), red.beta_error_factor.to_bits());
+            assert_eq!(written["bins"][1]["depth_err_beta"].as_f64().unwrap().to_bits(), red.depth_err_beta.to_bits());
+            assert!(written["bins"][2]["rp_err_beta"].is_null());
+            assert_eq!(written["bins"][1]["rp_err_beta"].as_f64().unwrap().to_bits(), red.rp_err_beta.to_bits());
+        }
     }
 }

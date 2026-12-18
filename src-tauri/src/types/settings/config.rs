@@ -31,6 +31,14 @@ pub struct AppConfig {
     pub siril_catalog_dir: Option<String>,
     #[serde(default)]
     pub filter_datasets: BTreeMap<String, BTreeMap<String, CustomFilter>>,
+    #[serde(default = "checks_for_updates_by_default")]
+    pub updater_auto_check: bool,
+    #[serde(default)]
+    pub updater_last_auto_check: Option<u64>,
+}
+
+fn checks_for_updates_by_default() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -55,6 +63,8 @@ impl Default for AppConfig {
             external_catalogs: BTreeMap::new(),
             siril_catalog_dir: None,
             filter_datasets: BTreeMap::new(),
+            updater_auto_check: checks_for_updates_by_default(),
+            updater_last_auto_check: None,
         }
     }
 }

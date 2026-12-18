@@ -4,7 +4,8 @@ import { currentMission, effectiveView, type ArchiveState } from "./state/archiv
 import type { ArchiveController } from "./state/archiveController";
 import { viewAvailability } from "./logic/missionState";
 import { levelLockText, presetById } from "./logic/presetView";
-import { LEVEL_CHOICES } from "./logic/levels";
+import { levelChoices } from "./logic/levels";
+import type { MastMissionId } from "../../shared/types/mast";
 
 interface FiltersProps {
   state: ArchiveState;
@@ -12,6 +13,13 @@ interface FiltersProps {
 }
 
 const LEVEL_LOCK_ID = "mast-level-lock";
+
+const FILTER_EXAMPLE: Partial<Record<MastMissionId, string>> = { jwst: "F444W", hst: "F606W", roman: "F213", roman_cgi: "1F" };
+
+function filterTitle(mission: MastMissionId | undefined): string {
+  const example = mission ? FILTER_EXAMPLE[mission] : undefined;
+  return example ? `Filter name, for example ${example}; press Enter to search` : "Filter name; press Enter to search";
+}
 
 export default function QuickFilters({ state, ctl }: FiltersProps) {
   const mission = currentMission(state);
@@ -37,7 +45,7 @@ export default function QuickFilters({ state, ctl }: FiltersProps) {
                   Level
                 </span>
                 <div data-testid="mast-filter-level" role="group" aria-labelledby="mast-filter-level-label" className="ab-mast-segment">
-                  {LEVEL_CHOICES.filter((l) => !q.options || q.options.includes(l.value)).map((l) => {
+                  {levelChoices(mission?.id).filter((l) => !q.options || q.options.includes(l.value)).map((l) => {
                     const active = (f.level ?? "all") === l.value;
                     return (
                       <button
@@ -104,7 +112,7 @@ export default function QuickFilters({ state, ctl }: FiltersProps) {
                   spellCheck={false}
                   autoComplete="off"
                   disabled={disabled}
-                  title="Filter name, for example F444W; press Enter to search"
+                  title={filterTitle(mission?.id)}
                   onChange={(e) => ctl.setFilters({ filter: e.target.value })}
                   onKeyDown={runOnEnter}
                 />

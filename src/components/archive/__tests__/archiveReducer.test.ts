@@ -247,9 +247,9 @@ describe("views and selection", () => {
     expect(resultsState(s)).toBe("idle");
   });
 
-  it("opens Roman like JWST and HST, and marks undeployed missions and Roman CGI unavailable", () => {
+  it("opens Roman and Roman CGI like JWST and HST, and marks undeployed missions unavailable", () => {
     expect(resultsState(run(base(), { type: "missionSwitched", form: { ...base().form, mission: "roman", filters: {} }, generation: 1 }))).toBe("idle");
-    expect(resultsState(run(base(), { type: "missionSwitched", form: { ...base().form, mission: "roman_cgi", filters: {} }, generation: 1 }))).toBe("unavailable");
+    expect(resultsState(run(base(), { type: "missionSwitched", form: { ...base().form, mission: "roman_cgi", filters: {} }, generation: 1 }))).toBe("no-images");
     expect(resultsState(run(base(), { type: "missionSwitched", form: { ...base().form, mission: "tess", filters: {} }, generation: 1 }))).toBe("unavailable");
   });
 

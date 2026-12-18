@@ -10,6 +10,8 @@ use super::combine::{
 };
 use super::parse;
 use crate::core::ops::OutputValues;
+use crate::core::imaging::stats::compute_image_stats;
+use crate::core::imaging::stf::{apply_stf, auto_stf, AutoStfConfig};
 use crate::service::common::derived_output_header;
 use crate::core::imaging::calibration_pipeline::{
     lights_with_dq_planes, rgb_preview_palette, run_batch_pipeline, run_batch_pipeline_with_rejection,
@@ -159,22 +161,12 @@ fn preview_stride(height: usize, width: usize, max_dim: usize) -> usize {
 fn array2_to_b64_u16(arr: &ndarray::Array2<f32>) -> (String, usize, usize) {
     let (full_h, full_w) = arr.dim();
     let step = preview_stride(full_h, full_w, PIPELINE_PREVIEW_DIM);
-    let view = arr.slice(ndarray::s![..;step, ..;step]);
+    let view = arr.slice(ndarray::s![..;step, ..;step]).to_owned();
     let (h, w) = view.dim();
 
-    let min_val = view.iter().cloned().fold(f32::INFINITY, f32::min);
-    let max_val = view.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-    let range = max_val - min_val;
-
-    let mut buf = Vec::with_capacity(h * w * 2);
-    for &v in view.iter() {
-        let norm = if range > 0.0 {
-            ((v - min_val) / range * 65535.0) as u16
-        } else {
-            0u16
-        };
-        buf.extend_from_slice(&norm.to_le_bytes());
-    }
+    let stats = compute_image_stats(arr);
+    let shown = apply_stf(&view, &auto_stf(&stats, &AutoStfConfig::default()), &stats);
+    let buf: Vec<u8> = shown.iter().flat_map(|&v| (u16::from(v) * 257).to_le_bytes()).collect();
 
     use base64::Engine;
     (base64::engine::general_purpose::STANDARD.encode(&buf), w, h)
@@ -1813,6 +1805,24 @@ mod tests {
         let last = u16::from_le_bytes([bytes[bytes.len() - 2], bytes[bytes.len() - 1]]);
         assert_eq!(first, 0);
         assert_eq!(last, 65535);
+    }
+
+    #[test]
+    fn channel_preview_gets_the_auto_stf_of_the_master_png() {
+        let master = Array2::from_shape_fn((64, 64), |(y, x)| {
+            let star = if (y, x) == (20, 30) || (y, x) == (45, 12) { 60000.0 } else { 0.0 };
+            1000.0 + ((y * 7 + x * 13) % 17) as f32 + star
+        });
+        let (b64, w, h) = array2_to_b64_u16(&master);
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+        let shown: Vec<u8> = bytes.chunks_exact(2).map(|p| (u16::from_le_bytes([p[0], p[1]]) >> 8) as u8).collect();
+
+        let stats = compute_image_stats(&master);
+        let png = apply_stf(&master, &auto_stf(&stats, &AutoStfConfig::default()), &stats);
+        assert_eq!((w, h), (64, 64));
+        assert_eq!(shown, png, "the channel canvas must show what the master PNG shows");
+        let mean = shown.iter().map(|&v| v as f64).sum::<f64>() / shown.len() as f64;
+        assert!(mean > 40.0, "a faint sky with two stars reads as almost black: mean {mean}");
     }
 
     #[test]

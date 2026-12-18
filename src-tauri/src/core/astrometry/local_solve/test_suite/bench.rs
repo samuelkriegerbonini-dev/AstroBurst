@@ -241,7 +241,7 @@ fn usable(timing: &Timing) -> bool {
 }
 
 #[test]
-#[ignore]
+#[ignore = "timing bench: cargo test --release --lib solve_bench_reports -- --ignored --nocapture"]
 fn solve_bench_reports_detect_and_match_timings() {
     let report = solve_bench_report();
     for timing in report
@@ -374,7 +374,7 @@ fn nearest_rank(sorted: &[Duration], fraction: f64) -> Duration {
 }
 
 #[test]
-#[ignore]
+#[ignore = "timing bench, release only and alone in the process: cargo test --release --lib -- --ignored --exact core::astrometry::local_solve::bench::solve_bench_hinted_6000x4000_meets_p50_p95_and_memory_budgets"]
 fn solve_bench_hinted_6000x4000_meets_p50_p95_and_memory_budgets() {
     if cfg!(debug_assertions) {
         panic!("release only, alone in the process: cargo test --release --lib -- --ignored --exact core::astrometry::local_solve::bench::solve_bench_hinted_6000x4000_meets_p50_p95_and_memory_budgets --nocapture");
@@ -492,7 +492,7 @@ const SMALL_FIELD_RUNS: usize = 5;
 const SMALL_FIELD_BUDGET: Duration = Duration::from_secs(3);
 
 #[test]
-#[ignore]
+#[ignore = "timing bench, release only: cargo test --release --lib solve_bench_a_0_25_degree -- --ignored --nocapture"]
 fn solve_bench_a_0_25_degree_field_exhausts_the_capped_default_spiral_within_3_s() {
     if cfg!(debug_assertions) {
         panic!("release only: cargo test --release --lib -- --ignored --exact core::astrometry::local_solve::bench::solve_bench_a_0_25_degree_field_exhausts_the_capped_default_spiral_within_3_s --nocapture");

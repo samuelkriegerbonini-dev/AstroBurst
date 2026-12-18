@@ -153,6 +153,7 @@ describe("tsoTransitExports", () => {
       "# excluded_rows:",
       "# depth: (Rp/Rs)^2 from the fit; depth_err is its 1 sigma error",
       "# errors: 1 sigma from the covariance of the fit",
+      "# errors_beta: depth_err_beta and rp_err_beta are depth_err and rp_err multiplied by beta_error_factor = max(1, beta) of the bin, beta from the time-averaging test of its residuals; quote them when beta_error_factor is above 1",
       "# quick_depth: quick look D = 1 - F_in / F_out of the same band",
       "# set_id: abc",
       "# source_level: 2",
@@ -169,12 +170,14 @@ describe("tsoTransitExports", () => {
       "# unit rms: fraction of the median flux",
       "# unit quick_depth: fraction",
       "# unit quick_depth_err: fraction",
+      "# unit depth_err_beta: (Rp/Rs)^2",
+      "# unit rp_err_beta: Rp/Rs",
     ];
     expect(all.slice(0, head.length)).toEqual(head);
     expect(all.slice(head.length)).toEqual([
-      "band,band_lo_um,band_hi_um,centre_um,depth,depth_err,rp,rp_err,u1,u1_err,u2,u2_err,chi2,dof,rms,n_points,n_in_transit,weighted,grazing,npixels_ratio,pixel_loss,quick_depth,quick_depth_err,error,warnings",
-      "0.6 to 1 um,0.6,1,0.8,59.29,0.31,7.7,0.02,0.2,,0.25,,468409.5,237,0.0003,240,18,true,true,0.64,true,0.9674,0.01,,",
-      "1 to 2 um,1,2,1.5,,,,,,,,,,237,,240,18,true,false,1,false,,,no integration has a flux in this band,",
+      "band,band_lo_um,band_hi_um,centre_um,depth,depth_err,rp,rp_err,u1,u1_err,u2,u2_err,chi2,dof,rms,n_points,n_in_transit,weighted,grazing,npixels_ratio,pixel_loss,quick_depth,quick_depth_err,error,warnings,depth_err_beta,beta_error_factor,rp_err_beta",
+      "0.6 to 1 um,0.6,1,0.8,59.29,0.31,7.7,0.02,0.2,,0.25,,468409.5,237,0.0003,240,18,true,true,0.64,true,0.9674,0.01,,,,,",
+      "1 to 2 um,1,2,1.5,,,,,,,,,,237,,240,18,true,false,1,false,,,no integration has a flux in this band,,,,",
       "",
     ]);
     expect(text.endsWith("\r\n")).toBe(true);
@@ -211,20 +214,40 @@ describe("tsoTransitExports", () => {
     expect(all.indexOf("# u1_start: 0.2")).toBe(all.indexOf("# limb_darkening: free") + 1);
     expect(all.indexOf("# u2_start: 0.25")).toBe(all.indexOf("# limb_darkening: free") + 2);
     const header = all.findIndex((line) => line.startsWith("band,"));
-    expect(all[header + 1].endsWith("0.64,true,,,,")).toBe(true);
+    expect(all[header + 1].endsWith("0.64,true,,,,,,,")).toBe(true);
 
     const warned = withFirstBin(SPEC, { warnings: ["wa", "wb"] });
     const warnedLines = lines(tsoTransitSpectrumCsv(warned, QUICK, CONTEXT));
     const warnedHeader = warnedLines.findIndex((line) => line.startsWith("band,"));
-    expect(warnedLines[warnedHeader + 1].endsWith(",0.9674,0.01,,wa; wb")).toBe(true);
+    expect(warnedLines[warnedHeader + 1].endsWith(",0.9674,0.01,,wa; wb,,,")).toBe(true);
 
     const comma = withFirstBin(SPEC, { warnings: ["a, b"] });
     const commaLines = lines(tsoTransitSpectrumCsv(comma, QUICK, CONTEXT));
-    expect(commaLines[commaLines.findIndex((line) => line.startsWith("band,")) + 1].endsWith(',,"a, b"')).toBe(true);
+    expect(commaLines[commaLines.findIndex((line) => line.startsWith("band,")) + 1].endsWith(',,"a, b",,,')).toBe(true);
 
     const shifted: DepthSpectrum = { ...QUICK, rows: [{ ...QUICK_ROW, band: [0.6, 1.1] }] };
     const shiftedLines = lines(tsoTransitSpectrumCsv(SPEC, shifted, CONTEXT));
-    expect(shiftedLines[shiftedLines.findIndex((line) => line.startsWith("band,")) + 1].endsWith("0.64,true,,,,")).toBe(true);
+    expect(shiftedLines[shiftedLines.findIndex((line) => line.startsWith("band,")) + 1].endsWith("0.64,true,,,,,,,")).toBe(true);
+  });
+
+  it("appends the enlarged depth error, the factor and the enlarged Rp/Rs error of each bin after the columns of before", () => {
+    const enlarged = withFirstBin(SPEC, { depth_err_beta: 1.0168, beta_error_factor: 3.28, rp_err_beta: 0.0656 });
+    const all = lines(
+      tsoTransitSpectrumCsv(
+        { ...enlarged, bins: [enlarged.bins[0], { ...enlarged.bins[1], depth_err_beta: null, beta_error_factor: null, rp_err_beta: null }] },
+        QUICK,
+        CONTEXT,
+      ),
+    );
+    const header = all.findIndex((line) => line.startsWith("band,"));
+    expect(all[header].endsWith(",error,warnings,depth_err_beta,beta_error_factor,rp_err_beta")).toBe(true);
+    expect(all[header + 1]).toBe(
+      "0.6 to 1 um,0.6,1,0.8,59.29,0.31,7.7,0.02,0.2,,0.25,,468409.5,237,0.0003,240,18,true,true,0.64,true,0.9674,0.01,,,1.0168,3.28,0.0656",
+    );
+    expect(all[header + 2].endsWith("no integration has a flux in this band,,,,")).toBe(true);
+    expect(all).toContain("# unit depth_err_beta: (Rp/Rs)^2");
+    expect(all).toContain("# unit rp_err_beta: Rp/Rs");
+    expect(all.indexOf("# errors: 1 sigma from the covariance of the fit") + 1).toBe(all.findIndex((line) => line.startsWith("# errors_beta: ")));
   });
 
   it("names the file after the first input, the series and the mode", () => {
@@ -290,6 +313,9 @@ describe("tsoTransitExports", () => {
         n_points: 240,
         n_in_transit: 18,
         npixels_ratio: 0.64,
+        depth_err_beta: null,
+        beta_error_factor: null,
+        rp_err_beta: null,
       },
       notes: [
         TRANSIT_FIT_LABEL,
@@ -335,7 +361,12 @@ describe("tsoTransitExports", () => {
       "n_points",
       "n_in_transit",
       "npixels_ratio",
+      "depth_err_beta",
+      "beta_error_factor",
+      "rp_err_beta",
     ]);
+    const [enlargedEntry] = tsoTransitSpectrumEntries(withFirstBin(SPEC, { depth_err_beta: 1.0168, beta_error_factor: 3.28, rp_err_beta: 0.0656 }), FILES, null);
+    expect([enlargedEntry.values.depth_err_beta, enlargedEntry.values.beta_error_factor, enlargedEntry.values.rp_err_beta]).toEqual([1.0168, 3.28, 0.0656]);
   });
 
   it("marks the masked mode, keeps the notes and warnings of a bin and logs nothing without a fitted bin", () => {

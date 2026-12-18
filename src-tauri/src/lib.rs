@@ -153,6 +153,9 @@ pub fn run() {
             }
             #[cfg(feature = "mast")]
             cmd::mast::install(app);
+            #[cfg(desktop)]
+            app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            app.manage(cmd::workspace::updater::PendingUpdate::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -336,6 +339,8 @@ pub fn run() {
             cmd::output::cleanup_output_cmd,
             cmd::output::cleanup_history_cmd,
             cmd::workspace::app_log_crash::previous_session_crash_cmd,
+            cmd::workspace::updater::updater_check_cmd,
+            cmd::workspace::updater::updater_install_cmd,
             cmd::ops::run_op_cmd,
             cmd::ops::history_get_cmd,
             cmd::ops::history_set_head_cmd,
@@ -391,6 +396,7 @@ pub fn run() {
             #[cfg(feature = "mast")]
             cmd::mast::mast_peek_cmd,
             cmd::periodogram::light_curve_periodogram_cmd,
+            cmd::periodogram::light_curve_bls_cmd,
             cmd::tables::probe_table_cmd,
             cmd::tables::read_table_cmd,
             cmd::spectrum1d::spectrum1d_tables_cmd,

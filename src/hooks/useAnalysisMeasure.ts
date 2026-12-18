@@ -4,6 +4,7 @@ import { useCompositePreview } from "../context/CompositeContext";
 import { analysisMeasureKey, detectedStarsOnMeasuredImage, starDetectionScope } from "../utils/analysisTarget";
 import { useAnalysisTarget, type AnalysisTarget } from "./useAnalysisTarget";
 import { useRegionKey } from "./useRegionKey";
+import { useShownSource } from "./useShownSource";
 import { rowOrderOf, type RowOrder } from "../utils/pixelMapping";
 
 export interface AnalysisMeasure {
@@ -32,7 +33,9 @@ export function useAnalysisMeasure(): AnalysisMeasure {
   const filePath = file?.path;
   const reloads = file?.reloads ?? 0;
   const fileKey = fileKeyOf(file);
-  const rowOrder = rowOrderOf(file?.result?.header);
+  const fileRowOrder = rowOrderOf(file?.result?.header);
+  const shownRowOrder = useShownSource()?.rowOrder ?? fileRowOrder;
+  const rowOrder = target.composite ? fileRowOrder : shownRowOrder;
   return useMemo(() => {
     const effectivePath = target.path;
     const compositeOnScreen = target.composite;

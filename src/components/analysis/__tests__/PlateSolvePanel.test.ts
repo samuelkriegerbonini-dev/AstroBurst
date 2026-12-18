@@ -1201,6 +1201,19 @@ describe("PlateSolvePanel Gaia DR3 refinement (C21)", () => {
     expect(refineMock.mock.calls[1][1]).toEqual({ wcsCards: LOCAL_RESULT.wcs_cards, epochYear: 1990.5 });
   });
 
+  it("marks the refinement stale once another epoch is typed, and current again when the field is back", async () => {
+    let tree: ReactNode = await refineOnce();
+    expect(markupOf(tree)).not.toContain("data-stale-result");
+    (refineBlock(show())!.onEpochChange as (text: string) => void)("1990.5");
+    show();
+    tree = show();
+    expect(refineBlock(tree)!.stale).toBe(true);
+    expect(markupOf(tree)).toContain("data-stale-result");
+    (refineBlock(show())!.onEpochChange as (text: string) => void)("");
+    show();
+    expect(markupOf(show())).not.toContain("data-stale-result");
+  });
+
   it("shows matched, RMS in mas, shift and rotation and the Gaia DR3 attribution", async () => {
     const markup = markupOf(await refineOnce());
     expect(markup).toContain("Refined with Gaia DR3");
@@ -1448,6 +1461,17 @@ describe("GaiaRefineBlock", () => {
   it("puts the full citation and licence on the attribution line", () => {
     const markup = unescapeHtml(renderToStaticMarkup(createElement(GaiaRefineBlock, { ...base, result: APPLIED_TIE as never })));
     expect(markup).toContain(`title="${APPLIED_TIE.citation}"`);
+  });
+
+  it("dims the Gaia refinement result while it is stale, the way the Mosaic and Cosmetic results dim", () => {
+    const resultClasses = (stale: boolean) => {
+      const markup = renderToStaticMarkup(createElement(GaiaRefineBlock, { ...base, result: APPLIED_TIE as never, stale }));
+      const card = markup.match(/<div[^>]*data-gaia-refine-result="applied"[^>]*>/)?.[0] ?? "";
+      return (card.match(/class="([^"]*)"/)?.[1] ?? "").split(" ");
+    };
+    expect(resultClasses(true)).toEqual(expect.arrayContaining(["transition-opacity", "opacity-60"]));
+    expect(resultClasses(false)).toContain("transition-opacity");
+    expect(resultClasses(false)).not.toContain("opacity-60");
   });
 
   it("shows the header epoch as the placeholder of the epoch field", () => {

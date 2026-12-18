@@ -337,7 +337,7 @@ export default function CubePrepPanel() {
     <div aria-live="polite" className="space-y-2">
       {state.status === "validating" && <p>Validating files and recipe…</p>}
       {state.progress && <p>{cubePrepStageText(state.progress)}</p>}
-      {state.status === "cancelled" && <p className="text-amber-300">{state.outputDir ? "Cancelled. Any partial products remain in the run folder." : "Cancelled before the run started; no run folder was created."}</p>}
+      {state.status === "cancelled" && <WarningList warnings={[state.outputDir ? "Cancelled. Any partial products remain in the run folder." : "Cancelled before the run started; no run folder was created."]} />}
       {state.status === "complete" && <p className="text-cyan-300">Run completed. Inspect the diagnostics and warnings below.</p>}
     </div>
     {state.progress && <div className="space-y-1"><progress aria-label="Cube preparation progress" className="w-full" value={state.progress.percent} max={100} /><p className="text-[10px] text-zinc-500">{cubePrepProgressDetail(state.progress, elapsedMs)}</p>

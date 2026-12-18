@@ -5,6 +5,8 @@ import {
   bandChoice,
   bandDisplayName,
   bandOfPath,
+  bandsRewritten,
+  forcedBandsKey,
   forcedRequest,
   isStale,
   noiseFactorOffer,
@@ -267,6 +269,24 @@ describe("forcedPhotometryRequest", () => {
     expect(isStale(firstKey, first)).toBe(false);
     expect(isStale(firstKey, forcedRequest(fields({ radius: 2.5 })))).toBe(true);
     expect(isStale(firstKey, forcedRequest(fields({ bands: [] })))).toBe(true);
+  });
+
+  it("keys the band images by the measure key of their file, so a band reloaded under the same path changes the key", () => {
+    const bands = [choice("C:/d/g.fits", "g.fits"), choice("C:/d/r.fits", "r.fits")];
+    const loaded = [
+      { path: "C:/d/g.fits", measureKey: "C:/d/g.fits" },
+      { path: "C:/d/r.fits", measureKey: "C:/d/r.fits" },
+      { path: "C:/d/i.fits", measureKey: "C:/d/i.fits" },
+    ];
+    const atRun = forcedBandsKey(bands, loaded);
+    expect(forcedBandsKey(bands, loaded)).toBe(atRun);
+    expect(bandsRewritten(null, atRun)).toBe(false);
+    expect(bandsRewritten(atRun, atRun)).toBe(false);
+    const otherReloaded = loaded.map((f) => (f.path === "C:/d/i.fits" ? { ...f, measureKey: "C:/d/i.fits#1" } : f));
+    expect(bandsRewritten(atRun, forcedBandsKey(bands, otherReloaded))).toBe(false);
+    const bandReloaded = loaded.map((f) => (f.path === "C:/d/r.fits" ? { ...f, measureKey: "C:/d/r.fits#1" } : f));
+    expect(bandsRewritten(atRun, forcedBandsKey(bands, bandReloaded))).toBe(true);
+    expect(forcedBandsKey(bands, [])).toBe(forcedBandsKey(bands, [{ path: "C:/d/g.fits", measureKey: null }, { path: "C:/d/r.fits", measureKey: null }]));
   });
 
   it("offers the depth noise factor only for the aperture it was measured with", () => {

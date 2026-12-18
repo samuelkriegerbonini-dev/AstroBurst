@@ -1090,7 +1090,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs ASTROBURST_GWCS_DATA_DIR with the Roman wfi01 f129 cal and its truth in ASTROBURST_GWCS_TRUTH_DIR"]
     fn gwcs_real_roman_cal_opens_with_a_fitted_tan_sip_header() {
         let path = real_data_dir().join("r9999901001001001001_0001_wfi01_f129_cal.asdf");
         let truth_path = truth_dir().join("roman_wfi01_f129_cal.json");
@@ -1142,7 +1142,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "opens a Roman coadd mosaic downloaded from MAST, named by ASTROBURST_ROMAN_COADD_SAMPLE"]
     fn real_roman_coadd_mosaic_from_mast_opens_with_a_sky_solution() {
         let Some(sample) = std::env::var_os("ASTROBURST_ROMAN_COADD_SAMPLE") else {
             eprintln!("SKIPPED: ASTROBURST_ROMAN_COADD_SAMPLE unset, r01006_p_v01001001001001_082m68x57y29_f213_coadd.asdf was not opened");
@@ -1174,7 +1174,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs ASTROBURST_GWCS_DATA_DIR with r9999901001001001001_0001_wfi01_f129_cal.asdf"]
     fn gwcs_real_roman_float16_err_and_variance_planes_load() {
         let path = real_data_dir().join("r9999901001001001001_0001_wfi01_f129_cal.asdf");
         if skip_if_absent(&path) {
@@ -1223,7 +1223,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs ASTROBURST_GWCS_DATA_DIR with r9999901001001001001_0001_wfi01_f129_cal.asdf"]
     fn gwcs_real_roman_cal_header_has_filter_time_and_detector() {
         use crate::core::astrometry::geometry::header_time;
         use crate::core::astrometry::spectral::mid_exposure_jd;

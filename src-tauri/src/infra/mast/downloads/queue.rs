@@ -1153,6 +1153,45 @@ mod tests {
         assert_eq!(bucket.requests().len(), 1);
     }
 
+    #[tokio::test]
+    async fn a_roman_cgi_frame_with_its_listed_uri_follows_the_redirect_to_storage_into_the_roman_programme_folder() {
+        let payload = body(4 * KIB, 41);
+        let bucket = serve(Resource::new(payload.clone()));
+        let file = "cgi_0116302001001001001_20261113t0100303_l2b.fits";
+        let published = format!("api/v0.1/Download/file?uri=mast%3AROMAN%2Fproduct%2F{file}");
+        let mast = serve(Resource::redirect_to(&bucket.base, &[published.as_str()]));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("mast-test");
+        let queue = redirecting_queue(&mast, root.clone());
+        let input = MastDownloadInput {
+            dataset_id: "cgi_0116302001001001001_20261113t0100303".to_owned(),
+            filename: file.to_owned(),
+            program: Some("1163".to_owned()),
+            size_bytes: 4 * KIB,
+            uri: Some(format!("mast:ROMAN/product/{file}")),
+            opens_as: Some(OpensAs::Image),
+            replace: false,
+            calibration: None,
+        };
+        let unlisted = MastDownloadInput { uri: None, ..input.clone() };
+        let refused = queue.enqueue(EnqueueRequest { mission: MastMissionId::RomanCgi, ..request("cg0", vec![unlisted]) }).await;
+        assert_eq!(refused.map(|items| items.len()).map_err(|error| error.code), Err(MastErrorCode::UriRefused));
+        queue
+            .enqueue(EnqueueRequest { mission: MastMissionId::RomanCgi, ..request("cg1", vec![input]) })
+            .await
+            .unwrap();
+        let done = settle(&queue, "cg1:0").await;
+        assert_eq!(done.state, MastDownloadState::Done, "{done:?}");
+        assert_eq!(std::fs::read(root.join("ROMAN").join("1163").join(file)).unwrap(), payload);
+        let asked = mast.requests();
+        let served = bucket.requests();
+        assert_eq!((asked.len(), served.len()), (1, 1), "{asked:?} {served:?}");
+        for request in asked.iter().chain(&served) {
+            assert_eq!(request.header("authorization"), None, "{request:?}");
+            assert_eq!(request.header("cookie"), None, "{request:?}");
+        }
+    }
+
     async fn paused_with_part(rig: &Rig, id: &str, input: MastDownloadInput) -> (MastDownloadItem, PathBuf, u64) {
         rig.queue.enqueue(request(id, vec![input])).await.unwrap();
         let item_id = format!("{id}:0");

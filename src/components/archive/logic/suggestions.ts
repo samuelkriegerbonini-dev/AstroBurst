@@ -17,6 +17,7 @@ export const SUGGESTIONS: readonly Suggestion[] = [
   { id: "p1366-tso", label: "Programme 1366, Webb time series (WASP-39 b)", mission: "jwst", text: "1366", filters: {}, preset: "tso" },
   { id: "p2072-x1d", label: "Programme 2072, Webb 1D spectra (SN 2021aefx)", mission: "jwst", text: "2072", filters: {}, preset: "spectra_1d" },
   { id: "p1266-ifu", label: "Programme 1266, Webb IFU cubes (Galactic Centre)", mission: "jwst", text: "1266", filters: {}, preset: "ifu_cubes" },
+  { id: "betcar-cgi", label: "bet Car, Roman CGI level 3 sets", mission: "roman_cgi", text: "bet Car", filters: { level: "combined" } },
 ];
 
 export const FIRST_RUN_HINTS: readonly { keys: string; desc: string }[] = [

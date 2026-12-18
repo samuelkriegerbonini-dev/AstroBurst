@@ -17,6 +17,8 @@ export const NOT_MODELLED =
 const DEPTH_RULE = "(Rp/Rs)^2 from the fit; depth_err is its 1 sigma error";
 const COVARIANCE_ERRORS = "1 sigma from the covariance of the fit";
 const SCALED_ERRORS = "1 sigma from the covariance, multiplied by sqrt(chi2 / dof) of each bin";
+const ENLARGED_ERRORS_RULE =
+  "depth_err_beta and rp_err_beta are depth_err and rp_err multiplied by beta_error_factor = max(1, beta) of the bin, beta from the time-averaging test of its residuals; quote them when beta_error_factor is above 1";
 const QUICK_DEPTH_RULE = "quick look D = 1 - F_in / F_out of the same band";
 const DEPTH_UNIT = "(Rp/Rs)^2";
 const RADIUS_UNIT = "Rp/Rs";
@@ -38,6 +40,8 @@ const TRANSIT_UNITS: Record<string, string> = {
   rms: "fraction of the median flux",
   quick_depth: FRACTION,
   quick_depth_err: FRACTION,
+  depth_err_beta: DEPTH_UNIT,
+  rp_err_beta: RADIUS_UNIT,
 };
 
 function sha256List(files: readonly TsoLogFile[]): string {
@@ -96,6 +100,7 @@ export function tsoTransitSpectrumCsv(spectrum: TsoTransitSpectrum, quick: Depth
     ["excluded_rows", fit.exclude_rows.length === 0 ? null : fit.exclude_rows.join(PROVENANCE_FILE_SEPARATOR)],
     ["depth", DEPTH_RULE],
     ["errors", fit.scale_errors ? SCALED_ERRORS : COVARIANCE_ERRORS],
+    ["errors_beta", ENLARGED_ERRORS_RULE],
     ["quick_depth", QUICK_DEPTH_RULE],
     ["set_id", spectrum.set_id],
     ["source_level", [...new Set(context.files.map((f) => f.level))].join(PROVENANCE_FILE_SEPARATOR)],
@@ -129,6 +134,9 @@ export function tsoTransitSpectrumCsv(spectrum: TsoTransitSpectrum, quick: Depth
     { header: "quick_depth_err", value: (b) => quickRow(quick, b.band_um)?.err },
     { header: "error", value: (b) => b.error },
     { header: "warnings", value: (b) => b.warnings.join(PROVENANCE_FILE_SEPARATOR) },
+    { header: "depth_err_beta", value: (b) => b.depth_err_beta },
+    { header: "beta_error_factor", value: (b) => b.beta_error_factor },
+    { header: "rp_err_beta", value: (b) => b.rp_err_beta },
   ];
   return withProvenance([...provenanceLines(entries), ...unitLines(TRANSIT_UNITS)], buildCsv(columns, spectrum.bins), CSV_LINE_END);
 }
@@ -204,6 +212,9 @@ function transitEntry(spectrum: TsoTransitSpectrum, bin: TsoTransitBin, files: r
       n_points: bin.n_points,
       n_in_transit: bin.n_in_transit,
       npixels_ratio: bin.npixels_ratio,
+      depth_err_beta: bin.depth_err_beta ?? null,
+      beta_error_factor: bin.beta_error_factor ?? null,
+      rp_err_beta: bin.rp_err_beta ?? null,
     },
     notes: binNotes(spectrum, bin),
   };

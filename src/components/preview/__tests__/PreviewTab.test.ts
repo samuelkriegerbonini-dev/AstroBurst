@@ -40,7 +40,7 @@ vi.mock("../../../context/PreviewContext", () => ({
   }),
   useHistContext: () => ({ stfParams: { shadow: 0, midtone: 0.5, highlight: 1 }, histData: null, histDataPath: null }),
   useCubeContext: () => ({ isCube: state.isCube, isSpectralCube: state.isSpectralCube }),
-  useRenderContext: () => ({ processed: state.label ? { label: state.label } : null }),
+  useRenderContext: () => ({ processed: state.label ? { label: state.label } : null, chain: { steps: {}, psfKernel: null, base: null } }),
   useDisplayContext: () => ({ display: DEFAULT_DISPLAY_SETTINGS, limits: null, lut: null, limitsLoading: false }),
   useDisplayedImage: () => ({
     path: state.label ? "/out/result.fits" : "/data/cube_s3d.fits",

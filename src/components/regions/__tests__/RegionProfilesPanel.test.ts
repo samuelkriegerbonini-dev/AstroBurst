@@ -255,6 +255,17 @@ describe("RegionProfilesPanel Copy CSV (trust-10, trust-12)", () => {
     expect(copy).toContain(`title="${PENDING_TITLE}"`);
   });
 
+  it("dims the profile and its cards while they belong to the region before it changed", () => {
+    const resultTag = (html: string) => {
+      const at = html.indexOf("data-profile-result");
+      expect(at, "profile result wrapper").toBeGreaterThan(-1);
+      return html.slice(html.lastIndexOf("<", at), html.indexOf(">", at));
+    };
+    expect(resultTag(markup())).not.toContain("opacity:0.4");
+    select(ELLIPSE, { kind: "sb", requestKey: "stale", excludeDq: false, data: SB });
+    expect(resultTag(markup())).toContain("opacity:0.4");
+  });
+
   it("Copy CSV is enabled for the profile on screen and copies the provenance", () => {
     const tree = hooks.render(RegionProfilesPanelInner, PROPS);
     const copy = elementsOf<Record<string, unknown>>(tree).find((e) => e.type === CopyCsvButton);

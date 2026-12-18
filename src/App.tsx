@@ -23,6 +23,8 @@ import { focusRailTool } from "./components/dock/railFocus";
 
 import Confetti from "./components/Confetti";
 import CrashNotice from "./components/CrashNotice";
+import UpdateNotice from "./components/UpdateNotice";
+import { updatePaletteAction, updaterStore } from "./hooks/useUpdater";
 import ErrorBoundary from "./components/ErrorBoundary";
 import PanelErrorBoundary from "./components/ui/PanelErrorBoundary";
 import { AstroLogo } from "./components/AstroLogo";
@@ -87,6 +89,7 @@ const showCubeTool = () => {
   dockStore.dispatch({ type: "open", tool: "cube" });
 };
 const PALETTE_SAMPLE_SETS = paletteSampleSetsSelector(sampleDataStore);
+const UPDATE_PALETTE_ACTION = updatePaletteAction(updaterStore);
 const IS_MAC = typeof navigator !== "undefined" && isMacPlatform(navigator.platform);
 const MOD = modifierKey(IS_MAC);
 const SHORTCUT_GROUPS = shortcutSheet(IS_MAC);
@@ -575,6 +578,7 @@ export default function App() {
       }
     }
     acts.push(...archivePaletteActions);
+    acts.push(UPDATE_PALETTE_ACTION);
     acts.push({ id: "shortcuts", label: "Keyboard Shortcuts", hint: "?", icon: InfoIcon, run: openShortcuts });
     return acts;
   }, [view, mode, dockLayout, hasVisibleFile, visibleFileKey, stats.done, isComplete, newBatchEntry, handleBrowseFiles, handleSelectFolder, sampleEntries, handleExportZip, discardBatch, armNewBatchInPalette, confirmNewBatchInPalette, openShortcuts, archivePaletteActions]);
@@ -605,7 +609,10 @@ export default function App() {
     <ErrorBoundary>
       <div className="relative h-screen w-full text-zinc-100 overflow-hidden" style={{ background: "var(--ab-deep)" }}>
         {showConfetti && <Confetti show />}
-        <CrashNotice />
+        <div className="fixed bottom-4 right-4 z-[130] flex flex-col items-end gap-2 pointer-events-none">
+          <UpdateNotice />
+          <CrashNotice />
+        </div>
         <CommandPalette
           open={paletteOpen}
           onClose={closePalette}

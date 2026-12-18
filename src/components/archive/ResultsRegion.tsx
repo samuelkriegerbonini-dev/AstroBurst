@@ -38,6 +38,7 @@ function SearchProgress({ state, ctl }: { state: ArchiveState; ctl: ArchiveContr
   const mission = currentMission(state);
   const view = searchProgress(run, {
     missionLabel: mission?.label ?? missionLabelOf(state.form.mission),
+    missionId: state.form.mission,
     radiusText: state.form.radiusText,
     filters: run.query?.filters ?? state.form.filters,
     now,

@@ -2727,7 +2727,7 @@ fn the_zenodo_record_comes_from_the_zenodo_api_unless_a_loopback_override_is_set
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "live Zenodo request (zenodo.org)"]
 async fn the_real_zenodo_record_lists_the_siril_archive_and_its_published_sums() {
     let rig = Rig::new();
     let offer = rig

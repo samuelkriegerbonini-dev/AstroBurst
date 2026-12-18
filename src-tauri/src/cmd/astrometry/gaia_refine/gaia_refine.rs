@@ -957,7 +957,7 @@ pub(super) fn gaia_refine_run(
     let mut warnings = source_warnings(&sources);
     if let Some(host) = catalog_host.as_deref().filter(|host| is_vizier_mirror(host)) {
         warnings.push(format!(
-            "the Gaia DR3 star list came from the VizieR mirror {host}, because the main VizieR server could not be reached"
+            "the Gaia DR3 star list came from the VizieR mirror {host}, because the main VizieR server did not return it"
         ));
     }
     if catalogue.rows.len() >= max_rows {
@@ -1236,7 +1236,6 @@ mod tests {
         cancel_on: Option<RefineStage>,
         cancelled: AtomicBool,
         cancelled_at: Mutex<Option<Instant>>,
-        released: Option<Arc<AtomicBool>>,
         awaited: Option<Arc<AtomicBool>>,
         awaited_came: Mutex<Option<bool>>,
     }
@@ -1268,9 +1267,6 @@ mod tests {
             }
             if self.cancel_on == Some(stage) && !self.cancelled.swap(true, Ordering::SeqCst) {
                 *self.cancelled_at.lock().unwrap() = Some(Instant::now());
-                if let Some(released) = &self.released {
-                    released.store(true, Ordering::SeqCst);
-                }
             }
         }
     }
@@ -1389,26 +1385,22 @@ mod tests {
         let cache = tempfile::tempdir().unwrap();
         let field = synthetic_field_seeded(&dir, "late_cone.fits", (2.6, -1.9), 0x51E5_0004);
         let body = tsv_of(&field.sky);
-        let released = Arc::new(AtomicBool::new(false));
-        let gate = Arc::clone(&released);
+        let (run_returned, cone_may_answer) = std::sync::mpsc::channel::<()>();
+        let cone_may_answer = Mutex::new(cone_may_answer);
         let fetch = shared(move |_| {
-            let until = Instant::now() + Duration::from_secs(10);
-            while !gate.load(Ordering::SeqCst) && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            std::thread::sleep(Duration::from_millis(300));
+            let _ = cone_may_answer.lock().unwrap().recv();
             Ok(body.clone())
         });
-        let progress = Recorder { cancel_on: Some(RefineStage::Vizier), released: Some(released), ..Recorder::default() };
+        let progress = Recorder { cancel_on: Some(RefineStage::Vizier), ..Recorder::default() };
 
-        let failure = super::gaia_refine_run(&request(&field.path), Some(cache.path().to_path_buf()), fetch, &progress).unwrap_err();
-        let returned = Instant::now();
+        let outcome = super::gaia_refine_run(&request(&field.path), Some(cache.path().to_path_buf()), fetch, &progress);
+        let _ = run_returned.send(());
 
-        assert!(matches!(failure, RefineFailure::Cancelled), "{failure:?}");
-        let cancelled_at = progress.cancelled_at.lock().unwrap().expect("no Vizier stage was reported");
-        assert!(returned.duration_since(cancelled_at) < Duration::from_millis(500), "{:?} after the cancel", returned.duration_since(cancelled_at));
+        let failure = outcome.expect_err("the cone answers only after the run has returned, so the run cannot succeed");
+        assert!(matches!(failure, RefineFailure::Cancelled), "the run waited for the cone instead of stopping at the cancel: {failure:?}");
+        assert!(progress.cancelled_at.lock().unwrap().is_some(), "no Vizier stage was reported: {:?}", progress.stages());
         assert!(!progress.saw(RefineStage::Fit), "{:?}", progress.stages());
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + Duration::from_secs(60);
         let kept = loop {
             let found = std::fs::read_dir(cache.path()).unwrap().filter_map(Result::ok).any(|entry| {
                 let name = entry.file_name().to_string_lossy().into_owned();
@@ -1426,7 +1418,7 @@ mod tests {
         );
     }
 
-    struct ReleaseOnVizier(Arc<AtomicBool>);
+    struct ReleaseOnVizier(Mutex<std::sync::mpsc::Sender<()>>);
 
     impl RefineProgress for ReleaseOnVizier {
         fn cancelled(&self) -> bool {
@@ -1435,7 +1427,7 @@ mod tests {
 
         fn stage(&self, stage: RefineStage, _current: u64, _total: u64) {
             if stage == RefineStage::Vizier {
-                self.0.store(true, Ordering::SeqCst);
+                let _ = self.0.lock().unwrap().send(());
             }
         }
     }
@@ -1447,14 +1439,10 @@ mod tests {
         let cache = tempfile::tempdir().unwrap();
         let field = synthetic_field_seeded(&dir, "cancelled_then_again.fits", (-0.5, -2.6), 0x51E5_000A);
         let body = tsv_of(&field.sky);
-        let released = Arc::new(AtomicBool::new(false));
-        let gate = Arc::clone(&released);
+        let (second_run_waits, cone_may_answer) = std::sync::mpsc::channel::<()>();
+        let cone_may_answer = Mutex::new(cone_may_answer);
         let first_fetch = shared(move |_| {
-            let until = Instant::now() + Duration::from_secs(10);
-            while !gate.load(Ordering::SeqCst) && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            std::thread::sleep(Duration::from_millis(300));
+            let _ = cone_may_answer.lock().unwrap().recv();
             Ok(body.clone())
         });
         let cancelling = Recorder { cancel_on: Some(RefineStage::Vizier), ..Recorder::default() };
@@ -1465,17 +1453,19 @@ mod tests {
         let late = tsv_of(&field.sky);
         let second_fetch = shared(move |_| {
             counted.fetch_add(1, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_secs(3));
             Ok(late.clone())
         });
-        let started = Instant::now();
 
-        let json = super::gaia_refine_run(&request(&field.path), Some(cache.path().to_path_buf()), second_fetch, &ReleaseOnVizier(released)).unwrap();
+        let json = super::gaia_refine_run(
+            &request(&field.path),
+            Some(cache.path().to_path_buf()),
+            second_fetch,
+            &ReleaseOnVizier(Mutex::new(second_run_waits)),
+        )
+        .unwrap();
 
-        let took = started.elapsed();
         assert_eq!(second_calls.load(Ordering::SeqCst), 0, "the second refine sent its own VizieR request");
         assert_eq!(json["catalog_source"], "memory", "{}", json["catalog_source"]);
-        assert!(took < Duration::from_secs(2), "the second refine waited {took:?}");
         assert_eq!(json["decision"], "applied", "{}", json["reason"]);
     }
 
@@ -2250,7 +2240,12 @@ mod tests {
             "{history:?}"
         );
         let warnings: Vec<String> = serde_json::from_value(json["warnings"].clone()).unwrap();
-        assert!(warnings.iter().any(|w| w.contains("mirror") && w.contains(VIZIER_MIRROR_HOST)), "{warnings:?}");
+        assert!(
+            warnings.iter().any(|w| w
+                == "the Gaia DR3 star list came from the VizieR mirror vizier.cfa.harvard.edu, because the main VizieR server did not return it"),
+            "{warnings:?}"
+        );
+        assert!(!warnings.iter().any(|w| w.contains("could not be reached")), "{warnings:?}");
     }
 
     #[test]
@@ -2327,7 +2322,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs ASTROBURST_MAST_DIR with the jw01476003004 guider2 cal pair and a live VizieR Gaia DR3 query"]
     fn live_fgs_guider2_dithers_tie_to_gaia_dr3() {
         let mut shifts = Vec::new();
         for name in ["jw01476003004_02201_00001_guider2_cal.fits", "jw01476003004_02201_00002_guider2_cal.fits"] {
@@ -2353,7 +2348,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs ASTROBURST_PLATE_SOLVE_DIR: c1/fov0.25_mid1.fits, and a live VizieR Gaia DR3 query"]
     fn live_dss2_header_wcs_is_tied_with_an_exact_card_update() {
         let dir = std::env::var_os("ASTROBURST_PLATE_SOLVE_DIR").map(std::path::PathBuf::from).unwrap_or_default();
         let path = dir.join("c1").join("fov0.25_mid1.fits");
@@ -2381,7 +2376,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs ASTROBURST_PLATE_SOLVE_DIR: c1/native_low1.fits, and a live VizieR Gaia DR3 query"]
     fn live_dss2_native_low1_rerefine_and_its_written_copy_reuse_the_measured_sources() {
         let dir = std::env::var_os("ASTROBURST_PLATE_SOLVE_DIR").map(std::path::PathBuf::from).unwrap_or_default();
         let path = dir.join("c1").join("native_low1.fits");
@@ -2432,7 +2427,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs ASTROBURST_MAST_DIR with jw01475001001_02101_00001_nrca1_cal.fits and a live VizieR Gaia DR3 query"]
     fn live_nircam_nrca1_is_refused_naming_its_count() {
         let Some(path) = mast_file("jw01475001001_02101_00001_nrca1_cal.fits") else { return };
         let json = live_refine(&path);

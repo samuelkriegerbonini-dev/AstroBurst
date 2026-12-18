@@ -849,7 +849,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore]
+    #[ignore = "needs ASTROBURST_GWCS_DATA_DIR with jw02739001001_02105_00001_nrca1_cal.fits"]
     async fn rot180_of_a_nircam_cal_keeps_photometry_errors_and_dq_masking() {
         use crate::cmd::analysis::photometry_for_path;
         use crate::core::astrometry::gwcs::test_support::{real_data_dir, skip_if_absent};
