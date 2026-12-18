@@ -50,7 +50,7 @@ fn decode_error() -> MastCmdError {
     MastCmdError::new(MastErrorCode::Decode, "image could not be decoded")
 }
 
-fn decode(bytes: &[u8]) -> Result<DynamicImage, MastCmdError> {
+pub(super) fn decode(bytes: &[u8]) -> Result<DynamicImage, MastCmdError> {
     let format = match sniff(bytes).ok_or_else(decode_error)? {
         ImageKind::Jpeg => ImageFormat::Jpeg,
         ImageKind::Png => ImageFormat::Png,

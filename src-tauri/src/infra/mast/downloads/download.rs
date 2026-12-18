@@ -73,6 +73,10 @@ impl Fetched {
     pub fn commit(self, final_path: &Path) -> MastResult<()> {
         self.part.commit(final_path).map_err(MastError::Io)
     }
+
+    pub fn read(&self) -> io::Result<Vec<u8>> {
+        std::fs::read(self.part.path())
+    }
 }
 
 pub type ProgressFn<'a> = dyn FnMut(u64, Option<u64>) + Send + 'a;

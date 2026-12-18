@@ -26,9 +26,12 @@ use crate::infra::mast::ratelimit::is_rate_limit;
 use crate::core::mast::errors::{bad_input, classify, internal, io_cause, OpKind, Operation};
 use crate::core::mast::ids::validate_request_id;
 use crate::core::mast::images::{merge_lists, needs_list_after_redirect, prefer_filter, product_stem, representative_entry};
-use crate::core::mast::jpeg::{dimensions, quick_wcs, scale_wcs};
+use crate::core::mast::jpeg::{dimensions, png_has_alpha, quick_wcs, scale_wcs, ImageKind};
 use crate::core::mast::local_level;
-use crate::core::mast::missions::{merge_probe, mission, missions as static_missions, thumbnail_needs_filename, utc_date, utc_datetime};
+use crate::core::mast::missions::{
+    merge_probe, mission, missions as static_missions, quicklook_paints_no_data_white, thumbnail_needs_filename, utc_date, utc_datetime,
+};
+use crate::core::mast::no_data::clear_white_no_data;
 use crate::core::mast::normalize::{dropped_conditions, normalize_page, PageRequest};
 use crate::core::mast::object_filters::is_object_column;
 use crate::core::mast::preview::{plan, prepared_name, resize_jpeg, PreviewPlan};
@@ -404,6 +407,12 @@ struct ImageCall<'a> {
     started: Instant,
 }
 
+struct Committed {
+    path: PathBuf,
+    head: Vec<u8>,
+    bytes: u64,
+}
+
 fn worth_storing(set: &MastImageSet) -> bool {
     set.entries.iter().any(|entry| entry.thumbnail_filename.is_some()) && set.entries.iter().any(|entry| entry.preview_filename.is_some())
 }
@@ -507,10 +516,15 @@ impl ImageCall<'_> {
         })
     }
 
+    fn still_has_white_no_data(&self, head: &[u8]) -> bool {
+        quicklook_paints_no_data_white(self.id) && png_has_alpha(head)
+    }
+
     fn cached(&self, path: &Path, filename: &str, image_count: Option<usize>) -> Option<MastImageRef> {
         let head = read_head(path).ok()?;
         let bytes = std::fs::metadata(path).ok()?.len();
-        match self.image_ref(path, &head, bytes, filename, image_count, true) {
+        let usable = if self.still_has_white_no_data(&head) { None } else { self.image_ref(path, &head, bytes, filename, image_count, true) };
+        match usable {
             Some(found) => {
                 touch(path);
                 Some(found)
@@ -527,11 +541,14 @@ impl ImageCall<'_> {
         self.cached(&path, filename, image_count)
     }
 
-    fn commit(&self, fetched: Fetched, name: &str, op: &Operation) -> Result<(PathBuf, Vec<u8>), MastCmdError> {
+    async fn commit(&self, fetched: Fetched, name: &str, op: &Operation) -> Result<Committed, MastCmdError> {
         if dimensions(&fetched.head).is_none() {
             return Err(not_image(op));
         }
         let path = self.dir.join(stored_name(name, fetched.download.kind));
+        if quicklook_paints_no_data_white(self.id) && fetched.download.kind == ImageKind::Png {
+            return self.commit_cleared(fetched, path, op).await;
+        }
         let bytes = fetched.download.received;
         let head = fetched.head.clone();
         fetched.commit(&path).map_err(|error| match error {
@@ -539,14 +556,30 @@ impl ImageCall<'_> {
             other => classify(&other, op, 0),
         })?;
         note_image_write(self.hub, bytes);
-        Ok((path, head))
+        Ok(Committed { path, head, bytes })
     }
 
-    fn finish(&self, fetched: Fetched, name: &str, image_count: Option<usize>, op: &Operation) -> Result<MastImageRef, MastCmdError> {
-        let bytes = fetched.download.received;
+    async fn commit_cleared(&self, fetched: Fetched, path: PathBuf, op: &Operation) -> Result<Committed, MastCmdError> {
+        let permit = self.hub.decode_permits().acquire_owned().await.map_err(|_| internal())?;
+        let destination = path.clone();
+        let job = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let served = fetched.read().map_err(|error| cache_failure(&error))?;
+            let cleared = clear_white_no_data(&served)?;
+            write_atomic(&destination, &cleared).map_err(|error| cache_failure(&error))?;
+            Ok::<Vec<u8>, MastCmdError>(cleared)
+        });
+        let mut cleared = job.await.map_err(|_| internal())?.map_err(|error| with_operation(error, op))?;
+        let bytes = cleared.len() as u64;
+        note_image_write(self.hub, bytes);
+        cleared.truncate(HEAD_KEEP);
+        Ok(Committed { path, head: cleared, bytes })
+    }
+
+    async fn finish(&self, fetched: Fetched, name: &str, image_count: Option<usize>, op: &Operation) -> Result<MastImageRef, MastCmdError> {
         let shown = if name == REPRESENTATIVE_STEM { stored_name(name, fetched.download.kind) } else { name.to_owned() };
-        let (path, head) = self.commit(fetched, name, op)?;
-        self.image_ref(&path, &head, bytes, &shown, image_count, false).ok_or_else(|| not_image(op))
+        let kept = self.commit(fetched, name, op).await?;
+        self.image_ref(&kept.path, &kept.head, kept.bytes, &shown, image_count, false).ok_or_else(|| not_image(op))
     }
 
     async fn download_thumbnail(&self, endpoint: &MissionEndpoint, filename: Option<&str>, op: &Operation) -> Result<Fetched, MastCmdError> {
@@ -581,7 +614,7 @@ impl ImageCall<'_> {
             return Ok(found);
         }
         let fetched = self.download_thumbnail(endpoint, Some(filename), op).await?;
-        self.finish(fetched, filename, count, op)
+        self.finish(fetched, filename, count, op).await
     }
 
     fn keep_representative_name(&self, name: &str) {
@@ -634,19 +667,18 @@ impl ImageCall<'_> {
             match sent {
                 Ok(fetched) => match served_name(&fetched.download.final_url) {
                     Some(name) if self.id == MastMissionId::Hst && needs_list_after_redirect(&name) => {
-                        let bytes = fetched.download.received;
-                        match self.commit(fetched, &name, op) {
-                            Ok((path, head)) => stand_in = self.image_ref(&path, &head, bytes, &name, None, false),
+                        match self.commit(fetched, &name, op).await {
+                            Ok(kept) => stand_in = self.image_ref(&kept.path, &kept.head, kept.bytes, &name, None, false),
                             Err(error) => log::warn!("MAST exposure thumbnail was not kept: {}", error.message),
                         }
                     }
                     Some(name) => {
-                        let found = self.finish(fetched, &name, known, op)?;
+                        let found = self.finish(fetched, &name, known, op).await?;
                         self.hub.remember_representative(self.id, self.dataset, &name);
                         self.keep_representative_name(&name);
                         return Ok(found);
                     }
-                    None => return self.finish(fetched, REPRESENTATIVE_STEM, known, op),
+                    None => return self.finish(fetched, REPRESENTATIVE_STEM, known, op).await,
                 },
                 Err(error) if falls_back_to_list(&error, calm) && self.hub.limiter().open_window(Instant::now()).is_none() => {
                     if error.code == MastErrorCode::NotImage {
@@ -679,13 +711,13 @@ impl ImageCall<'_> {
             return Ok(found);
         }
         let fetched = self.download_thumbnail(endpoint, Some(&name), op).await?;
-        self.finish(fetched, &name, count, op)
+        self.finish(fetched, &name, count, op).await
     }
 
     fn cached_original(&self, filename: &str) -> Option<(PathBuf, Vec<u8>)> {
         let path = cached_image(&self.dir, filename)?;
         let head = read_head(&path).ok()?;
-        if dimensions(&head).is_some() {
+        if dimensions(&head).is_some() && !self.still_has_white_no_data(&head) {
             Some((path, head))
         } else {
             let _ = std::fs::remove_file(&path);
@@ -715,8 +747,8 @@ impl ImageCall<'_> {
         .await
         .map_err(|error| failure(self.hub, &error, op, sent))?;
         self.hub.limiter().on_success();
-        let (path, head) = self.commit(fetched, filename, op)?;
-        Ok((path, head, true))
+        let kept = self.commit(fetched, filename, op).await?;
+        Ok((kept.path, kept.head, true))
     }
 
     async fn prepare(&self, original: &Path, target: &Path, step: PreviewPlan, op: &Operation) -> Result<(), MastCmdError> {
@@ -1778,6 +1810,104 @@ mod tests {
         let served = storage.requests();
         assert_eq!(served.len(), 1);
         assert!(served.iter().all(carries_no_credentials));
+    }
+
+    const SKY_CELL: &str = "r01006_p_v01001001001001_082m68x58y30_f213";
+    const QUICKLOOK_SKY: [u8; 3] = [20, 0, 0];
+
+    fn roman_quicklook() -> Vec<u8> {
+        let white = image::Rgba([255, 255, 255, 255]);
+        let [r, g, b] = QUICKLOOK_SKY;
+        let mut picture = image::RgbaImage::from_pixel(64, 48, image::Rgba([r, g, b, 255]));
+        for x in 0..64 {
+            for y in 0..12 {
+                picture.put_pixel(x, y, white);
+            }
+            picture.put_pixel(x, 12, image::Rgba([200, 190, 190, 255]));
+        }
+        for (x, y) in [(30, 30), (31, 30), (30, 31), (31, 31)] {
+            picture.put_pixel(x, y, white);
+        }
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(picture)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        png
+    }
+
+    fn sky_cell_routes() -> Vec<Route> {
+        let listing = json!([
+            {"filename": format!("{SKY_CELL}_thumb.png"), "category": "THUMBNAIL", "productLevel": "3"},
+            {"filename": format!("{SKY_CELL}_preview.png"), "category": "PREVIEW", "productLevel": "3"}
+        ]);
+        vec![
+            list_route("roman", SKY_CELL, listing.to_string()),
+            Route::get("/search/roman/api/v0.1/get_image_thumbnail").bytes(roman_quicklook()),
+            Route::get("/search/roman/api/v0.1/get_image_preview").bytes(roman_quicklook()),
+        ]
+    }
+
+    fn assert_no_data_is_cleared(path: &str) {
+        let stored = image::open(path).unwrap();
+        assert_eq!(stored.color(), image::ColorType::Rgb8, "{path}");
+        let stored = stored.to_rgb8();
+        assert_eq!(stored.dimensions(), (64, 48), "{path}");
+        assert_eq!(stored.get_pixel(5, 2).0, [0, 0, 0], "{path}: the area MAST painted white");
+        assert_eq!(stored.get_pixel(5, 12).0, [10, 0, 0], "{path}: the edge mixed with white");
+        assert_eq!(stored.get_pixel(5, 40).0, QUICKLOOK_SKY, "{path}: the sky");
+        assert_eq!(stored.get_pixel(31, 31).0, [255, 255, 255], "{path}: a saturated star");
+    }
+
+    #[tokio::test]
+    async fn a_roman_quicklook_is_kept_with_the_no_data_area_cleared_of_white() {
+        let server = serve_routes(sky_cell_routes()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub_for(&server, dir.path());
+        let card = thumbnail(&hub, "g1:thumb:cell", MastMissionId::Roman, SKY_CELL, MastLevelClass::Combined, None).await.unwrap();
+        assert!(card.path.ends_with("_thumb.png"), "{}", card.path);
+        assert_cache_path(&card.path, dir.path());
+        assert_no_data_is_cleared(&card.path);
+        assert_eq!((card.width, card.height), (64, 48));
+        assert_eq!(card.bytes, std::fs::metadata(&card.path).unwrap().len());
+        let pane = preview(&hub, "g1:preview:cell", MastMissionId::Roman, SKY_CELL, &format!("{SKY_CELL}_preview.png"), PreviewSize::Pane, &quiet)
+            .await
+            .unwrap();
+        assert!(pane.image.path.ends_with("_preview.png"), "{}", pane.image.path);
+        assert_no_data_is_cleared(&pane.image.path);
+        assert_eq!((pane.image.width, pane.image.height, pane.channels), (64, 48, 3));
+
+        let again = thumbnail(&hub, "g2:thumb:cell", MastMissionId::Roman, SKY_CELL, MastLevelClass::Combined, None).await.unwrap();
+        assert!(again.from_cache);
+        assert_eq!(again.path, card.path);
+        let pane_again = preview(&hub, "g2:preview:cell", MastMissionId::Roman, SKY_CELL, &format!("{SKY_CELL}_preview.png"), PreviewSize::Pane, &quiet)
+            .await
+            .unwrap();
+        assert!(pane_again.image.from_cache);
+        assert_eq!(server.count("/search/roman/api/v0.1/get_image_thumbnail"), 1);
+        assert_eq!(server.count("/search/roman/api/v0.1/get_image_preview"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_roman_quicklook_cached_with_the_white_area_is_asked_again() {
+        let server = serve_routes(sky_cell_routes()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub_for(&server, dir.path());
+        let folder = dataset_folder(dir.path(), "roman", SKY_CELL);
+        std::fs::create_dir_all(&folder).unwrap();
+        for kind in ["thumb", "preview"] {
+            std::fs::write(folder.join(format!("{SKY_CELL}_{kind}.png")), roman_quicklook()).unwrap();
+        }
+        let card = thumbnail(&hub, "g1:thumb:cell", MastMissionId::Roman, SKY_CELL, MastLevelClass::Combined, None).await.unwrap();
+        assert!(!card.from_cache);
+        assert_no_data_is_cleared(&card.path);
+        let pane = preview(&hub, "g1:preview:cell", MastMissionId::Roman, SKY_CELL, &format!("{SKY_CELL}_preview.png"), PreviewSize::Pane, &quiet)
+            .await
+            .unwrap();
+        assert!(!pane.image.from_cache);
+        assert_no_data_is_cleared(&pane.image.path);
+        assert_eq!(server.count("/search/roman/api/v0.1/get_image_thumbnail"), 1);
+        assert_eq!(server.count("/search/roman/api/v0.1/get_image_preview"), 1);
+        assert_eq!(files_under(&folder), [format!("{SKY_CELL}_preview.png"), format!("{SKY_CELL}_thumb.png")]);
     }
 
     const L3: &str = "jw02739-o001_t001_nircam";

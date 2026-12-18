@@ -374,6 +374,10 @@ pub fn thumbnail_needs_filename(id: MastMissionId) -> bool {
     matches!(id, MastMissionId::Roman | MastMissionId::RomanCgi)
 }
 
+pub fn quicklook_paints_no_data_white(id: MastMissionId) -> bool {
+    matches!(id, MastMissionId::Roman | MastMissionId::RomanCgi)
+}
+
 fn downloads_note(id: MastMissionId) -> Option<String> {
     (id == MastMissionId::Roman).then(|| {
         format!("MAST hands the file over from the Roman storage bucket (verified live on {ROMAN_VERIFIED_ON})")
@@ -670,6 +674,12 @@ mod tests {
     fn only_roman_thumbnails_are_asked_by_filename() {
         let named: Vec<MastMissionId> = MISSION_ORDER.iter().copied().filter(|id| thumbnail_needs_filename(*id)).collect();
         assert_eq!(named, vec![MastMissionId::Roman, MastMissionId::RomanCgi]);
+    }
+
+    #[test]
+    fn only_roman_quicklooks_paint_no_data_white() {
+        let painted: Vec<MastMissionId> = MISSION_ORDER.iter().copied().filter(|id| quicklook_paints_no_data_white(*id)).collect();
+        assert_eq!(painted, vec![MastMissionId::Roman, MastMissionId::RomanCgi]);
     }
 
     #[test]

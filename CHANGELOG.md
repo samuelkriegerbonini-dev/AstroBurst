@@ -6,6 +6,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.6] - 2026-12-17
+
+### Fixed
+- Archive: the part of a Roman thumbnail or preview with no data is black. MAST paints it white, so a sky cell crossed by a detector gap showed large white bands.
+
+### Limitations
+- A saturated star that touches a no-data area loses its white core.
+- Roman thumbnails and previews kept by an earlier version are downloaded again once.
+
 ## [0.9.5] - 2026-12-09
 
 ### Fixed
